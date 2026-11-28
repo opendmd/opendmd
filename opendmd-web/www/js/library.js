@@ -385,14 +385,18 @@ export async function mount(el) {
     }
   }
 
+  // (The GIF taken now: by the time the dialog is done, Details may have
+  // closed itself, its GIF gone from the folder's listing read again.)
   async function edit() {
-    const to = await (await import('./details.js')).editDialog(current.path, opts());
-    if (to) { forgetThumb(current.path); forgetThumb(to); forgetDir(current.path.split('/')[2]); await ov.load(ov.path); await reveal(to); }
+    const from = current.path;
+    const to = await (await import('./details.js')).editDialog(from, opts());
+    if (to) { forgetThumb(from); forgetThumb(to); forgetDir(from.split('/')[2]); await ov.load(ov.path); await reveal(to); }
   }
   async function remove() {
-    if (!(await (await import('./details.js')).removeGif(current.path, label(current.e)))) return;
-    forgetThumb(current.path);
-    forgetDir(current.path.split('/')[2]);
+    const from = current.path;
+    if (!(await (await import('./details.js')).removeGif(from, label(current.e)))) return;
+    forgetThumb(from);
+    forgetDir(from.split('/')[2]);
     current = null;
     tree.cur = '';
     body.hidden = true;
