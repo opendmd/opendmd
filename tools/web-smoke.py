@@ -1836,11 +1836,16 @@ def tags_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     # The Library's own copy of those overrides, changed from a row's menu after the bulk ♥ wrote through
     # another: the weights stay (each save reads the file again and puts only its own change over it).
     lib_row(page, g[0])
-    page.click(f"#lib-list .vrow[data-path={json.dumps(g[0])}] .more", force=True)
+    # (Hovered first, the row's … shows and Playwright waits for it to be still: a
+    # forced click could land while the list redraws after a tag save.)
+    row = page.locator(f"#lib-list .vrow:not([hidden])[data-path={json.dumps(g[0])}]")
+    row.hover()
+    row.locator(".more").click()
     page.click("#ov-less")
     wait_until(lambda: ws().get(g[0]) == 0.5, 10)
     check(ws() == {g[0]: 0.5, g[1]: 3}, f"tags: a row menu change after the bulk ♥ keeps the other's weight ({ws()})")
-    page.click(f"#lib-list .vrow[data-path={json.dumps(g[0])}] .more", force=True)
+    row.hover()
+    row.locator(".more").click()
     page.click("#ov-less")
     wait_until(lambda: g[0] not in ws(), 10)
     page.fill("#lib-search", "")
@@ -2440,7 +2445,7 @@ def facets(page: Page, sel: str, attr: str) -> list:
 
 
 def lib_count(page: Page) -> tuple[int, int | None]:
-    """Shown, of every GIF on the card (None: "N shown · more in folders not opened yet")."""
+    """Shown, of every GIF on the card (None: "N shown · more unopened")."""
     t = page.inner_text("#lib-count").replace(",", "")
     if " of " not in t:
         return int(t.split(" ")[0]), None
