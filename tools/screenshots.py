@@ -179,6 +179,16 @@ def go(page: Page, view: str) -> None:
     page.wait_for_timeout(500)
 
 
+def every_folder(page: Page) -> None:
+    """Every folder listed once, as an owner's Library has them (a search
+    lists them all, then is cleared): the count reads "8 of 23", not
+    "8 shown · more unopened"."""
+    page.wait_for_selector("#lib-search", timeout=20000)
+    page.fill("#lib-search", "a")
+    page.wait_for_function("(t => t && t.folders.length && t.folders.every((f) => t.items(f.cat)))(document.querySelector('#lib-list')?._tree)", timeout=30000)
+    page.fill("#lib-search", "")
+
+
 def folder(page: Page, cat: str) -> None:
     """The Library with the folder `cat` alone open, at the top (`#library/<cat>`)."""
     page.evaluate(f"location.hash = '#library/' + encodeURIComponent({json.dumps(cat)})")
@@ -442,10 +452,17 @@ def main() -> int:
             # (a shorter window: the list fills it).
             big = page_for(browser, {"viewport": {"width": 1280, "height": 560}, "device_scale_factor": 2})
             big.goto(base + "/#library")
+            # As an owner sees it: every folder listed once (a search does it,
+            # then cleared), so the count reads "8 of 17", not "… more unopened".
+            every_folder(big)
             folder(big, c["folder"])
             select(big, c["ticks"])
             big.click("#lib-to-set")
+            # (The menu itself first: the wait below holds for no rows at all.)
+            big.wait_for_selector("#pl-target", timeout=10000)
             big.wait_for_function("[...document.querySelectorAll('#pl-target [data-path] small')].every(s => s.textContent)", timeout=10000)
+            # The menu above the bar, not over it: Done, the count, All, Add to and More stay readable.
+            big.evaluate("() => { const m = document.querySelector('#pl-target'), b = document.querySelector('#lib-selbar').getBoundingClientRect(); m.style.top = Math.max(8, b.top - m.getBoundingClientRect().height - 8) + 'px'; }")
             big.wait_for_timeout(300)
             clip(big, a.out, "library.png", "[document.querySelector('#lib-search')?.closest('.card') ?? document.querySelector('#lib-select').closest('.card'), "
                                             "document.querySelector('#lib-list'), document.querySelector('#lib-selbar'), document.querySelector('#pl-target')]")
@@ -506,6 +523,7 @@ def main() -> int:
             phone = page_for(browser, PHONE)
             phone.goto(base + "/#library")
             phone.wait_for_selector("#lib-list", timeout=20000)
+            every_folder(phone)
             folder(phone, c["folder"])
             select(phone, c["ticks"])
             shot(phone, a.out, "phone-library.png")

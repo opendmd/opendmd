@@ -536,7 +536,12 @@ web-smoke: web
 # published; shots of them need their credit line: CLAUDE.md "Content
 # licensing").
 GAME_ART ?=
+# The demo card's Kenney sprites are the art pipeline's demos' output
+# (gitignored, made from inputs fetched from the web): checked first.
+KENNEY_OUT := opendmd-web/experiments/art/process/out
 screenshots: web sim-build
+	@for g in b_walk b_pan d_scroll; do test -f $(KENNEY_OUT)/$$g.gif || { echo "missing $(KENNEY_OUT)/$$g.gif: make them with"; \
+	  echo "  cd $(KENNEY_OUT)/.. && uv run fetch_inputs.py && uv run demos.py b d   (or copy them from another checkout)"; exit 1; }; done
 	uv run tools/demo-card.py target/demo-card
 	$(if $(GAME_ART),uv run tools/game-art.py --card target/demo-card --out target/game-art)
 	uv run tools/screenshots.py --card target/demo-card --out docs/images $(if $(GAME_ART),--game-art target/game-art)
