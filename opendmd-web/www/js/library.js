@@ -263,8 +263,10 @@ export async function mount(el) {
     // Shown of every GIF on the card (not only the open folders'); while a
     // folder has never been listed in this browser, that total isn't known.
     count.textContent = st.err || (st.busy ? (st.text ? 'Searching…' : 'Loading…')
-      : (!text && st.some ? `${st.shown.toLocaleString()} shown · more in folders not opened yet` : `${st.shown.toLocaleString()} of ${(text ? st.pool : st.all).toLocaleString()}`)
+      : (!text && st.some ? `${st.shown.toLocaleString()} shown · more unopened` : `${st.shown.toLocaleString()} of ${(text ? st.pool : st.all).toLocaleString()}`)
         + (st.bad ? ' · some folders couldn’t be read: type again to retry' : ''));
+    // (The whole of it, for when it is cut short.)
+    count.title = !text && st.some ? `${st.shown.toLocaleString()} shown; more GIFs in folders not opened yet` : count.textContent;
     count.classList.toggle('bad', !!st.err);
     favs();
     unseen();

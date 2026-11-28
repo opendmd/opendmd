@@ -2440,7 +2440,7 @@ def facets(page: Page, sel: str, attr: str) -> list:
 
 
 def lib_count(page: Page) -> tuple[int, int | None]:
-    """Shown, of every GIF on the card (None: "N shown · more in folders not opened yet")."""
+    """Shown, of every GIF on the card (None: "N shown · more unopened")."""
     t = page.inner_text("#lib-count").replace(",", "")
     if " of " not in t:
         return int(t.split(" ")[0]), None
