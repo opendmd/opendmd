@@ -54,6 +54,7 @@ make check       # cargo check the host crates
 make web         # the web app: wasm-pack builds, minified www-dist, the www pack, size budget
 make web-mock ROOT=<card copy>    # a fake device on :8080 (tools/mock-device.py)
 make web-smoke   # headless Chromium through every view against the mock
+make web-smoke CARD=ci   # the same over CI's synthetic card, on two cores as CI runs it
 make sim ARGS="--root <card copy>"   # the desktop simulator; `make sim-build` on a headless box
 make pack ARGS="convert <card copy> --verify"   # prepare a card's cache/
 make psi-check F=my.psi           # check a Formula: errors, cost estimates, a contact sheet

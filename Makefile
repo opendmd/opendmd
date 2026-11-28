@@ -515,9 +515,16 @@ web-mock: web
 # a read-mostly pass against a real device), over the card copy CARD_ROOT.
 # CARD_ROOT on make's command line wins; else DMD_CARD_ROOT from the
 # environment (tools/ci-card.py's usage line), else CARD_ROOT's default.
-WEB_SMOKE_CARD = $(if $(filter command line,$(origin CARD_ROOT)),$(CARD_ROOT),$(or $(DMD_CARD_ROOT),$(CARD_ROOT)))
+# CARD=ci: CI's own card instead (tools/ci-card.py, built fresh into
+# target/ci-card as the `web` job builds it), on two cores at low priority
+# as GitHub's runner has them (taskset where there is one, as on Linux):
+# `make web-smoke CARD=ci` checks before a push what CI will see (about 20
+# minutes).
+, := ,
+WEB_SMOKE_CARD = $(if $(filter ci,$(CARD)),$(CURDIR)/target/ci-card,$(if $(filter command line,$(origin CARD_ROOT)),$(CARD_ROOT),$(or $(DMD_CARD_ROOT),$(CARD_ROOT))))
 web-smoke: web
-	DMD_CARD_ROOT="$(WEB_SMOKE_CARD)" uv run tools/web-smoke.py $(if $(DEVICE),--device $(DEVICE))
+	$(if $(filter ci,$(CARD)),uv run tools/ci-card.py target/ci-card)
+	DMD_CARD_ROOT="$(WEB_SMOKE_CARD)" $(if $(filter ci,$(CARD)),nice -n 10 $(if $(shell command -v taskset),taskset -c 0$(,)1)) uv run tools/web-smoke.py $(if $(DEVICE),--device $(DEVICE))
 
 # The README's and the site's screenshots (docs/images/): the web app in
 # headless Chromium against the mock over the demo card (the CC0 Kenney
