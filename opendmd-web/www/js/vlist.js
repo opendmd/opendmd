@@ -79,7 +79,9 @@ export class VList {
     }
     this.pool.forEach((r, k) => {
       const i = first + k;
-      if (i >= last) { r.hidden = true; return; }
+      // A spare row, hidden: it keeps no data-* of what it last showed (a
+      // query for a GIF's row must not find a row that isn't on screen).
+      if (i >= last) { if (!r.hidden) { r.hidden = true; for (const k of Object.keys(r.dataset)) delete r.dataset[k]; } return; }
       r.hidden = false;
       r._i = i;
       r.style.transform = `translateY(${i * this.rh}px)`;
