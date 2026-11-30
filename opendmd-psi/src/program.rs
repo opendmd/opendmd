@@ -2913,26 +2913,39 @@ pub(crate) const STILL_COPY_NS: u32 = 1;
 /// (p2probe-b: 816 ns a pixel for the step row against 1,103 with eight).
 pub(crate) const NOISE_FLAT_NS: u32 = 565;
 
+/// A frame step's cost, ns (once a frame, a scalar on the VM): psi-refresh
+/// on a test board (probe4 and probe5, 2026-11-30, `CAL_FRAME`, in
+/// tests/measured.rs as `FRAME_STEPS`: chains of 128 adds, hashes, sines
+/// (each an add and a sine) and 64 noises over one add and a multiply,
+/// the VM's frame directly): an add 429, a hash 535, a sine 516, a noise
+/// 1,171. The dispatch and the operands' slots ~360 over the step's own
+/// work ([`value_ns`], a lane's per element: add 410, hash 580, sine 470,
+/// noise 1,215 by it, all within 10 %). The wide steps (a `loop forever`
+/// Formula's own time) by their narrow ones' work ([`wide_value_ns`]).
+/// Before, frame steps cost nothing in the estimate: Neon city (263 of
+/// them) and p0 big (351) read 13-20 % under.
+pub(crate) fn frame_ns(c: u8) -> u32 {
+    360 + if code::is_wide(c) { wide_value_ns(c) } else { value_ns(c) }
+}
+
+/// A wide frame step's own work, ns: its narrow step's ([`value_ns`]; not
+/// measured on its own: the 64-bit forms are a few instructions more).
+fn wide_value_ns(c: u8) -> u32 {
+    use code::*;
+    value_ns(match c {
+        W_ADD | W_ADDS | W_SUB | W_SUBS | W_NEG | W_CMP | W_MINMAX => ADD,
+        W_MULS | W_REM => MUL,
+        W_DIVS => DIV,
+        W_FLOOR | W_FRAC | W_RED | W_LAT => FLOOR,
+        W_MOD => MOD,
+        W_NOISEX => NOISE,
+        c => c,
+    })
+}
+
 /// A value step's cost, ns a pixel at 128 lanes on the ESP32, from
 /// `psi-probe` (2026-10-26): what [`Program::esp32_us`] adds up, and what the
 /// compiler weighs when it chooses values for the still cache.
-/// A frame step's cost, ns (once a frame, a scalar on the VM): psi-refresh
-/// probe4 on a test board (2026-11-30, `CAL_FRAME`: chains of 128 adds,
-/// hashes and sines and 64 noises against one add, the VM's frame
-/// directly): an add 425, a hash 535, a noise 1,160, a sine 944. The
-/// dispatch and the operands' slots ~360 over the step's own work
-/// ([`value_ns`], a lane's per element: add 410, hash 580, noise 1,215
-/// by it); the scalar sine and cosine their own (the lanes' table walk is
-/// not theirs). Before, frame steps cost nothing in the estimate: Neon
-/// city (263 of them) and p0 big (351) read 13-20 % under.
-pub(crate) fn frame_ns(c: u8) -> u32 {
-    use code::*;
-    match c {
-        SIN | COS => 944,
-        c => 360 + value_ns(c),
-    }
-}
-
 pub(crate) fn value_ns(c: u8) -> u32 {
     use code::*;
     match c {
@@ -2979,12 +2992,14 @@ pub(crate) fn value_ns(c: u8) -> u32 {
         SELECT | CLAMP => 60,
         PICK => 100,
         // A table's entry and a sprite's pixel (a header decoded, a word
-        // read, a shift and a mask, the key's number read): Neon city's
-        // rows fit these. (paint80-3e6de's `store low`, one `T[…]` and two
-        // `s[…, …]` a pixel and little else, drew 3,297 µs against 2,604
-        // estimated: −21 %, left as it is, since raising them puts Neon
-        // city 16 % over. The store's place, its first numbers or past
-        // 900, changes nothing.)
+        // read, a shift and a mask, the key's number read). paint80-3e6de's
+        // `store low`, one `T[…]` and two `s[…, …]` a pixel and little else,
+        // drew 3,297 µs against 2,604 estimated (−21 %); then they were
+        // kept low because raising them put the Neon city of that day 16 %
+        // over. The Neon city measured since (psi-refresh, 2026-11-30)
+        // reads 11-18 % under, so that reason no longer holds: these may be
+        // low too; the next probe's store rows (TAB, SPR) are to say. The
+        // store's place, its first numbers or past 900, changes nothing.
         TAB => 100,
         SPR => 120,
         MIX => 130,

@@ -377,17 +377,32 @@ pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
     ("under-shake", include_str!("device/under-shake.psi"), "", 5312, 2563),
     // (Neon city: the gallery's as it is now, its air traffic, the skyline
     // and the street as scenes and the rain field included, at its defaults
-    // (Lightning 0.5, Rain 0), by psi-refresh, 2026-11-30,
-    // 1.1.0-beta.4.probe3 (built from 8e959f4): the real path, JIT off and
-    // on. The other rows here stay at their own runs'. Against the
-    // per-frame estimate at those controls: VM -13 %, JIT -20 % while the
-    // estimate costed no frame steps (Neon city has 263); VM -10 %, JIT
-    // -17 % with them (`frame_ns`, from probe4's CAL_FRAME rows). Its
-    // scenes and its lines are within 0-8 % on probe4's CAL_SCENES and
-    // CAL_INK rows (the VM's); what is left is on the JIT's side, and the
-    // rain's cost is "Neon city (rain 1)", probe5's.)
+    // (Lightning 0.5, Rain 0) and at Rain 1, by psi-refresh probe5
+    // (1.1.0-beta.4.probe5, 2026-11-30): the real path, JIT off and on. The
+    // other rows here stay at their own runs'. Against the per-frame
+    // estimate at each setting (frame steps costed, `frame_ns`): VM -11 %
+    // and -8 %, JIT -18 % and -14 %. The rain itself is modelled within
+    // 1-3 % (Rain 0 -> 1: VM +1,424 µs measured, +1,437 estimated; JIT
+    // +1,012, +1,047); what is missing is about the same at both
+    // settings: ~510 µs on the VM and ~750 with the JIT, two thirds of it
+    // shared (a stage both run the same way) and ~250 µs the JIT's own.
+    // The next probe's rows bisect it.)
     ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4683, 4203),
     ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 6107, 5215),
+];
+
+// Frame steps (psi-refresh probe5, 1.1.0-beta.4.probe5, 2026-11-30, the
+// spare test board; probe4's within 1 %): chains over a base of one add
+// and a multiply (tests/device/frame-*.psi; the sine chain an add and a
+// sine a link), compiled as STEPS (no runs, the checked steps, unfused
+// compares), the VM's frame directly, p50 µs: the fit set for `frame_ns`,
+// held by what each adds over the base.
+pub const FRAME_STEPS_BASE: (&str, u32) = (include_str!("device/frame-base.psi"), 910);
+pub const FRAME_STEPS: &[(&str, &str, u32)] = &[
+    ("frame add 128", include_str!("device/frame-add-128.psi"), 965),
+    ("frame sin 128", include_str!("device/frame-sin-128.psi"), 1031),
+    ("frame hash 128", include_str!("device/frame-hash-128.psi"), 978),
+    ("frame noise 64", include_str!("device/frame-noise-64.psi"), 985),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,

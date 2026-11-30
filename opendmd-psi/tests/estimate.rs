@@ -85,6 +85,17 @@ fn the_estimate_is_within_15_percent_of_the_device() {
             bad.push(name.to_string());
         }
     }
+    // Frame steps: what each chain adds over its base (`frame_ns`).
+    let base = compile(measured::FRAME_STEPS_BASE.0).unwrap().esp32_us() as f64;
+    for &(name, src, us) in measured::FRAME_STEPS {
+        let est = compile(src).unwrap().esp32_us() as f64 - base;
+        let m = (us - measured::FRAME_STEPS_BASE.1) as f64 * 1.15;
+        let r = est / m;
+        rows.push(format!("{name:<30} measured {m:>5.0} est {est:>5.0} over the base ({:+.0} %)", (r - 1.0) * 100.0));
+        if !(0.85..=1.15).contains(&r) {
+            bad.push(name.to_string());
+        }
+    }
     // Draw loops as lanes: what each loop adds over the one-dot base.
     // (Without the fused compares: the rows predate them.)
     let est_of = |src: &str| {
@@ -279,11 +290,30 @@ fn the_paint_and_under_estimates_fit_the_spare() {
     // frame and any setting can be, the panel's limit, which a Formula
     // with scenes, `if`s or a control that turns a part off is never near
     // at its defaults.)
+    let mut statics = Vec::new();
     for &(name, src, opts, vm, jit) in measured::PAINT_FORMULAS {
         let p = opendmd_psi::compile(src).unwrap();
         let (fvm, fjit) = frame_estimates(&p, opts);
         row(format!("formula {name} (vm)"), vm, fvm, 0.15);
         row(format!("formula {name} (jit)"), jit, fjit, 0.20);
+        if !opts.is_empty() {
+            statics.push((name, vm, jit, p.esp32_us(), p.tier_us(false)));
+        }
+    }
+    // The static estimate (the worst any frame and any setting can be: the
+    // panel's limit and the editor's rating) against the rows measured at
+    // a setting of their own (Neon city at Rain 1): never under by more
+    // than the same tolerances; held on one side only, as it may be far
+    // over a lighter setting. (The rows at their defaults were measured
+    // without the still cache, which the rating counts on.)
+    for (name, vm, jit, svm, stier) in statics {
+        for (what, us, est, tol) in [("vm", vm, svm, 0.15), ("tier", jit, stier, 0.20)] {
+            let r = est as f64 / us as f64;
+            rows.push(format!("formula {name} static ({what}) measured {us:>6} est {est:>6} ({:+.0} %, held at -{:.0} % only)", (r - 1.0) * 100.0, tol * 100.0));
+            if r < 1.0 - tol {
+                bad.push(format!("formula {name} static {what}"));
+            }
+        }
     }
     println!("{}", rows.join("\n"));
     assert!(bad.is_empty(), "outside: {bad:?}\n{}", rows.join("\n"));
