@@ -1,0 +1,178 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pynacl==1.5.0", "aiohttp==3.12.15"]
+# ///
+"""tools/connect/fadd-send.py against the mock server and mock panel, in one
+process (no device, nothing past 127.0.0.1): the happy path for several
+Formulas (the mock card's bytes equal gallery-out's), the same again
+(already there), neon-city skipped and forced (too-big), a resume after a
+dropped connection, every red case with its refusal, a panel that wrongly
+takes a bad signature caught (the red cases can fail), `rate` waited out,
+`quota` stopping the run, Ctrl-C mid-add, and after every run its
+controller gone and no secret printed. One PASS line per check;
+`FADD-SEND TEST PASS` at the end.
+
+    GALLERY_OUT=target/gallery-out uv run tools/connect/fadd_send_test.py   # or: make connect-mock
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import io
+import os
+import sys
+import time
+from pathlib import Path
+
+import aiohttp
+from aiohttp import web
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import odc  # noqa: E402
+from mock_panel import Panel  # noqa: E402
+from mock_server import Server  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("fadd_send", HERE / "fadd-send.py")
+fs = importlib.util.module_from_spec(spec)
+sys.modules["fadd_send"] = fs
+spec.loader.exec_module(fs)
+
+GAL = Path(os.environ.get("GALLERY_OUT", HERE.parents[1] / "target" / "gallery-out"))
+passed = 0
+printed = io.StringIO()
+secrets: list[str] = []
+
+
+def ok(cond, what):
+    global passed
+    if not cond:
+        print(f"FAIL: {what}")
+        print("---- the tool's output ----\n" + printed.getvalue()[-4000:])
+        sys.exit(1)
+    passed += 1
+    print(f"PASS {what}", flush=True)
+
+
+def published(slug):
+    return (GAL / f"{slug}.psi").read_bytes(), (GAL / f"{slug}.psb").read_bytes()
+
+
+async def main():
+    if not (GAL / "plasma.psb").exists():
+        sys.exit(f"no {GAL}/plasma.psb: make gallery-out first")
+    server = Server()
+    runner = web.AppRunner(server.app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    async with aiohttp.ClientSession() as http:
+        panel = Panel(base)
+        task = asyncio.create_task(panel.run(http))
+        await asyncio.wait_for(panel.connected.wait(), 5)
+        panel.formulas_every = 1.0  # (5 s on a board; the tool waits it out either way)
+        seam = fs.MockSeam(panel)
+
+        def say(*a, end="\n", flush=False, **_):
+            printed.write(" ".join(str(x) for x in a) + end)
+
+        async def go(*argv, space="0.3"):
+            opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--space", space, *argv])
+            out0 = len(printed.getvalue())
+            code, rep = await fs.run(opts, http, base, seam, say)
+            s = rep.pop("_sender")
+            secrets.append(bytes(s.ctl.sk).hex())  # the controller's private key (seed)
+            k = bytes.fromhex(rep["k"])
+            ok(k not in panel.keys and rep["removed"], f"[{' '.join(argv)}] its controller removed at the end ({fs.LABEL}, {rep['k']})")
+            return code, rep, printed.getvalue()[out0:]
+
+        # --- Blue: the happy path ------------------------------------------------
+        happy = ["plasma", "fire", "big-clock", "matrix", "rotozoom", "time-gate"]
+        code, rep, out = await go("--only", ",".join(happy))
+        ok(code == 0 and "FADD-SEND PASS" in out, f"happy path: exit 0, FADD-SEND PASS ({code})")
+        for r in rep["adds"]:
+            src, psb = published(r["slug"])
+            ok(r["status"] == "landed" and r["stem"] == r["slug"] and panel.files.get(r["stem"]) == (src, psb) and not r["problems"],
+               f"{r['slug']}: landed, the mock card's .psi and .psb are gallery-out's bytes ({r['parts']} parts, ack {r['ack_ms']} ms)")
+            ok(r["parts"] == -(-(len(src) + len(psb)) // odc.ADD_MAX_PART), f"{r['slug']}: one part per 384 bytes, source then compiled file")
+        ok(" ".join(happy) == " ".join(r["slug"] for r in rep["adds"]), "the Formulas in the order asked")
+        ok("formulas: abi 3, gk [0]" in out, "formulas' abi and gk printed")
+
+        code, rep, out = await go("--only", "plasma,fire")
+        ok(code == 0 and [r["status"] for r in rep["adds"]] == ["there", "there"] and all(r["parts"] == 0 for r in rep["adds"]),
+           "the same again: done at once, no parts, nothing written (already there)")
+
+        code, rep, out = await go("--only", "neon-city")
+        ok(code == 0 and rep["skipped"] == ["neon-city"] and not rep["adds"] and "17645 B" in out, "neon-city (source over 16,384 B): skipped by default, with a note")
+        code, rep, out = await go("--only", "neon-city", "--force-too-big")
+        ok(code == 0 and rep["adds"][0].get("err") == "too-big" and "neon-city" not in panel.files, "neon-city forced: too-big, nothing held")
+
+        # --- Resume ------------------------------------------------------------------
+        code, rep, out = await go("--resume-test", "--resume-formula", "starfield")
+        rs = rep["resume"]
+        ok(code == 0 and rs["pass"] and rs["next"] == rs["want"] and rs["want"] > 0, f"resume: after a dropped connection the same formula-add answers next {rs['next']} (want {rs['want']})")
+        ok(panel.files.get("starfield") == published("starfield"), "resume: starfield landed whole, its bytes gallery-out's")
+        code, rep, out = await go("--resume-test")
+        ok(code == 0 and rep["resume"]["pass"] and rep["resume"]["formula"] not in happy + ["starfield"], f"resume with the default pick: a Formula not on the card ({rep['resume']['formula']})")
+
+        # --- Red ----------------------------------------------------------------------
+        before = dict(panel.files)
+        code, rep, out = await go("--red", "all", space="2.1")
+        ok(code == 0 and set(rep["red"]) == set(fs.RED_NAMES), f"red all: every case run ({len(rep['red'])})")
+        for name, (passed_, got) in rep["red"].items():
+            ok(passed_, f"red {name}: {got}")
+        ok(panel.files == before, "red: nothing landed on the mock card")
+
+        # Purple: a panel that wrongly takes a bad signature is caught.
+        real = odc.gallery_check
+        odc.gallery_check = lambda *a, **k: None
+        try:
+            code, rep, out = await go("--red", "garbage-sig,wrong-abi")
+        finally:
+            odc.gallery_check = real
+            panel.add = None
+        ok(code == 1 and not rep["red"]["garbage-sig"][0] and "FAIL red garbage-sig" in out and "FADD-SEND FAIL" in out,
+           "purple: a panel taking a garbage signature makes red garbage-sig FAIL (exit 1)")
+
+        # --- rate, quota, Ctrl-C ------------------------------------------------------------
+        panel.add_every = 2.0
+        code, rep, out = await go("--only", "stripes,vignette", space="0")
+        panel.add_every = None
+        ok(code == 0 and all(r["status"] == "landed" for r in rep["adds"]) and rep["adds"][1]["retries"] >= 1,
+           f"rate: the card-read rate waited out and tried again ({rep['adds'][1]['retries']} retries), both landed")
+
+        panel.add_started = [time.monotonic()] * (odc.ADD_DAY_ADDS - 1)
+        code, rep, out = await go("--only", "rain,moire,crt")
+        panel.add_started = []
+        ok(code == 3 and [r["status"] for r in rep["adds"]] == ["landed", "err"] and rep["adds"][1]["err"] == "quota" and "STOPPED on quota: likely" in out
+           and "crt" not in panel.files, "quota: the run stops cleanly at the day's limit (exit 3) and says which limit it likely is")
+
+        opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--only", "rift-patrol"])
+        t = asyncio.create_task(fs.run(opts, http, base, seam, say))
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            if panel.add and panel.add["next"] > 0:
+                break
+        k = panel.add["k"] if panel.add else None
+        t.cancel()
+        try:
+            await t
+            cancelled = False
+        except asyncio.CancelledError:
+            cancelled = True
+        ok(cancelled and k is not None and k not in panel.keys and panel.add is None and "rift-patrol" not in panel.files,
+           "Ctrl-C mid-add: the run is cancelled, its controller removed anyway (its held add with it)")
+
+        # --- Nothing secret printed --------------------------------------------------------
+        text = printed.getvalue()
+        ok(seam.secrets and not any(s in text for s in seam.secrets), f"no pairing secret in the output ({len(seam.secrets)} windows)")
+        ok(secrets and not any(s in text for s in secrets), f"no controller private key in the output ({len(secrets)} keys)")
+        ok(not panel.keys, "no controller left on the mock panel")
+        task.cancel()
+    await runner.cleanup()
+    print(f"FADD-SEND TEST PASS ({passed} checks)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
