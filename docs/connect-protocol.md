@@ -489,8 +489,12 @@ one forever.
    source then the compiled file, written to part files named by a tag
    only this add has (its id, its signature's first bytes, a random
    nonce), removed by those exact names. Each part's `ack` is `r {next}`. With no add held:
-   `not-allowed`, before the card. A part out of order is `bad-arg` and
-   nothing is written; another key's is `not-allowed`. A part the panel
+   `not-allowed`, before the card; if the add it belongs to gave way to
+   another key's (step 1), `not-allowed` with `"why":"gave-way"`: the
+   client sends its `formula-add` again (`busy` with `retry_ms` while the
+   other add is held), which starts it afresh from offset 0. A part out of
+   order is `bad-arg` and nothing is written; another key's is
+   `not-allowed`. A part the panel
    cannot write now (a LAN transfer on the card, a card error) is `busy`
    and not taken: the add is kept where it was, and the same part again
    (or a resume, for its `next`) goes on from there.

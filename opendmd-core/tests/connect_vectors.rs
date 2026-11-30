@@ -452,6 +452,7 @@ fn build() -> Value {
             "err_without_n": proto::ack_err(&key_id(&a_pub), None, Refusal::BadSig),
             "err_quota_why": proto::ack_err(&key_id(&a_pub), Some(4), Refusal::QuotaOf(proto::Why::CardFull)),
             "err_rate_retry": proto::ack_err(&key_id(&a_pub), Some(5), Refusal::RateFor(1250)),
+            "err_gave_way": proto::ack_err(&key_id(&a_pub), Some(6), Refusal::GaveWay),
         },
         "formula_add": formula_add_limits(),
         "formula_lists": formula_lists(),

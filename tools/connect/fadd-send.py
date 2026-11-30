@@ -450,7 +450,7 @@ class Sender:
                 d[tamper_at - off] ^= 0x01
             r = await self.cmd("formula-part", {"id": a["id"], "off": off, "data": odc.b64url(bytes(d))}, timeout=max(self.timeout, 15.0))
             err = (r or {}).get("err") if r else "no-answer"
-            if err == "not-allowed" and (r or {}).get("why") == "gave-way" and tries < self.retries:
+            if err == "not-allowed" and (r or {}).get("why") == odc.ADD_GAVE_WAY and tries < self.retries:
                 # (The add gave way to another key's after a minute with no
                 # part: its formula-add again starts it afresh, from 0.)
                 tries += 1

@@ -2,6 +2,7 @@
   "about": "OpenDMD Connect protocol v1 shared test vectors (docs/connect-protocol.md). Every key, secret and id here is a throwaway made from a fixed string: never use one for anything real. Made by opendmd-core/tests/connect_vectors.rs; check, do not edit by hand.",
   "acks": {
     "err": "{\"t\":\"ack\",\"k\":\"ed5328324106ab4e\",\"n\":3,\"err\":\"replay\"}",
+    "err_gave_way": "{\"t\":\"ack\",\"k\":\"ed5328324106ab4e\",\"n\":6,\"err\":\"not-allowed\",\"why\":\"gave-way\"}",
     "err_quota_why": "{\"t\":\"ack\",\"k\":\"ed5328324106ab4e\",\"n\":4,\"err\":\"quota\",\"why\":\"card-full\"}",
     "err_rate_retry": "{\"t\":\"ack\",\"k\":\"ed5328324106ab4e\",\"n\":5,\"err\":\"rate\",\"retry_ms\":1250}",
     "err_without_n": "{\"t\":\"ack\",\"k\":\"ed5328324106ab4e\",\"err\":\"bad-sig\"}",

@@ -22,6 +22,7 @@ TEST PASS` at the end.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import io
 import os
@@ -187,6 +188,46 @@ async def main():
             cancelled = True
         ok(cancelled and k is not None and k not in panel.keys and panel.add is None and "rift-patrol" not in panel.files,
            "Ctrl-C mid-add: the run is cancelled, its controller removed anyway (its held add with it)")
+
+        # --- An add given way to another key's (no part for a minute) --------------------------
+        # Mid-add, its clock is made a minute old and another key's add takes
+        # the panel's one add (and lands at once): the tool's next part is
+        # told `gave-way`, and its formula-add again starts it afresh.
+        opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--space", "0.3", "--only", "rift-patrol"])
+        out0 = len(printed.getvalue())
+        t = asyncio.create_task(fs.run(opts, http, base, seam, say))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if panel.add and panel.add["next"] > 0:
+                break
+        owner = panel.add["k"] if panel.add else None
+        other = b"\x77" * 8
+        if owner is not None:
+            panel.add["at"] -= panel.give_way_s + 1
+            src = b"// given way test"
+            panel.on_add(other, {"id": 4242, "stem": "gave-way-test", "src_size": len(src), "psb_size": 0,
+                                 "src_sha256": hashlib.sha256(src).digest(), "psb_sha256": b""})
+            panel.add["landed"] = True
+            panel.add["target"] = "gave-way-test"
+        given = panel.gave_way
+        code, rep = await t
+        out = printed.getvalue()[out0:]
+        secrets.append(bytes(rep.pop("_sender").ctl.sk).hex())
+        r = rep["adds"][0] if rep.get("adds") else {}
+        ok(owner is not None and given is not None and given[0] == owner, "gave way: another key's add took the idle one's place (the mock panel noted whose)")
+        ok(code == 0 and r.get("status") == "landed" and r.get("gave_way") == 1 and panel.files.get("rift-patrol") == published("rift-patrol") and not r.get("problems"),
+           f"gave way: the next part told gave-way, the same formula-add again started afresh and landed whole ({r.get('parts')} parts, {r.get('resyncs')} resyncs)")
+        ok(panel.gave_way is None, "gave way: the owner's new add clears the note")
+        # (A busy answer while another key's add is held now carries when.)
+        panel.add = {"k": other, "a": {"id": 1}, "target": "x", "next": 0, "buf": b"", "at": time.monotonic()}
+        try:
+            panel.on_add(owner or b"\x01" * 8, {"id": 2, "stem": "y"})
+            busy = None
+        except odc.Bad as e:
+            busy = (str(e), e.extra)
+        panel.add = None
+        ok(busy and busy[0] == "busy" and 0 < busy[1].get("retry_ms", 0) <= odc.ADD_GIVE_WAY_S * 1000,
+           f"another key's add held: busy with retry_ms until it gives way ({busy})")
 
         # --- The controller's removal failing -------------------------------------------------
         seam.remove_fails = 2

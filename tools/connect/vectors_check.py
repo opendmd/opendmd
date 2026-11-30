@@ -159,6 +159,7 @@ def main():
     check(odc.Refusal("replay", a_k, 3).ack() == ak["err"] and odc.Refusal("bad-sig", a_k).ack() == ak["err_without_n"], "acks: err")
     check(odc.Refusal("quota", a_k, 4, {"why": "card-full"}).ack() == ak["err_quota_why"], f"acks: quota with why: {ak['err_quota_why']}")
     check(odc.Refusal("rate", a_k, 5, {"retry_ms": 1250}).ack() == ak["err_rate_retry"], f"acks: rate with retry_ms: {ak['err_rate_retry']}")
+    check(odc.Refusal("not-allowed", a_k, 6, {"why": odc.ADD_GAVE_WAY}).ack() == ak["err_gave_way"], f"acks: an add given way: {ak['err_gave_way']}")
     fa = v.get("formula_add")
     if fa is not None:
         for name, mine in [("max_stem", odc.ADD_MAX_STEM), ("max_source", odc.ADD_MAX_SOURCE), ("min_psb", odc.ADD_MIN_PSB), ("max_psb", odc.ADD_MAX_PSB), ("max_part", odc.ADD_MAX_PART),

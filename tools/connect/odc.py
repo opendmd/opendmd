@@ -666,6 +666,9 @@ ADD_LANDING_RETRY_MS, ADD_REFUSED_PASS_BACKOFF_S = 1000, 30
 ADD_BUSY_PASS_BACKOFF_S, ADD_GIVE_WAY_S = 5, 60
 # A Formula add's `quota` says which (5.7).
 ADD_WHY = ("day", "panel-day", "card-full", "names")
+# A part of an add that gave way to another key's: `not-allowed` with this
+# `why`; its formula-add again starts it afresh (5.7).
+ADD_GAVE_WAY = "gave-way"
 # The gallery's signature (opendmd_core::gallery_sig): its domain, the keys
 # a panel trusts by id (firmware/keys/gallery.pub is key 0), the floor, and
 # the compiled format the mock panel plays.
