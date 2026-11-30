@@ -1,0 +1,19 @@
+loop forever
+-- psi-refresh: 14 frac(u*k) on a wide u (`loop forever`), summed: the wide frame steps against their narrow twins
+u = t*0.37 + 0.1
+f0 = frac(u*1.000)
+f1 = frac(u*1.001)
+f2 = frac(u*1.002)
+f3 = frac(u*1.003)
+f4 = frac(u*1.004)
+f5 = frac(u*1.005)
+f6 = frac(u*1.006)
+f7 = frac(u*1.007)
+f8 = frac(u*1.008)
+f9 = frac(u*1.009)
+f10 = frac(u*1.010)
+f11 = frac(u*1.011)
+f12 = frac(u*1.012)
+f13 = frac(u*1.013)
+s = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + f11 + f12 + f13
+gray(x + s*0.0001)

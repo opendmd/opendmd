@@ -18,7 +18,7 @@ them from a board, parse them, and put them into opendmd-psi/tests/measured.rs.
         dropped, never misread; the last good copy of each row wins).
 
     uv run tools/psi-refresh.py apply results.json [--repo DIR] [--dry-run]
-        [--no-storm-front] [--partial]
+        [--no-storm-front] [--partial] [--only "TABLE name"]...
         Puts the numbers into opendmd-psi/tests/measured.rs and the commit
         each Formula's file was measured at into MEASURED_AT in
         opendmd-psi/tests/estimate.rs: refreshed rows take their file by
@@ -42,7 +42,7 @@ from pathlib import Path
 
 REPORT = "filelist-psi-probe.txt"
 DONE = "psi-probe: done"
-EXPECTED_ROWS = 44  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
+EXPECTED_ROWS = 76  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
 
 # Rows the refresh retires (table, name): no longer measured (see the
 # refresh notes in the branch's report).
@@ -56,7 +56,7 @@ RETIRE = [
 ]
 # Rows the refresh adds (table, name): measured by the probe, not in the
 # tables before.
-ADD = [("JIT_EFFECTS", "Endless road"), ("CONSOLEB", "Storm front")]
+ADD = [("JIT_EFFECTS", "Endless road"), ("CONSOLEB", "Storm front"), ("PAINT_FORMULAS", "Neon city (rain 1)")]
 
 LINE = re.compile(r"(psi-probe: refresh(?:-failed)?\|.*) #([0-9a-f]{8})\s*$")
 HEADER = re.compile(r"# OpenDMD (\S+) psi-probe report")
@@ -107,15 +107,19 @@ def parse_text(text: str, into: dict, failed: dict, meta: dict) -> None:
             continue
         _, table, name, look, stem, src, values = f
         h, n = src.split("/")
-        vals = {}
+        vals, opts = {}, ""
         for kv in values.split():
-            k, v = kv.split("=")
-            vals[k] = int(v)
+            k, v = kv.split("=", 1)
+            if k == "opts":
+                opts = v
+            else:
+                vals[k] = int(v)
         key = f"{table}|{name}|{look}"
         into[key] = {
             "table": table, "name": name, "look": None if look == "-" else look,
-            "file": f"opendmd-web/formulas/{stem}.psi", "src_fnv64": h, "src_len": int(n),
-            "us": vals.get("us"), "values": vals,
+            # (`-`: a source written out in measured.rs or the probe, no file.)
+            "file": None if stem == "-" else f"opendmd-web/formulas/{stem}.psi", "src_fnv64": h, "src_len": int(n),
+            "us": vals.get("us"), "values": vals, "opts": opts,
         }
         failed.pop(key, None)
 
@@ -299,14 +303,16 @@ def git(repo: Path, *args: str) -> str:
 def cmd_apply(a) -> int:
     repo = Path(a.repo).resolve()
     res = json.loads(Path(a.results).read_text())
-    if not res.get("done") or res.get("failed"):
-        print("the results are not a finished probe with no failed rows", file=sys.stderr)
+    # (With --only, a failed row not named is no matter.)
+    failed = [f for f in res.get("failed", []) if not a.only or f"{f['table']} {f['name']}" + (f" {f['look']}" if f["look"] not in ("-", None) else "") in a.only]
+    if not res.get("done") or failed:
+        print("the results are not a finished probe with no failed rows" + (f" (failed: {[f['name'] for f in failed]})" if failed else ""), file=sys.stderr)
         return 1
     # (A whole run of a probe build, unless --partial: every row the
     # report says it measured, and a firmware version that says probe.)
     if not a.partial:
         why = []
-        if res.get("of") is None or len(res["rows"]) != res["of"]:
+        if res.get("of") is None or len(res["rows"]) + len(res.get("failed", [])) != res["of"]:
             why.append(f"{len(res['rows'])} rows, the report says {res.get('of')}")
         if "probe" not in (res.get("firmware") or ""):
             why.append(f"firmware {res.get('firmware')!r} is not a probe build")
@@ -315,7 +321,19 @@ def cmd_apply(a) -> int:
             return 1
     # (The CAL_ rows are the board's calibration, in no table.)
     rows = {(r["table"], r["name"], r["look"]): r for r in res["rows"] if not r["table"].startswith("CAL_")}
+    # --only: those rows of a whole run, the rest of the tables left as
+    # they are (nothing retired, nothing added but what is named).
+    if a.only:
+        want = set(a.only)
+        key = lambda k: f"{k[0]} {k[1]}" + (f" {k[2]}" if k[2] else "")
+        rows = {k: r for k, r in rows.items() if key(k) in want}
+        missing = want - {key(k) for k in rows}
+        if missing:
+            print(f"--only: not in the results: {sorted(missing)}", file=sys.stderr)
+            return 1
     add = [x for x in ADD if not (a.no_storm_front and x[1] == "Storm front")]
+    if a.only:
+        add = [x for x in add if f"{x[0]} {x[1]}" in set(a.only)]
     mpath, epath = repo / "opendmd-psi/tests/measured.rs", repo / "opendmd-psi/tests/estimate.rs"
     msrc, esrc = mpath.read_text(), epath.read_text()
 
@@ -324,6 +342,8 @@ def cmd_apply(a) -> int:
     at = {}
     bad = []
     for r in rows.values():
+        if r["file"] is None:
+            continue
         f = repo / r["file"]
         b = f.read_bytes()
         if f"{fnv64(b):016x}" != r["src_fnv64"] or len(b) != r["src_len"]:
@@ -337,7 +357,7 @@ def cmd_apply(a) -> int:
     edits = []  # (start, end, text) on msrc
     measured_at = {}  # key -> (path, commit); None: remove
     done = set()
-    tables = ["STEPS", "LOOKS", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
+    tables = ["STEPS", "LOOKS", "DRAW_LANES", "FRAME_STEPS", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
     for table in tables:
         lo, hi = table_span(msrc, table)
         insert_at = None
@@ -347,7 +367,7 @@ def cmd_apply(a) -> int:
             looks = table in ("LOOKS", "JIT_LOOKS")
             look = f"{unstr(fl[2])} {fl[3]}" if looks else None
             multiline = "\n" in msrc[t["start"]:t["end"]]
-            if (table, name) in RETIRE:
+            if (table, name) in RETIRE and not a.only:
                 s, e = line_bounds(msrc, t["start"], t["end"], comments=True)
                 edits.append((s, e, ""))
                 insert_at = insert_at if insert_at is not None else s
@@ -358,15 +378,28 @@ def cmd_apply(a) -> int:
             if r is None:
                 continue
             nf = list(fl)
-            nf[1] = f'include_str!("../../{r["file"]}")'
+            if r["file"] is None:
+                # (A source written out: the board's must be it.)
+                m = re.match(r'include_str!\(\s*"(device/[^"]+)"\s*\)', fl[1])
+                lit = unstr(fl[1]).encode() if fl[1].startswith('"') else (repo / "opendmd-psi/tests" / m.group(1)).read_bytes() if m else b""
+                if f"{fnv64(lit):016x}" != r["src_fnv64"]:
+                    print(f"{table} {name}: the source in measured.rs is not the one measured", file=sys.stderr)
+                    return 1
+            else:
+                nf[1] = f'include_str!("../../{r["file"]}")'
             if table == "PAINT_FORMULAS":
-                nf[2], nf[3] = str(r["values"]["vm"]), str(r["values"]["jit"])
+                # (The row's controls must be the ones the board played it at.)
+                if unstr(fl[2]) != r.get("opts", ""):
+                    print(f"{table} {name}: the row's controls {unstr(fl[2])!r} are not the ones measured ({r.get('opts', '')!r})", file=sys.stderr)
+                    return 1
+                nf[-2], nf[-1] = str(r["values"]["vm"]), str(r["values"]["jit"])
             else:
                 nf[-1] = str(r["us"])
             s, e = t["start"], t["end"]
             edits.append((s, e, render(nf, multiline)))
-            key = f"{table} {name}" + (f" {look}" if table == "LOOKS" else "")
-            measured_at[key] = (r["file"], at[r["file"]])
+            if r["file"] is not None:
+                key = f"{table} {name}" + (f" {look}" if table == "LOOKS" else "")
+                measured_at[key] = (r["file"], at[r["file"]])
             done.add((table, name, look))
         # New rows: where the first retired row of the table was, else last.
         # (Already in the table, from an earlier apply: refreshed above.)
@@ -376,11 +409,35 @@ def cmd_apply(a) -> int:
             if r is None:
                 print(f"no measurement for the new row {table} {name}", file=sys.stderr)
                 return 1
-            text = render([rust_str(name), f'include_str!("../../{r["file"]}")', str(r["us"])], True)
+            fields = [rust_str(name), f'include_str!("../../{r["file"]}")']
+            if table == "PAINT_FORMULAS":
+                fields += [rust_str(r["opts"]), str(r["values"]["vm"]), str(r["values"]["jit"])]
+            else:
+                fields.append(str(r["us"]))
+            text = render(fields, table != "PAINT_FORMULAS")
             pos = insert_at if insert_at is not None else msrc.rfind("\n", lo, hi) + 1
             edits.append((pos, pos, f"    {text},\n"))
             measured_at[f"{table} {name}"] = (r["file"], at[r["file"]])
             done.add((table, name, None))
+    # The draw lanes' base, a constant of its own.
+    base = rows.get(("DRAW_LANES_BASE", "base", None))
+    if base is not None:
+        m = re.search(r"pub const DRAW_LANES_BASE: u32 = (\d+);", msrc)
+        lit = b"draw { dot(-1, -1, t) }\ngray(ink)"
+        if not m or f"{fnv64(lit):016x}" != base["src_fnv64"]:
+            print("DRAW_LANES_BASE: not found, or not the source measured", file=sys.stderr)
+            return 1
+        edits.append((m.start(1), m.end(1), str(base["us"])))
+        done.add(("DRAW_LANES_BASE", "base", None))
+    # The frame steps' base, a constant of its own (its file in tests/device/).
+    fbase = rows.get(("FRAME_STEPS_BASE", "frame base", None))
+    if fbase is not None:
+        m = re.search(r'pub const FRAME_STEPS_BASE: \(&str, u32\) = \(include_str!\("([^"]+)"\), (\d+)\);', msrc)
+        if not m or f"{fnv64((repo / 'opendmd-psi/tests' / m.group(1)).read_bytes()):016x}" != fbase["src_fnv64"]:
+            print("FRAME_STEPS_BASE: not found, or not the source measured", file=sys.stderr)
+            return 1
+        edits.append((m.start(2), m.end(2), str(fbase["us"])))
+        done.add(("FRAME_STEPS_BASE", "frame base", None))
     missing = [k for k in rows if k not in done]
     if missing:
         print(f"rows measured but not in any table (left out): {missing}", file=sys.stderr)
@@ -452,6 +509,7 @@ def main() -> int:
     ap_.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent))
     ap_.add_argument("--dry-run", action="store_true")
     ap_.add_argument("--no-storm-front", action="store_true", help="leave Storm front out of CONSOLEB")
+    ap_.add_argument("--only", action="append", metavar="ROW", help='only this row ("TABLE name[ blend k]"; again for more): the other rows stay as they are')
     ap_.add_argument("--partial", action="store_true", help="apply a results file with rows missing or from a build not named a probe")
     a = ap.parse_args()
     return {"collect": cmd_collect, "parse": cmd_parse, "apply": cmd_apply}[a.cmd](a)

@@ -886,7 +886,8 @@ and the colour `pal(P, c ? A : B)` (~190 saved with `* k` of a row value,
 - **noise at a whole z** (`noise(x, y, 0)`, any whole constant third
   value) is ~470 ns, half the 855 of a moving one.
 
-Ratings: **light ≤ 5 ms**, **medium ≤ 8 ms**, **heavy** beyond (drawn every 4th refresh or less often; `smooth` needs ≤ 5 ms
+Ratings: **light ≤ 5 ms**, **medium ≤ 8 ms**, **heavy** beyond, each said "close to" the next within 15 % of its edge (the
+estimate is the worst frame at any setting, and can read up to ~15 % under the panel) (heavy: drawn every 4th refresh or less often; `smooth` needs ≤ 5 ms
 for every refresh, else it is drawn every 2nd; the panel refuses past 40 ms on the VM, 12 ms for a look). The worked
 examples here are ≤ 10 ms; example 35 rates heavy. Division by a constant is a
 multiply. One `noise` or `len` is fine; four are heavy. Per-pixel `px`

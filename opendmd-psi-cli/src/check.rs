@@ -151,10 +151,15 @@ pub fn run(args: Vec<String>) -> i32 {
     let vm_us = prog.esp32_us_still();
     let jit_ok = opendmd_psi::jit::refusal(&prog).is_none();
     let us = if jit_ok { prog.esp32_us_jit_still() } else { vm_us };
+    // (Within 15 % under the next rating's edge, it says so: the estimate
+    // is the worst any frame and setting can be, but it may read low by
+    // that much on the board.)
     let rating = match us {
         _ if prog.panel_refusal(prog.over()).is_some() => "too heavy, refused (below)",
-        0..=5000 => "light",
-        5001..=8000 => "medium",
+        0..=4250 => "light",
+        4251..=5000 => "light, close to medium",
+        5001..=6800 => "medium",
+        6801..=8000 => "medium, close to heavy",
         _ => "heavy",
     };
     let reads: Vec<&str> = [

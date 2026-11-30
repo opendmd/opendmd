@@ -1,0 +1,10 @@
+loop 8
+-- psi-refresh calibration: two scenes, each on its own half of the rows
+below = py > 15
+scene low when below {
+  v = sin(x*3 + t)
+}
+scene high when 1 - below {
+  w = sin(x*5 - t)
+}
+gray(v + w)

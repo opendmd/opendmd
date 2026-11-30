@@ -1,0 +1,10 @@
+loop 8
+-- psi-refresh: a sprite's pixel a pixel (SPR) over gray(x)
+sprite ship {
+  key . 0, W #fff
+  ..W..
+  .WWW.
+  WWWWW
+  W.W.W
+}
+gray(ship[px % 5, py % 4] + x*0.01)

@@ -120,48 +120,51 @@ pub const EFFECTS: &[(&str, &str, u32)] = &[
 // s2probe-b's before it): the draw rows with their loops run as lanes, VM
 // p50 µs a frame, compared over the one-dot base (`DRAW_LANES_BASE`); the
 // last two rows: steps laned since psi-speed3, and steps still worked out
-// turn by turn (`LANE_EVAL_NS`).
-pub const DRAW_LANES_BASE: u32 = 633;
+// turn by turn (`LANE_EVAL_NS`). The base and every row again by
+// psi-refresh (1.1.0-beta.4.probe4, 2026-11-30, the spare test board),
+// their sources as written here: the dot loops 80-130 ns a turn faster
+// than s3probe-a's, the line loops the same (`LANE_TURN_NS` 300 -> 210).
+pub const DRAW_LANES_BASE: u32 = 674;
 pub const DRAW_LANES: &[(&str, &str, u32)] = &[
     (
         "lanes: 1024 dots off",
         "draw { for k < 1024 { dot(-1, -1, t) } }\ngray(ink)",
-        1371,
+        1330,
     ),
     (
         "lanes: +add",
         "draw { for k < 1024 { dot(-1, -1, k + t) } }\ngray(ink)",
-        1516,
+        1456,
     ),
     (
         "lanes: +hash",
         "draw { for k < 1024 { dot(-1, -1, hash(k, t)) } }\ngray(ink)",
-        1597,
+        1536,
     ),
     (
         "lanes: dot on panel x1024",
         "draw { for k < 1024 { dot(k % 128, 5 + t) } }\ngray(ink)",
-        2044,
+        1953,
     ),
     (
         "lanes: line 12 x256",
         "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)",
-        1882,
+        1922,
     ),
     (
         "lanes: line 100 x64",
         "draw { for k < 64 { line(10, 5, 109, 5 + t) } }\ngray(ink)",
-        2395,
+        2484,
     ),
     (
         "lanes: laned mod cmp sin",
         "draw { for k < 1024 { dot(-1, -1, sin(k*0.01 + t) + (k % 7 >= 3) + (k % 5 != 1)) } }\ngray(ink)",
-        2236,
+        2186,
     ),
     (
         "lanes: eval noise digit sqrt step",
         "draw { for k < 1024 { dot(-1, -1, noise(k*0.1, t, 0.5) + digit(k % 10, 1, 2) + sqrt(k + t) + step(0.5, frac(k*0.3))) } }\ngray(ink)",
-        5903,
+        5781,
     ),
 ];
 // The examples' VM frames (`speed2` rows, as compiled with the runs and
@@ -363,17 +366,43 @@ pub const UNDER: &[(&str, &str, u32)] = &[
 // Formulas that paint or read the picture elsewhere, on the real path (the
 // same run; palm and paint-heavy as looks: they paint without a colour
 // line), VM and JIT p50 µs a frame.
-pub const PAINT_FORMULAS: &[(&str, &str, u32, u32)] = &[
-    ("functions", include_str!("device/functions.psi"), 7330, 6799),
-    ("paint-heavy", include_str!("device/paint-heavy.psi"), 6407, 5569),
-    ("palm", include_str!("device/palm.psi"), 3233, 2385),
+// (`opts`: the controls the board played it at, as a path's options,
+// `b=1` the second control at 1; "" its defaults.)
+pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
+    ("functions", include_str!("device/functions.psi"), "", 7330, 6799),
+    ("paint-heavy", include_str!("device/paint-heavy.psi"), "", 6407, 5569),
+    ("palm", include_str!("device/palm.psi"), "", 3233, 2385),
     // (The JIT's under(x, y) template, the second run, paint80-f6aa6.)
-    ("pixelate", include_str!("device/pixelate.psi"), 5318, 2645),
-    ("under-shake", include_str!("device/under-shake.psi"), 5312, 2563),
-    // (Neon city: the gallery's, its storm, bolt, palette tween and rain
-    // included, by psi-refresh, 2026-11-28, 1.1.0-beta.4.probe1: the real
-    // path, JIT off and on.)
-    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), 5430, 4224),
+    ("pixelate", include_str!("device/pixelate.psi"), "", 5318, 2645),
+    ("under-shake", include_str!("device/under-shake.psi"), "", 5312, 2563),
+    // (Neon city: the gallery's as it is now, its air traffic, the skyline
+    // and the street as scenes and the rain field included, at its defaults
+    // (Lightning 0.5, Rain 0) and at Rain 1, by psi-refresh probe5
+    // (1.1.0-beta.4.probe5, 2026-11-30): the real path, JIT off and on. The
+    // other rows here stay at their own runs'. Against the per-frame
+    // estimate at each setting (frame steps costed, `frame_ns`): VM -11 %
+    // and -8 %, JIT -18 % and -14 %. The rain itself is modelled within
+    // 1-3 % (Rain 0 -> 1: VM +1,424 µs measured, +1,437 estimated; JIT
+    // +1,012, +1,047); what is missing is about the same at both
+    // settings: ~510 µs on the VM and ~750 with the JIT, two thirds of it
+    // shared (a stage both run the same way) and ~250 µs the JIT's own.
+    // The next probe's rows bisect it.)
+    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4683, 4203),
+    ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 6107, 5215),
+];
+
+// Frame steps (psi-refresh probe5, 1.1.0-beta.4.probe5, 2026-11-30, the
+// spare test board; probe4's within 1 %): chains over a base of one add
+// and a multiply (tests/device/frame-*.psi; the sine chain an add and a
+// sine a link), compiled as STEPS (no runs, the checked steps, unfused
+// compares), the VM's frame directly, p50 µs: the fit set for `frame_ns`,
+// held by what each adds over the base.
+pub const FRAME_STEPS_BASE: (&str, u32) = (include_str!("device/frame-base.psi"), 910);
+pub const FRAME_STEPS: &[(&str, &str, u32)] = &[
+    ("frame add 128", include_str!("device/frame-add-128.psi"), 965),
+    ("frame sin 128", include_str!("device/frame-sin-128.psi"), 1031),
+    ("frame hash 128", include_str!("device/frame-hash-128.psi"), 978),
+    ("frame noise 64", include_str!("device/frame-noise-64.psi"), 985),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,

@@ -1,0 +1,6 @@
+loop 8
+-- psi-refresh calibration: scenes' base: both halves' values on every row
+v = sin(x*3 + t)
+w = sin(x*5 - t)
+below = py > 15
+gray(below ? v : w)
