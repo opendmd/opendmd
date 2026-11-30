@@ -268,13 +268,54 @@ fn the_paint_and_under_estimates_fit_the_spare() {
         // and under-shake's rows show.)
         row(format!("under {name}"), us * 105 / 100, p.esp32_us(), 0.15);
     }
-    for &(name, src, vm, jit) in measured::PAINT_FORMULAS {
+    // The Formulas as the board played them: at their controls' defaults
+    // (the probe opens them so), each frame's estimate as the panel's
+    // governor takes it (`tier_us_frame`, `vm_us_frame`: its scenes by the
+    // rows each is on, the draw stage's `if` arms taken), the median of
+    // the frames the probe timed. (Not `esp32_us`: that is the worst any
+    // frame and any setting can be, the panel's limit, which a Formula
+    // with scenes, `if`s or a control that turns a part off is never near
+    // at its defaults.)
+    for &(name, src, opts, vm, jit) in measured::PAINT_FORMULAS {
         let p = opendmd_psi::compile(src).unwrap();
-        row(format!("formula {name} (vm)"), vm, p.esp32_us(), 0.15);
-        row(format!("formula {name} (jit)"), jit, p.esp32_us_jit(), 0.20);
+        let (fvm, fjit) = frame_estimates(&p, opts);
+        row(format!("formula {name} (vm)"), vm, fvm, 0.15);
+        row(format!("formula {name} (jit)"), jit, fjit, 0.20);
     }
     println!("{}", rows.join("\n"));
     assert!(bad.is_empty(), "outside: {bad:?}\n{}", rows.join("\n"));
+}
+
+/// `p`'s per-frame estimates (VM, and the panel's tier: the JIT's where it
+/// takes the program), without the still cache, at the controls `opts`
+/// gives (the rest at their defaults): the median over the frames a probe's effect row times (300,
+/// 20 ms apart, after 12). For a Formula without scenes or `if`s outside
+/// its draw loops, `esp32_us` and `esp32_us_jit` exactly.
+fn frame_estimates(p: &opendmd_psi::Program, opts: &str) -> (u32, u32) {
+    use opendmd_psi::{golden, scene_rows, Scratch, OWN};
+    // (`opts`: `a=`, `b=`, `c=` as a path gives them, 0 to 1.)
+    let mut given = [None; 3];
+    for kv in opts.split('&').filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').expect("opts: k=v");
+        let i = usize::from(k.as_bytes()[0] - b'a');
+        given[i] = Some((v.parse::<f64>().unwrap() * 65536.0).round() as i32);
+    }
+    let [a, b, c] = p.meta().values(given);
+    let (mut vm, mut tier) = (Vec::new(), Vec::new());
+    let mut s = Scratch::<128>::new();
+    for k in 12..312u64 {
+        let mut inp = golden::inputs(0);
+        (inp.a, inp.b, inp.c) = (a, b, c);
+        inp.set_ms(p, k * 20);
+        let ran = scene_rows(p, &mut s, &inp, &OWN);
+        // (`look`: without the still cache, as the rows were measured and
+        // as `esp32_us` / `esp32_us_jit` count them.)
+        vm.push(p.vm_us_frame(true, &ran));
+        tier.push(p.tier_us_frame(true, &ran));
+    }
+    vm.sort_unstable();
+    tier.sort_unstable();
+    (vm[vm.len() / 2], tier[tier.len() / 2])
 }
 
 /// Scenes (psi-p0, P0b-1): the estimate is the steps outside scenes and the
@@ -407,7 +448,7 @@ const MEASURED_AT: &[(&str, &str, &str)] = &[
     ("EFFECTS Wireframe cube", "opendmd-web/formulas/wireframe-cube.psi", "41a642a"),
     ("JIT_EFFECTS Endless road", "opendmd-web/formulas/endless-road.psi", "1c04f6e"),
     ("CONSOLEB Storm front", "opendmd-web/formulas/storm-front.psi", "b51f789"),
-    ("PAINT_FORMULAS Neon city", "opendmd-web/formulas/neon-city.psi", "3c1e207"),
+    ("PAINT_FORMULAS Neon city", "opendmd-web/formulas/neon-city.psi", "f28a2bc"),
 ];
 
 /// A Formula's source as the player sees it: comments, blank lines and
@@ -534,7 +575,7 @@ fn stale_board_measurements() {
     for &(n, s, b, k, _) in measured::LOOKS {
         inline.push((format!("{n} ({b} {k} %)"), s));
     }
-    for &(n, s, _, _) in measured::PAINT_FORMULAS {
+    for &(n, s, _, _, _) in measured::PAINT_FORMULAS {
         inline.push((n.to_string(), s));
     }
     for (name, src) in inline {

@@ -363,17 +363,26 @@ pub const UNDER: &[(&str, &str, u32)] = &[
 // Formulas that paint or read the picture elsewhere, on the real path (the
 // same run; palm and paint-heavy as looks: they paint without a colour
 // line), VM and JIT p50 µs a frame.
-pub const PAINT_FORMULAS: &[(&str, &str, u32, u32)] = &[
-    ("functions", include_str!("device/functions.psi"), 7330, 6799),
-    ("paint-heavy", include_str!("device/paint-heavy.psi"), 6407, 5569),
-    ("palm", include_str!("device/palm.psi"), 3233, 2385),
+// (`opts`: the controls the board played it at, as a path's options,
+// `b=1` the second control at 1; "" its defaults.)
+pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
+    ("functions", include_str!("device/functions.psi"), "", 7330, 6799),
+    ("paint-heavy", include_str!("device/paint-heavy.psi"), "", 6407, 5569),
+    ("palm", include_str!("device/palm.psi"), "", 3233, 2385),
     // (The JIT's under(x, y) template, the second run, paint80-f6aa6.)
-    ("pixelate", include_str!("device/pixelate.psi"), 5318, 2645),
-    ("under-shake", include_str!("device/under-shake.psi"), 5312, 2563),
-    // (Neon city: the gallery's, its storm, bolt, palette tween and rain
-    // included, by psi-refresh, 2026-11-28, 1.1.0-beta.4.probe1: the real
-    // path, JIT off and on.)
-    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), 5430, 4224),
+    ("pixelate", include_str!("device/pixelate.psi"), "", 5318, 2645),
+    ("under-shake", include_str!("device/under-shake.psi"), "", 5312, 2563),
+    // (Neon city: the gallery's as it is now, its air traffic, the skyline
+    // and the street as scenes and the rain field included, at its defaults
+    // (Lightning 0.5, Rain 0), by psi-refresh, 2026-11-30,
+    // 1.1.0-beta.4.probe3 (built from 8e959f4): the real path, JIT off and
+    // on. The other rows here stay at their own runs'. Against the
+    // per-frame estimate at those controls, VM -13 %, JIT -20 %, the
+    // band's edge: the estimate costs no frame steps (`ops[..frame_end]`;
+    // Neon city has 263 of them), and guesses its ink lines at 12 px;
+    // psi-refresh's CAL_FRAME, CAL_SCENES and CAL_INK rows measure what
+    // a model for them needs, and "Neon city (rain 1)" the rain.)
+    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4647, 4116),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,
