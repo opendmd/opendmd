@@ -187,7 +187,12 @@ changes only the preview.
 In your web app, the buttons under the code are these.
 
 - **Save** (Ctrl+S) keeps it under its name, on your panel when it has a
-  card and in this browser otherwise.
+  card and in this browser otherwise. If you changed the name of one you
+  had saved, it asks whether to save it as a new Formula (the old one stays
+  as it was) or rename it (playlists and the panel's look and start-up
+  keep using it).
+- **Save a copy** saves one of yours as a new Formula, numbered ("Dusk 2"),
+  and carries on with the copy.
 - **Show on panel** (Ctrl+Enter) plays it on the panel until the playlist
   moves on. It is there when the web app is your display's own.
 - **Add to playlist…** puts it in one of your playlists.

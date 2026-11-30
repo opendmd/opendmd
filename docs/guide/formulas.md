@@ -44,6 +44,9 @@ From a Formula's details:
 - **Save as GIF…** makes a GIF of it to add to your card ([Saving as a GIF](#saving-as-a-gif)).
 - **Settings…** opens it in the editor with its settings: its name, its
   controls and whether it can be the panel's look.
+- **Duplicate** makes a copy of one of yours beside it, numbered ("Dusk
+  2"). Changing a Formula's name in the editor asks whether you want a new
+  one or the same one renamed.
 - **Delete…** takes away one of yours.
 - **+ New formula** starts a fresh one.
 

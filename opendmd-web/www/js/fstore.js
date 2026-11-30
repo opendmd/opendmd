@@ -98,9 +98,11 @@ export async function put(f) {
   }
   let file = f.file;
   if (!file) {
-    const s = slug(f.name || ''), used = new Set(cache.map((x) => x.file));
+    // (A new one never lands on a name taken on the card: FAT matches names in any case, and a compiled file
+    // with no source, a gallery add's half, takes its name too. The next free `-2`, `-3`, … as a gallery add does.)
+    const s = slug(f.name || ''), used = new Set([...cache.map((x) => x.file.toLowerCase()), ...[...built].map((p) => p.replace(/\.psb$/, '.psi'))]);
     file = `${DIR}/${s}.psi`;
-    for (let n = 2; used.has(file); n++) file = `${DIR}/${s}-${n}.psi`;
+    for (let n = 2; used.has(file.toLowerCase()); n++) file = `${DIR}/${s}-${n}.psi`;
   }
   await app.src.writeFile(file, f.src);
   await compile(file, f.src);
