@@ -119,6 +119,10 @@ pub struct Scratch<const N: usize> {
     pub(crate) order: u8,
     pub(crate) last: u8,
     pub(crate) next: u8,
+    /// Racing the beam split ([`Scratch::set_beam_tops`]): each pair's top
+    /// row told as well, [`BEAM_TOP`], before its bottom row is drawn.
+    /// Kept across frames (the player sets it before each).
+    pub(crate) tops: bool,
     pub(crate) beam: BeamSink,
 }
 
@@ -136,6 +140,7 @@ impl<const N: usize> Scratch<N> {
             order: 0,
             last: 0,
             next: 0,
+            tops: false,
             beam: BeamSink::default(),
         };
         s.reset();
@@ -154,6 +159,16 @@ impl<const N: usize> Scratch<N> {
 }
 
 impl<const N: usize> Scratch<N> {
+    /// Racing the beam with the panel's halves a refresh apart: tell the
+    /// sink each pair's top row as soon as it is drawn, `sink(BEAM_TOP |
+    /// p, out, top, 0)`, before the pair's bottom row is drawn over the
+    /// frame before's (then `sink(p, …)` as always). Only where the rows
+    /// are drawn one by one in the pair order (the VM's and the kernel's
+    /// raced frames); a frame drawn whole first tells pairs alone.
+    pub fn set_beam_tops(&mut self, on: bool) {
+        self.tops = on;
+    }
+
     /// (The firmware's probe.) Lane register `k` (0 = `L0`) as the VM left it.
     #[doc(hidden)]
     pub fn lane_reg(&self, k: usize) -> &[i32; N] {
@@ -769,6 +784,12 @@ pub type PairSink<'a> = &'a mut (dyn FnMut(usize, &[u8], u32, u32) + 'a);
 /// out, 0, 0)`. The player plans the race from there, so a heavy draw stage
 /// is not counted as the first pair's time (Starfield, beam-b).
 pub const BEAM_START: usize = usize::MAX;
+
+/// What a [`PairSink`] is told, or'd with the pair, when its top row `p`
+/// is drawn and its bottom row `p + 16` still holds the frame before
+/// ([`Scratch::set_beam_tops`]): `sink(BEAM_TOP | p, out, top, 0)`, `top`
+/// the top row's changed groups.
+pub const BEAM_TOP: usize = 1 << 8;
 
 /// Row `i` of the pair order: 0, 16, 1, 17, … 15, 31 (the panel lights
 /// rows `r` and `r + 16` together, `r` = 0..15 down each refresh).
@@ -1413,7 +1434,14 @@ impl<'a> Rows<'a> {
         if last == 0 {
             // SAFETY: as below.
             unsafe { (sink.as_mut())(BEAM_START, out, 0, 0) };
-        } else if last > H / 2 {
+        } else if last <= H / 2 {
+            if scratch.tops {
+                let p = last - 1;
+                let a = self.changed.as_deref().map_or(u32::MAX, |c| c[p]);
+                // SAFETY: as below.
+                unsafe { (sink.as_mut())(BEAM_TOP | p, out, a, 0) };
+            }
+        } else {
             let row = last - 1;
             let p = row - H / 2;
             let (a, b) = self

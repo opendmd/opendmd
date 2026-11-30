@@ -20,28 +20,37 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
-## 1.1.0-beta.5 · 2026-11-28
+## 1.1.0-beta.5 · 2026-11-30
 
-What you play yourself stays on the panel until you change it, and
-Formulas that never repeat get their full turn in a playlist.
+What you play yourself stays on the panel until you change it, the web app
+is easier to get around, and moving edges in Formulas no longer step in the
+middle of the panel.
 
 - A GIF or Formula you play yourself now stays on the panel, looping, until
-  you skip it, play something else or go back to the playlist, instead of
-  playing once and moving on. That covers **Play now**, Recently played,
-  **Show on panel** in the editor and Remote control. Now says **Kept on
-  the panel until you change it**, with **Back to the playlist**. The
-  **Keep on the panel** setting is gone.
-- In a playlist, a Formula that goes on without repeating (Endless road,
-  Neon city, Rift patrol and others) now stays for the playlist's longest
-  time, 30 seconds unless you change it, instead of about a second.
-  Formulas with a loop still play whole loops, as GIFs do. The setting is
-  now called **Each GIF or Formula stays**.
-- A setting you change while a Formula is on the panel is saved within a
-  minute, so cutting the power no longer loses it.
-- The editor's light / medium / heavy is closer to what the panel really
-  takes, and says when a Formula is close to the next rating ("light for the
-  panel, close to medium"). Rift patrol is now too heavy to play as a look
-  over your GIFs; it plays as before on its own.
+  you skip it, play something else or go back to the playlist. Now says
+  **Kept on the panel until you change it**, with **Back to the playlist**.
+  In a playlist, a Formula that goes on without repeating (Endless road and
+  others) stays for the playlist's longest time, 30 seconds unless you
+  change it, instead of about a second. The setting is now called **Each
+  GIF or Formula stays**, and **Keep on the panel** is gone.
+- The web app: a **Play** button on every playlist and a **Playing from**
+  switcher on Now; what is playing shown on every page; titles in place of
+  file names; a simpler **Add GIFs**; Settings split into WiFi, Remote
+  control, Updates, Advanced and About; a heart for favourites in place of
+  stars. Making art has moved to the Studio on opendmd.dev.
+- The Formula editor keeps the preview in view while you scroll the code
+  (the pin turns that off), never shows a sample picture behind a
+  see-through Formula, no longer spell-checks code, and points out a stray
+  comma. Its light / medium / heavy is closer to what the panel really
+  takes and says when a Formula is close to the next rating. Rift patrol is
+  now too heavy to play as a look over your GIFs; it plays as before on its
+  own.
+- Something moving across a Formula, such as a bar or a car, no longer
+  shows a step halfway down the panel when your eye follows it: Formulas
+  now light the panel's two halves the way GIFs already did.
+- A playlist played in order keeps its place across a restart. A setting
+  changed while a Formula is on the panel is saved within a minute. Remote
+  control lists the Formulas on your panel.
 
 ## 1.1.0-beta.4 · 2026-11-26
 

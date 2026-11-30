@@ -264,9 +264,9 @@ playing in a playlist, take it out of the playlist.
 
 ## Formulas
 
-Formulas are a few lines of maths that draw on the panel. The view has
-examples to remix, a live editor, the gallery and **Save as GIF…**. See
-[Formulas](formulas.md), and [Make a Formula](psi-1.md) to write your own.
+A Formula is a short program that draws an animation on the panel. The
+view has examples to remix, a live editor, the gallery and **Save as GIF…**.
+See [Formulas](formulas.md), and [Make a Formula](psi-1.md) to write your own.
 
 ## Settings
 

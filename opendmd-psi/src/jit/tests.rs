@@ -68,9 +68,26 @@ fn kernel_frame_beam(
     before: Option<&[u8]>,
     sink: Option<crate::PairSink<'_>>,
 ) -> (Vec<u8>, u64, [u32; H]) {
+    kernel_frame_tops(prog, low, inputs, still, with, before, sink, false)
+}
+
+/// [`kernel_frame_beam`], each top row told too when `tops`
+/// (`Scratch::set_beam_tops`).
+#[allow(clippy::too_many_arguments)]
+fn kernel_frame_tops(
+    prog: &Prog,
+    low: &Lowered,
+    inputs: &Inputs,
+    still: Option<&mut Still>,
+    with: With,
+    before: Option<&[u8]>,
+    sink: Option<crate::PairSink<'_>>,
+    tops: bool,
+) -> (Vec<u8>, u64, [u32; H]) {
     let mut t = EmuTarget::new(&low.code);
     let mut ctx = vec![0u32; low.words.len()];
     let mut s = Scratch::<128>::new();
+    s.set_beam_tops(tops);
     // (Word-aligned, as the player's canvas.)
     let mut words = vec![0u32; W * H * 3 / 4];
     let out: &mut [u8] = bytemuck_bytes(&mut words);
@@ -992,40 +1009,55 @@ fn kernels_race_the_beam_as_the_vm_draws_at_once() {
                     want,
                     &mut want_ch,
                 );
-                let mut told = Vec::new();
-                let mut sink = |p: usize, out: &[u8], a: u32, b: u32| {
-                    let row = |r: usize, pic: &[u8]| pic[r * W * 3..(r + 1) * W * 3].to_vec();
-                    for q in 0..H / 2 {
-                        let pic = if p != crate::BEAM_START && q <= p {
-                            &want[..]
-                        } else {
-                            &before[..]
-                        };
-                        assert!(
-                            row(q, out) == row(q, pic)
-                                && row(q + H / 2, out) == row(q + H / 2, pic),
-                            "{name} at {ms} ms: pair {q} when pair {p} was told"
-                        );
-                    }
-                    told.push((p, a, b));
-                };
-                let (got, _, got_ch) = kernel_frame_beam(
-                    &prog,
-                    &low,
-                    &inputs,
-                    None,
-                    with,
-                    Some(&before),
-                    Some(&mut sink),
-                );
-                assert_eq!(&got[..], &want[..], "{name} at {ms} ms");
-                assert_eq!(got_ch, want_ch, "{name} at {ms} ms: what changed");
-                let want_told: Vec<_> = [(crate::BEAM_START, 0, 0)]
-                    .into_iter()
-                    .chain((0..H / 2).map(|p| (p, want_ch[p], want_ch[p + H / 2])))
-                    .collect();
-                assert_eq!(told, want_told, "{name} at {ms} ms: the pairs told");
-                n += 1;
+                // Each top row told too (`Scratch::set_beam_tops`): row
+                // `p` new, its bottom row still the old.
+                for tops in [false, true] {
+                    let mut told = Vec::new();
+                    let mut sink = |p: usize, out: &[u8], a: u32, b: u32| {
+                        let row = |r: usize, pic: &[u8]| pic[r * W * 3..(r + 1) * W * 3].to_vec();
+                        if p != crate::BEAM_START && p & crate::BEAM_TOP != 0 {
+                            let q = p & !crate::BEAM_TOP;
+                            assert!(row(q, out) == row(q, &want[..]), "{name} at {ms} ms: top {q}");
+                            assert!(row(q + H / 2, out) == row(q + H / 2, &before[..]), "{name} at {ms} ms: bottom {q}");
+                            told.push((p, a, b));
+                            return;
+                        }
+                        for q in 0..H / 2 {
+                            let pic = if p != crate::BEAM_START && q <= p {
+                                &want[..]
+                            } else {
+                                &before[..]
+                            };
+                            assert!(
+                                row(q, out) == row(q, pic)
+                                    && row(q + H / 2, out) == row(q + H / 2, pic),
+                                "{name} at {ms} ms: pair {q} when pair {p} was told"
+                            );
+                        }
+                        told.push((p, a, b));
+                    };
+                    let (got, _, got_ch) = kernel_frame_tops(
+                        &prog,
+                        &low,
+                        &inputs,
+                        None,
+                        with,
+                        Some(&before),
+                        Some(&mut sink),
+                        tops,
+                    );
+                    assert_eq!(&got[..], &want[..], "{name} at {ms} ms");
+                    assert_eq!(got_ch, want_ch, "{name} at {ms} ms: what changed");
+                    let want_told: Vec<_> = [(crate::BEAM_START, 0, 0)]
+                        .into_iter()
+                        .chain((0..H / 2).flat_map(|p| {
+                            let top = tops.then_some((crate::BEAM_TOP | p, want_ch[p], 0));
+                            top.into_iter().chain([(p, want_ch[p], want_ch[p + H / 2])])
+                        }))
+                        .collect();
+                    assert_eq!(told, want_told, "{name} at {ms} ms: the pairs told");
+                    n += 1;
+                }
             }
         }
     }

@@ -3312,6 +3312,78 @@ fn a_frame_raced_in_pair_order_is_the_frame_drawn_at_once() {
     assert!(frames >= 200, "only {frames} frames raced");
 }
 
+/// Racing the beam with the halves a refresh apart
+/// ([`Scratch::set_beam_tops`]): each pair's top row is told, `BEAM_TOP |
+/// p` with its changed groups, as soon as it is drawn and while its bottom
+/// row still holds the frame before; then the pair as always. The bytes
+/// and the changed groups are the frame drawn at once; a `rate` formula
+/// (drawn whole first) tells no top rows; and the setting is kept across
+/// frames until cleared.
+#[test]
+fn a_raced_frame_tells_each_top_row_before_its_bottom_row_is_drawn() {
+    let mut frames = 0;
+    for (name, src) in every_formula() {
+        let Ok(prog) = compile(&src) else { continue };
+        let rate = prog.rate().is_some();
+        for ms in [0, 777] {
+            let mut before_w = vec![0u32; W * H * 3 / 4];
+            let before = words_as_bytes(&mut before_w);
+            render_rows_ink::<LANES>(&prog, &mut Scratch::new(), Some(&mut Ink::boxed()), &golden::inputs(ms), &OWN, None, u32::MAX, before);
+            let before = before.to_vec();
+            let mut inputs = golden::inputs(ms + 40);
+            inputs.set_ms(&prog, u64::from(ms + 40));
+            let mut want_w = vec![0u32; W * H * 3 / 4];
+            let want = words_as_bytes(&mut want_w);
+            want.copy_from_slice(&before);
+            let mut want_ch = [0u32; H];
+            render_rows_changed::<LANES>(&prog, &mut Scratch::new(), Some(&mut Ink::boxed()), None, &inputs, &OWN, None, u32::MAX, want, &mut want_ch);
+            let want = want.to_vec();
+            let mut got_w = vec![0u32; W * H * 3 / 4];
+            let got = words_as_bytes(&mut got_w);
+            got.copy_from_slice(&before);
+            let mut got_ch = [0u32; H];
+            let mut told = Vec::new();
+            let mut sink = |p: usize, out: &[u8], a: u32, b: u32| {
+                let row = |r: usize, pic: &[u8]| pic[r * W * 3..(r + 1) * W * 3].to_vec();
+                if p != BEAM_START && p & BEAM_TOP != 0 {
+                    let q = p & !BEAM_TOP;
+                    assert!(row(q, out) == row(q, &want), "{name} at {ms} ms: top row {q} told before drawn");
+                    assert!(
+                        row(q + H / 2, out) == row(q + H / 2, &before),
+                        "{name} at {ms} ms: bottom row {} drawn before top row {q} was told",
+                        q + H / 2
+                    );
+                }
+                told.push((p, a, b));
+            };
+            let mut scratch = Scratch::new();
+            scratch.set_beam_tops(true);
+            render_rows_beam::<LANES>(&prog, &mut scratch, Some(&mut Ink::boxed()), None, &inputs, &OWN, None, got, Some(&mut got_ch), &mut sink);
+            assert_eq!(&got[..], &want[..], "{name} at {ms} ms");
+            assert_eq!(got_ch, want_ch, "{name} at {ms} ms: what changed");
+            let want_told: Vec<_> = [(BEAM_START, 0, 0)]
+                .into_iter()
+                .chain((0..H / 2).flat_map(|p| {
+                    let top = (!rate).then_some((BEAM_TOP | p, want_ch[p], 0));
+                    top.into_iter().chain([(p, want_ch[p], want_ch[p + H / 2])])
+                }))
+                .collect();
+            assert_eq!(told, want_told, "{name} at {ms} ms: the rows told");
+            // Kept for the next frame; cleared, pairs alone.
+            assert!(scratch.tops);
+            scratch.set_beam_tops(false);
+            let mut n = 0;
+            render_rows_beam::<LANES>(&prog, &mut scratch, Some(&mut Ink::boxed()), None, &inputs, &OWN, None, got, None, &mut |p, _, _, _| {
+                assert!(p == BEAM_START || p & BEAM_TOP == 0, "{name}: a top told when not asked");
+                n += 1;
+            });
+            assert_eq!(n, 1 + H / 2);
+            frames += 1;
+        }
+    }
+    assert!(frames >= 100, "only {frames} frames raced");
+}
+
 fn words_as_bytes(w: &mut [u32]) -> &mut [u8] {
     // SAFETY: u32s as their bytes, the same memory.
     unsafe { core::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<u8>(), w.len() * 4) }

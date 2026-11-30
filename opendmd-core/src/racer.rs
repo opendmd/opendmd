@@ -1,0 +1,685 @@
+//! Racing the beam's player side, hardware aside: a Formula's raced
+//! frame planned ([`crate::scan::Beam`]), each pair written in its window
+//! as the player draws it, and with `panel_split` its halves a refresh
+//! apart ([`crate::scan::Split`]). The firmware's `panel::beam` hooks are
+//! this over [`RaceIo`] (the scan position, the clock, the scheduler's
+//! sleep and the DMA writers); the tests run it over a simulated scan.
+//!
+//! One instance, the main task's: no lock (the counters, [`BeamStats`],
+//! are atomics, read by the status).
+
+use crate::canvas::DirtyMap;
+use crate::scan::{race_split, second_room, Beam, Reading, Split, SplitRace, BURST_SLACK_US, PAIRS};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// What the racer needs of the panel.
+pub trait RaceIo {
+    /// The scan position now (`None`: it can't be read).
+    fn read_scan(&mut self) -> Option<Reading>;
+    /// A microsecond clock (wrapping), the one the readings carry.
+    fn now_us(&mut self) -> u32;
+    /// Sleep `ticks` scheduler ticks of 1 ms: wakes between `ticks - 1`
+    /// and `ticks` ms later (never sooner), plus the scheduler's latency.
+    fn sleep_ticks(&mut self, ticks: u32);
+    /// One turn of a busy wait.
+    fn spin(&mut self);
+    /// Write the pixels `dirty` marks of rows `p` and `p + 16` from
+    /// `bytes` (the canvas, packed RGB888) to the panel.
+    fn write_pair(&mut self, bytes: &[u8], dirty: &DirtyMap, p: usize);
+    /// Write the pixels `dirty` marks of row `y` alone.
+    fn write_row(&mut self, bytes: &[u8], dirty: &DirtyMap, y: usize);
+}
+
+/// A top row told ([`Racer::pair`]; `psi::BEAM_TOP`).
+pub const BEAM_TOP: usize = 1 << 8;
+
+/// What one pair's write is allowed in the plan (µs): ~74 measured for
+/// a full pair from flash, plus the scan reading's error (a descriptor,
+/// up to ~102 µs).
+pub const WRITE_US: u32 = 180;
+pub const WRITE_US_TINTED: u32 = 330;
+/// Kept from a slot's edges (the pacer's `SYNC_MARGIN_US`).
+pub const MARGIN_US: u32 = 30;
+
+/// [`Split::Second`]'s hysteresis: entered after this many frames in a
+/// row with room for the pass ([`second_room`]), left on the first
+/// without, and not entered again for [`SECOND_OUT`] frames: a Formula
+/// near the line does not have its bottom half shown a refresh after its
+/// top one frame and with it the next.
+pub const SECOND_IN: u32 = 8;
+pub const SECOND_OUT: u32 = 64;
+
+/// [`Racer::pass_step`] spins for a burst due within this (µs) rather
+/// than have the loop sleep and wake for it.
+pub const PASS_SPIN_US: u32 = 400;
+
+/// A pair whose top row and waiting bottom row together mark this many
+/// pixels or more goes up whole ([`Racer::pair`]): one
+/// `hub75_draw_row_pair` (~74 µs) costs less than their spans (~0.5 µs a
+/// pixel and ~1 µs a span).
+pub const PAIR_PX: u32 = 150;
+
+/// The counters since boot (`/api/status` `scan.beam`, [`BeamStats::json`]).
+pub struct BeamStats {
+    pub frames: AtomicU32,
+    pub late_frames: AtomicU32,
+    pub late_pairs: AtomicU32,
+    pub late_starts: AtomicU32,
+    pub retargets: AtomicU32,
+    pub waits: AtomicU32,
+    pub pair_waits: AtomicU32,
+    pub wait_us: AtomicU32,
+    pub write_us: AtomicU32,
+    pub pair_us: AtomicU32,
+    pub first_us: AtomicU32,
+    pub last_us: AtomicU32,
+    pub unread: AtomicU32,
+    pub split_on: AtomicU32,
+    pub carried: AtomicU32,
+    pub second: AtomicU32,
+    pub heavy: AtomicU32,
+    pub whole_pairs: AtomicU32,
+    pub bursts: AtomicU32,
+    pub split_late: AtomicU32,
+    pub pass_us: AtomicU32,
+    pub pass_write_us: AtomicU32,
+    pub spin_us: AtomicU32,
+    pub flushes: AtomicU32,
+    /// Bottom rows a second pass had not written when the next frame
+    /// began (they went up with its pairs, a refresh or more late).
+    pub pass_missed: AtomicU32,
+    /// Frames sent whole for the loop's sake (a settings write, a turn's
+    /// end coming: [`Racer::whole_next`]).
+    pub whole_for_loop: AtomicU32,
+    /// Starts past their window's late edge right after a pass step that
+    /// ran past the loop's planned wake (what a pass running over causes;
+    /// not a frame's own overrun).
+    pub late_after_pass: AtomicU32,
+    /// Second passes cut short by the scan lost (their rows written at
+    /// once).
+    pub pass_lost: AtomicU32,
+}
+
+impl Default for BeamStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BeamStats {
+    pub const fn new() -> Self {
+        BeamStats {
+            frames: AtomicU32::new(0),
+            late_frames: AtomicU32::new(0),
+            late_pairs: AtomicU32::new(0),
+            late_starts: AtomicU32::new(0),
+            retargets: AtomicU32::new(0),
+            waits: AtomicU32::new(0),
+            pair_waits: AtomicU32::new(0),
+            wait_us: AtomicU32::new(0),
+            write_us: AtomicU32::new(0),
+            pair_us: AtomicU32::new(0),
+            first_us: AtomicU32::new(0),
+            last_us: AtomicU32::new(0),
+            unread: AtomicU32::new(0),
+            split_on: AtomicU32::new(0),
+            carried: AtomicU32::new(0),
+            second: AtomicU32::new(0),
+            heavy: AtomicU32::new(0),
+            whole_pairs: AtomicU32::new(0),
+            bursts: AtomicU32::new(0),
+            split_late: AtomicU32::new(0),
+            pass_us: AtomicU32::new(0),
+            pass_write_us: AtomicU32::new(0),
+            spin_us: AtomicU32::new(0),
+            flushes: AtomicU32::new(0),
+            pass_missed: AtomicU32::new(0),
+            whole_for_loop: AtomicU32::new(0),
+            late_after_pass: AtomicU32::new(0),
+            pass_lost: AtomicU32::new(0),
+        }
+    }
+
+    /// `{"frames","late_frames","late_pairs","late_starts","retargets",
+    /// "waits","pair_waits","wait_us","write_us","pair_us","first_us",
+    /// "last_us","unread","split":{…}}` (docs/api.md `scan.beam`).
+    pub fn json(&self) -> String {
+        let l = |a: &AtomicU32| a.load(Relaxed);
+        format!(
+            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}}}}"#,
+            l(&self.frames),
+            l(&self.late_frames),
+            l(&self.late_pairs),
+            l(&self.late_starts),
+            l(&self.retargets),
+            l(&self.waits),
+            l(&self.pair_waits),
+            l(&self.wait_us),
+            l(&self.write_us),
+            l(&self.pair_us),
+            l(&self.first_us),
+            l(&self.last_us),
+            l(&self.unread),
+            l(&self.split_on) != 0,
+            l(&self.carried),
+            l(&self.second),
+            l(&self.heavy),
+            l(&self.whole_pairs),
+            l(&self.bursts),
+            l(&self.split_late),
+            l(&self.pass_us),
+            l(&self.pass_write_us),
+            l(&self.spin_us),
+            l(&self.flushes),
+            l(&self.pass_missed),
+            l(&self.whole_for_loop),
+            l(&self.late_after_pass),
+            l(&self.pass_lost),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    beam: Beam,
+    err: i32,
+    /// The clock when drawing started (after any wait for the window).
+    start: u32,
+    /// µs waited for the scan: at the start, for pairs and in the pass.
+    waited: u32,
+    pair_waited: u32,
+    first: u32,
+    last: u32,
+    late: bool,
+}
+
+/// [`Split::Second`]'s hysteresis ([`SECOND_IN`], [`SECOND_OUT`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Hysteresis {
+    run: u32,
+    out: u32,
+    on: bool,
+}
+
+impl Hysteresis {
+    fn next(&mut self, room: bool) -> bool {
+        if !room {
+            if self.on {
+                self.out = SECOND_OUT;
+            }
+            self.on = false;
+            self.run = 0;
+            return false;
+        }
+        if self.out > 0 {
+            self.out -= 1;
+            return false;
+        }
+        self.run = self.run.saturating_add(1);
+        self.on |= self.run >= SECOND_IN;
+        self.on
+    }
+}
+
+fn mean(m: u32, v: u32) -> u32 {
+    if m == 0 {
+        v
+    } else {
+        m - m / 4 + v / 4
+    }
+}
+
+/// The racer (see the module).
+pub struct Racer {
+    stats: &'static BeamStats,
+    /// One row pair's scan time (0: the scan can't be read, nothing
+    /// raced).
+    row_us: u32,
+    tinted: bool,
+    frame: Option<Frame>,
+    /// When the first and the last pair were written after a frame's
+    /// start (µs, waits left out): running means, 1/4 a frame (0: none
+    /// yet). What the plan aims the start with.
+    first_us: u32,
+    last_us: u32,
+    /// `panel_split` for raced frames: the halves a refresh apart, and
+    /// the bottom rows still waiting.
+    split: bool,
+    race: SplitRace,
+    hyst: Hysteresis,
+    /// The clock when bottom rows were last left waiting (for the next
+    /// frame, or the pass).
+    kept_at: u32,
+    /// The second pass still to run ([`Racer::pass_step`]): the frame's
+    /// beam.
+    pass: Option<Beam>,
+    /// The last frame's second pass ran past the loop's planned wake
+    /// ([`Racer::pass_overran`]).
+    overran: bool,
+    /// Frames still to send whole for the loop ([`Racer::whole_next`]).
+    whole: u32,
+    /// How late (µs) the loop's tick for the next frame is against its
+    /// due time ([`Racer::set_behind`]; taken by its start).
+    behind: u32,
+}
+
+impl Racer {
+    pub const fn new(stats: &'static BeamStats) -> Self {
+        Racer {
+            stats,
+            row_us: 0,
+            tinted: false,
+            frame: None,
+            first_us: 0,
+            last_us: 0,
+            split: false,
+            race: SplitRace::new(),
+            hyst: Hysteresis { run: 0, out: 0, on: false },
+            kept_at: 0,
+            pass: None,
+            overran: false,
+            whole: 0,
+            behind: 0,
+        }
+    }
+
+    /// The panel's scan (row pair µs, 0: none) and look; forgets
+    /// everything else but the split setting.
+    pub fn set(&mut self, row_us: u32, tinted: bool) {
+        self.row_us = row_us;
+        self.tinted = tinted;
+        self.frame = None;
+        self.first_us = 0;
+        self.last_us = 0;
+        self.race = SplitRace::new();
+        self.hyst = Hysteresis::default();
+        self.pass = None;
+        self.overran = false;
+        self.whole = 0;
+    }
+
+    pub fn set_tinted(&mut self, tinted: bool) {
+        self.tinted = tinted;
+    }
+
+    /// `panel_split` for raced frames (what still waits goes up with the
+    /// next frame, whole, when it is turned off).
+    pub fn set_split(&mut self, on: bool) {
+        self.split = on;
+        self.stats.split_on.store(u32::from(on), Relaxed);
+    }
+
+    fn cycle(&self) -> u32 {
+        self.row_us * PAIRS as u32
+    }
+
+    fn write_budget(&self) -> u32 {
+        if self.tinted {
+            WRITE_US_TINTED
+        } else {
+            WRITE_US
+        }
+    }
+
+    /// The bottom rows waiting (bit `k` = pair `k`; tests).
+    pub fn waiting(&self) -> u16 {
+        self.race.bottoms.mask()
+    }
+
+    /// The last frame's split (tests).
+    pub fn mode(&self) -> Split {
+        self.race.mode()
+    }
+
+    /// Bottom rows still waiting given back to `dirty` (the next blit
+    /// writes them): `now`, or once their next frame is two refreshes
+    /// overdue. True if any were.
+    pub fn flush_into<I: RaceIo>(&mut self, io: &mut I, dirty: &mut DirtyMap, now: bool) -> bool {
+        if self.race.bottoms.is_empty() {
+            return false;
+        }
+        let overdue = io.now_us().wrapping_sub(self.kept_at) > 2 * self.cycle() + 1_000;
+        if !now && !overdue {
+            return false;
+        }
+        self.race.bottoms.give_all(dirty);
+        self.pass = None;
+        self.stats.flushes.fetch_add(1, Relaxed);
+        true
+    }
+
+    /// The loop's tick for the coming frame is `us` late against its due
+    /// time (the frame grid keeps its times: the next is due that much
+    /// sooner after it).
+    pub fn set_behind(&mut self, us: u32) {
+        self.behind = us;
+    }
+
+    /// Bottom rows wait (for the next frame or the pass).
+    pub fn waiting_any(&self) -> bool {
+        !self.race.bottoms.is_empty()
+    }
+
+    /// Send the next `n` raced frames whole (nothing left waiting after
+    /// them): the loop has work coming that a pass or rows carried to the
+    /// next frame would collide with (a settings write, a turn's end).
+    pub fn whole_next(&mut self, n: u32) {
+        self.whole = self.whole.max(n);
+    }
+
+    /// `fx_psi::BeamHooks::begin`: can this frame be raced (the scan
+    /// read)? The refresh (µs).
+    pub fn begin<I: RaceIo>(&mut self, io: &mut I) -> Option<u32> {
+        self.frame = None;
+        // A pass not done by now: its rows go up with this frame's pairs.
+        if self.pass.take().is_some() {
+            self.stats.pass_missed.fetch_add(self.race.bottoms.mask().count_ones(), Relaxed);
+        }
+        // (Not split until `start` plans it: a frame that is not raced
+        // after all sends its pairs whole, what waited with them.)
+        self.race.begin(Split::Off);
+        if self.row_us == 0 {
+            return None;
+        }
+        if io.read_scan().is_none() {
+            self.stats.unread.fetch_add(1, Relaxed);
+            return None;
+        }
+        Some(self.cycle())
+    }
+
+    /// Wait `us`: whole ticks asleep while more than 1.5 ms is left, then
+    /// a spin on the clock. Returns the µs waited.
+    #[cold]
+    #[inline(never)]
+    fn wait_for<I: RaceIo>(io: &mut I, us: u32) -> u32 {
+        let t = io.now_us();
+        loop {
+            let gone = io.now_us().wrapping_sub(t);
+            if gone >= us {
+                return gone;
+            }
+            if us - gone > 1_500 {
+                io.sleep_ticks(1);
+            } else {
+                io.spin();
+            }
+        }
+    }
+
+    /// `fx_psi::BeamHooks::start`: the rows start (the frame's steps and
+    /// draw stage done), the frame expected to take `est_us` and held
+    /// `frames` refreshes, the loop's work before it `pre_us` on average
+    /// (from its wake): the race planned from here, and the split.
+    pub fn start<I: RaceIo>(&mut self, io: &mut I, est_us: u32, frames: u32, pre_us: u32) {
+        let Some(now) = io.read_scan() else {
+            self.stats.unread.fetch_add(1, Relaxed);
+            return;
+        };
+        let write = self.write_budget();
+        // Measured, else from the governor's mean (a frame's render is at
+        // least its pairs' writes).
+        let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
+        let first = if self.first_us > 0 { self.first_us } else { last / PAIRS as u32 };
+        let plan = Beam::plan(self.row_us, now, first, last, write, MARGIN_US, frames >= 2);
+        // The second pass only with room for it and the next frame's
+        // start, steadily (`Hysteresis`), and never for a frame moved to
+        // the next refresh (its start was late: the next one's may be too).
+        // (The hysteresis judges the Formula's own room; a start late for
+        // its window, the loop behind after a stall of its own, sends this
+        // frame whole without counting against it: no pass to run over the
+        // catch-up, and the split back with the next frame on time.)
+        // This frame's own room for the pass is less when the loop is
+        // behind: a start after its aim brings the next frame forward by
+        // half the error (`beam_delay_us`), and a tick late for its due
+        // time keeps the grid (the next is due that much sooner).
+        let catch_up = (plan.err.max(0) as u32).min(self.cycle() / 2) / 2 + std::mem::take(&mut self.behind);
+        let room = frames >= 2 && second_room(frames, last, pre_us, self.cycle());
+        let now_room = second_room(frames, last, pre_us + catch_up, self.cycle());
+        let on_time = plan.late_by == 0 && !plan.retarget && now_room;
+        let second = frames >= 2 && self.split && self.hyst.next(room) && on_time;
+        let mut mode = race_split(self.split, frames, second, self.cycle());
+        // Sent whole for the loop's work coming (it would have split).
+        let forced = self.whole > 0 && matches!(mode, Split::Carry | Split::Second);
+        self.whole = self.whole.saturating_sub(1);
+        if forced {
+            self.stats.whole_for_loop.fetch_add(1, Relaxed);
+            mode = Split::Heavy;
+        }
+        if plan.late_by > 0 && self.overran {
+            self.stats.late_after_pass.fetch_add(1, Relaxed);
+        }
+        self.overran = false;
+        self.race.begin(mode);
+        let count = match mode {
+            Split::Carry => Some(&self.stats.carried),
+            Split::Second => Some(&self.stats.second),
+            Split::Heavy if !forced => Some(&self.stats.heavy),
+            _ => None,
+        };
+        if let Some(c) = count {
+            c.fetch_add(1, Relaxed);
+        }
+        if plan.late_by > 0 {
+            self.stats.late_starts.fetch_add(1, Relaxed);
+        }
+        let mut waited = 0;
+        if plan.wait_us > 0 {
+            waited = Self::wait_for(io, plan.wait_us);
+            if plan.retarget {
+                self.stats.retargets.fetch_add(1, Relaxed);
+            } else {
+                self.stats.waits.fetch_add(1, Relaxed);
+            }
+            self.stats.wait_us.fetch_add(waited, Relaxed);
+        }
+        self.frame = Some(Frame {
+            beam: plan.beam,
+            err: plan.err,
+            start: io.now_us(),
+            waited,
+            pair_waited: 0,
+            first: 0,
+            last: 0,
+            late: false,
+        });
+    }
+
+    /// `fx_psi::BeamHooks::pair`: pair `p` drawn (`p | BEAM_TOP`: its top
+    /// row alone, its bottom row still the frame before's), `dirty`
+    /// marking what of it to write. One scan reading before (is its
+    /// window open?) and one after (did the write end inside it?). With
+    /// the split the pair goes up at its top row's tell, the new top row
+    /// and the frame before's bottom row, and its new bottom row waits
+    /// ([`SplitRace`]). Inlined into the firmware's IRAM hook.
+    #[inline(always)]
+    pub fn pair<I: RaceIo>(&mut self, io: &mut I, p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
+        let t = io.now_us();
+        let top = p & BEAM_TOP != 0;
+        let p = p & !BEAM_TOP;
+        let Racer { frame, race, stats, .. } = self;
+        let stats: &BeamStats = stats;
+        let Some(f) = frame.as_mut() else {
+            if !top {
+                race.bottoms.give(p, dirty);
+                io.write_pair(bytes, dirty, p);
+            }
+            return;
+        };
+        let write = if top {
+            race.top(p, dirty)
+        } else {
+            let whole = race.pair(p, dirty);
+            if whole && matches!(race.mode(), Split::Carry | Split::Second) {
+                stats.whole_pairs.fetch_add(1, Relaxed);
+            }
+            whole
+        };
+        if !write {
+            return;
+        }
+        let ready = t.wrapping_sub(f.start).saturating_sub(f.pair_waited);
+        if p == 0 {
+            f.first = ready;
+        } else if p == PAIRS - 1 {
+            f.last = ready;
+        }
+        if dirty.row_mask() & ((1u32 << p) | (1 << (p + PAIRS))) == 0 {
+            return;
+        }
+        if top {
+            whole_if_cheaper(dirty, p);
+        }
+        if let Some(w) = io.read_scan().map(|r| f.beam.wait(p, r)).filter(|&w| w > 0) {
+            let waited = wait_window(stats, io, &f.beam, p, w);
+            f.waited += waited;
+            f.pair_waited += waited;
+        }
+        let w0 = io.now_us();
+        io.write_pair(bytes, dirty, p);
+        let w1 = io.now_us();
+        stats.write_us.fetch_add(w1.wrapping_sub(w0), Relaxed);
+        if io.read_scan().is_some_and(|a| f.beam.late(p, a)) {
+            f.late = true;
+            stats.late_pairs.fetch_add(1, Relaxed);
+        }
+        if top {
+            // (Written: the player leaves a top row's marks to the hook.)
+            dirty.clear_row(p);
+            dirty.clear_row(p + PAIRS);
+        }
+        stats.pair_us.fetch_add(io.now_us().wrapping_sub(t), Relaxed);
+    }
+
+    /// The loop ran a pass step past its planned wake (the frame after
+    /// may start late for it: [`BeamStats::late_after_pass`]).
+    pub fn pass_overran(&mut self) {
+        self.overran = true;
+    }
+
+    /// The second pass is still to run ([`Racer::pass_step`]).
+    pub fn pass_pending(&self) -> bool {
+        self.pass.is_some()
+    }
+
+    /// [`Split::Second`]: the frame's bottom rows, a refresh after its top
+    /// rows, in bursts as the scan leaves their pairs in the frame's
+    /// refresh ([`Beam::burst`]). Run by the loop while it sleeps between
+    /// frames, never inside a frame: writes the bursts due now (a spin of
+    /// up to [`PASS_SPIN_US`] for one about to be) and says how long until
+    /// the next (µs; `None`: the pass is done, or there is none). The
+    /// next frame's start ends it ([`Racer::begin`]): what is left goes up
+    /// with that frame's pairs.
+    pub fn pass_step<I: RaceIo>(&mut self, io: &mut I, bytes: &[u8], dirty: &mut DirtyMap) -> Option<u32> {
+        let beam = self.pass?;
+        let t0 = io.now_us();
+        let next = beam.next();
+        let write = self.write_budget();
+        let mut out = None;
+        while !self.race.bottoms.is_empty() {
+            let Some(now) = io.read_scan() else {
+                // (The scan lost: the rest at once, as an unsynchronised
+                // blit would, rather than left marked for a blit that may
+                // not come before the next frame.)
+                for k in 0..PAIRS {
+                    if self.race.bottoms.mask() & (1 << k) != 0 {
+                        self.race.bottoms.give(k, dirty);
+                        io.write_row(bytes, dirty, k + PAIRS);
+                        dirty.clear_row(k + PAIRS);
+                    }
+                }
+                self.stats.pass_lost.fetch_add(1, Relaxed);
+                break;
+            };
+            let (w, group) = beam.burst(self.race.bottoms.mask(), write, BURST_SLACK_US, now);
+            if group == 0 {
+                break;
+            }
+            if w > PASS_SPIN_US {
+                out = Some(w);
+                break;
+            }
+            let last = 15 - group.leading_zeros() as usize;
+            let s0 = io.now_us();
+            while io.read_scan().is_some_and(|r| next.wait(last, r) > 0) && io.now_us().wrapping_sub(s0) < w + 1_000 {
+                io.spin();
+            }
+            let s1 = io.now_us();
+            self.stats.spin_us.fetch_add(s1.wrapping_sub(s0), Relaxed);
+            self.stats.bursts.fetch_add(1, Relaxed);
+            for k in (0..PAIRS).filter(|k| group & (1 << k) != 0) {
+                self.race.bottoms.give(k, dirty);
+                io.write_row(bytes, dirty, k + PAIRS);
+                dirty.clear_row(k + PAIRS);
+                if io.read_scan().is_some_and(|a| next.late(k, a)) {
+                    self.stats.split_late.fetch_add(1, Relaxed);
+                }
+            }
+            self.stats.pass_write_us.fetch_add(io.now_us().wrapping_sub(s1), Relaxed);
+        }
+        self.stats.pass_us.fetch_add(io.now_us().wrapping_sub(t0), Relaxed);
+        if out.is_none() {
+            self.pass = None;
+        }
+        out
+    }
+
+    /// `fx_psi::BeamHooks::end`: the frame drawn; its second pass if it
+    /// has one. `(err, waited, late)`.
+    pub fn end<I: RaceIo>(&mut self, io: &mut I, _bytes: &[u8], _dirty: &mut DirtyMap) -> (i32, u32, bool) {
+        let Some(f) = self.frame.take() else {
+            return (0, 0, false);
+        };
+        // (The pass runs between frames: `pass_step`.)
+        if self.race.second_pass() {
+            self.pass = Some(f.beam);
+        }
+        if !self.race.bottoms.is_empty() {
+            self.kept_at = io.now_us();
+        }
+        if f.last > 0 {
+            self.first_us = mean(self.first_us, f.first);
+            self.last_us = mean(self.last_us, f.last);
+            self.stats.first_us.store(self.first_us, Relaxed);
+            self.stats.last_us.store(self.last_us, Relaxed);
+        }
+        self.stats.frames.fetch_add(1, Relaxed);
+        self.stats.late_frames.fetch_add(u32::from(f.late), Relaxed);
+        (f.err, f.waited, f.late)
+    }
+}
+
+/// A pair early for its window: spin on the scan until it opens.
+/// Returns the µs waited.
+#[cold]
+#[inline(never)]
+fn wait_window<I: RaceIo>(stats: &BeamStats, io: &mut I, beam: &Beam, p: usize, w: u32) -> u32 {
+    let t = io.now_us();
+    while io.read_scan().is_some_and(|r| beam.wait(p, r) > 0) && io.now_us().wrapping_sub(t) < w + 1_000 {
+        io.spin();
+    }
+    let waited = io.now_us().wrapping_sub(t);
+    stats.pair_waits.fetch_add(1, Relaxed);
+    stats.wait_us.fetch_add(waited, Relaxed);
+    waited
+}
+
+/// A split pair about to go up at its top row's tell: both rows marked
+/// end to end when their spans would cost more than one pair write
+/// ([`PAIR_PX`]). The bottom row then written whole is the frame before's
+/// as the canvas still holds it: over-marking, always safe.
+/// Out of line, in flash: the classic's IRAM has ~150 B to spare with
+/// the rest of the pair hook inlined there.
+#[inline(never)]
+fn whole_if_cheaper(dirty: &mut DirtyMap, p: usize) {
+    let (a, b) = (dirty.row_bits(p), dirty.row_bits(p + PAIRS));
+    let n = |r: &crate::canvas::RowBits| r.iter().map(|w| w.count_ones()).sum::<u32>();
+    let (na, nb) = (n(&a), n(&b));
+    if na > 0 && nb > 0 && na + nb >= PAIR_PX && !(dirty.row_full(p) && dirty.row_full(p + PAIRS)) {
+        dirty.mark_span(p, 0, crate::canvas::WIDTH);
+        dirty.mark_span(p + PAIRS, 0, crate::canvas::WIDTH);
+    }
+}
+
+#[cfg(test)]
+mod tests;
