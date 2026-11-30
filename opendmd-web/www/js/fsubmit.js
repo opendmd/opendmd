@@ -30,7 +30,7 @@ export function form(P, get) {
   const author = inp('s-author', 40, { autocomplete: 'nickname', placeholder: '@you', value: store.get('author', '') || '' });
   const lic = h('select', { id: 's-lic' }, h('option', { value: 'CC0-1.0' }, 'CC0: anyone may use it, no credit needed'), h('option', { value: 'CC-BY-4.0' }, 'CC BY 4.0: anyone may use it, with credit'));
   const file = inp('s-file', 48, { spellcheck: false, value: slug(name0) });
-  const err = h('p.cap.bad', { id: 's-err', 'aria-live': 'polite' }), text = h('pre.psi-file', { id: 's-text', 'aria-label': 'The file' });
+  const err = h('p.cap.bad', { id: 's-err', 'aria-live': 'polite' }), text = h('pre.psi-file', { id: 's-text', 'aria-label': 'The file', translate: 'no' });
   const go = h('a.btn.pri', { id: 's-go', target: '_blank', rel: 'noopener', onclick: (e) => { if (problems(get()).length) e.preventDefault(); } }, 'Open on GitHub');
   const flash = (b, t) => { const was = b.textContent; b.textContent = t; setTimeout(() => { b.textContent = was; }, 1500); };
   const cp = h('button', { id: 's-copy', onclick: async (e) => flash(e.currentTarget, (await copy(fileText(get()))) ? 'Copied' : 'Select and copy it') }, 'Copy the file');

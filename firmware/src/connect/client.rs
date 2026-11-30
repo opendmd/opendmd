@@ -233,6 +233,9 @@ pub struct Client {
     /// A Formula added by remote, under way (`fadd`).
     #[cfg(feature = "connect-formula-add")]
     pub(super) adds: opendmd_core::connect::fadd::Adds,
+    /// A landing past its wait, its result to come (`fadd`).
+    #[cfg(feature = "connect-formula-add")]
+    pub(super) land_run: Option<super::fadd::LandRun>,
     /// The settings' card copy (`settings_card`) is due then: once remote
     /// config commands stop (one card write for a drag), or at the
     /// session's end.
@@ -327,11 +330,10 @@ impl Client {
             pending: None,
             config_rate: Vec::new(),
             formulas_rate: proto::FormulasRate::default(),
-            // (The emulator's image: a short absolute life, for its lane.)
-            #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
-            adds: opendmd_core::connect::fadd::Adds::with_lifetime(Duration::from_secs(300)),
-            #[cfg(all(feature = "connect-formula-add", not(feature = "connect-test")))]
+            #[cfg(feature = "connect-formula-add")]
             adds: Default::default(),
+            #[cfg(feature = "connect-formula-add")]
+            land_run: None,
             card_due: None,
             last_use: Vec::new(),
             pair_reqs: Vec::new(),

@@ -1782,6 +1782,12 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
             log::warn!("clock-test: the next Formula landing's dating fails on purpose (connect-test)");
             return req.json(r#"{"ok":true}"#);
         }
+        #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
+        if let Some(ms) = query_param(req.query(), "land_hold").and_then(|v| v.parse::<u32>().ok()) {
+            crate::connect::fadd_land_hold(ms);
+            log::warn!("clock-test: the next Formula landing holds its Formula {ms} ms on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
         let Some(t) = query_param(req.query(), "unix").and_then(|v| v.parse::<i64>().ok()) else {
             return req.bad_request("unix=<seconds>");
         };

@@ -244,6 +244,38 @@ fn committed_signatures_hold() {
     }
 }
 
+/// Every project Formula fits what a panel takes in a remote add (5.7:
+/// `connect::fadd`'s stem rule, source and compiled sizes): a signed
+/// Formula a panel would refuse `too-big` or `bad-arg` fails here, not on
+/// a panel. `make gallery-check` runs this with the add's code and
+/// requires its line.
+#[cfg(feature = "connect-formula-add")]
+#[test]
+fn every_project_formula_fits_a_panels_add() {
+    use crate::connect::fadd;
+    let formulas = project_formulas();
+    let mut bad = Vec::new();
+    for f in &formulas {
+        if !fadd::stem_ok(&f.stem) {
+            bad.push(format!("{}: its stem is not one an add may name ([a-z0-9-], 1 to {})", f.stem, fadd::MAX_STEM));
+        }
+        if f.src.is_empty() || f.src.len() > fadd::MAX_SOURCE as usize {
+            bad.push(format!("{}: its source is {} B (an add takes 1 to {})", f.stem, f.src.len(), fadd::MAX_SOURCE));
+        }
+        if !(fadd::MIN_PSB as usize..=fadd::MAX_PSB as usize).contains(&f.psb.len()) {
+            bad.push(format!("{}: its compiled file is {} B (an add takes {} to {})", f.stem, f.psb.len(), fadd::MIN_PSB, fadd::MAX_PSB));
+        }
+    }
+    assert!(bad.is_empty(), "gallery Formulas a panel's add would refuse:\n  {}", bad.join("\n  "));
+    let (src, psb) = formulas.iter().fold((0, 0), |(s, p), f| (s.max(f.src.len()), p.max(f.psb.len())));
+    eprintln!(
+        "GALLERY FITS: {} project Formulas within a panel's add limits (largest source {src} B of {}, compiled {psb} B of {})",
+        formulas.len(),
+        fadd::MAX_SOURCE,
+        fadd::MAX_PSB
+    );
+}
+
 // --- The set check's own red tests, with a throwaway key --------------------------
 
 mod red {

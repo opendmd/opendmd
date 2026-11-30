@@ -143,10 +143,13 @@ A word after `layer` says how the layer is combined with what is under it: `over
 
 A colour can take one more value at the end, from 0 to 1: how much of the pixel it covers. `rgb(1, 0.5, 0, 0.25)` is orange covering a quarter, so three quarters of what is under it shows.
 
-Under the bottom layer is the GIF the Formula is drawn over, or black when it plays alone. On this page, and in the editor until you pick a GIF, it is a sample picture of sky, sun and hills. This Formula is a single `multiply` layer that darkens every other row of that picture:
+Under the bottom layer is the GIF the Formula is drawn over, or black when it plays alone (on these pages, and in the editor until you pick a GIF, it is black too). This Formula draws its own picture in the bottom layer, then a `multiply` layer that darkens every other row of it:
 
 ```psi
 name "Rows"
+layer {
+  hsv(0.55 + y*0.3, 0.7, 1)
+}
 layer multiply {
   gray(py % 2 ? 0.4 : 1)
 }
@@ -249,7 +252,7 @@ The examples on these pages play with each control where it starts.
 
 A Formula can read the picture under it. `ur`, `ug` and `ub` are the red, green and blue of that picture at this pixel, from 0 to 1, and `ul` is its brightness. `under(px + 2, py)` reads it at another pixel. A position outside the panel reads the nearest pixel on it.
 
-The picture under a Formula is the GIF it is drawn over. When a Formula plays on its own there is none, and all of these read 0. On these pages, and in the editor until you pick a GIF, they read the sample picture.
+The picture under a Formula is the GIF it is drawn over. When a Formula plays on its own there is none, and all of these read 0. On these pages there is none either, so the example below shows black: in the editor, **Pick a GIF…** draws it over one of yours.
 
 ```psi
 name "Sepia"

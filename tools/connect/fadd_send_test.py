@@ -5,10 +5,11 @@
 """tools/connect/fadd-send.py against the mock server and mock panel, in one
 process (no device, nothing past 127.0.0.1): the happy path for several
 Formulas (the mock card's bytes equal gallery-out's), the same again
-(already there), neon-city skipped and forced (too-big), a resume after a
+(already there), neon-city (17,645 B of source) landing within the 32 KB
+limit, a Formula over the limit skipped and forced (too-big), a resume after a
 dropped connection, every red case with its refusal, a panel that wrongly
-takes a bad signature caught (the red cases can fail), `rate` waited out,
-`quota` stopping the run, Ctrl-C mid-add, SIGTERM and SIGHUP mid-add (the
+takes a bad signature caught (the red cases can fail), `rate` waited out
+(its `retry_ms` followed), `quota` stopping the run and naming its `why`, Ctrl-C mid-add, SIGTERM and SIGHUP mid-add (the
 tool run as a process), a removal that fails a few times (tried again,
 PASS) or always (exit 2, how to remove it by hand), and after every run its
 controller gone and no secret printed: not the pairing secret, the
@@ -113,9 +114,20 @@ async def main():
            "the same again: done at once, no parts, nothing written (already there)")
 
         code, rep, out = await go("--only", "neon-city")
-        ok(code == 0 and rep["skipped"] == ["neon-city"] and not rep["adds"] and "17645 B" in out, "neon-city (source over 16,384 B): skipped by default, with a note")
-        code, rep, out = await go("--only", "neon-city", "--force-too-big")
-        ok(code == 0 and rep["adds"][0].get("err") == "too-big" and "neon-city" not in panel.files, "neon-city forced: too-big, nothing held")
+        ok(code == 0 and [r["status"] for r in rep["adds"]] == ["landed"] and panel.files.get("neon-city") == published("neon-city") and not rep["skipped"],
+           "neon-city (17,645 B of source) within the 32 KB limit: landed, its bytes gallery-out's")
+        # A Formula over the limit: none in the gallery now, so the limit is
+        # lowered for these two (both the tool and the mock panel read odc's).
+        real_max = odc.ADD_MAX_SOURCE
+        odc.ADD_MAX_SOURCE = 16 * 1024  # (the earlier limit, which neon-city is over)
+        try:
+            code, rep, out = await go("--only", "neon-city")
+            ok(code == 0 and rep["skipped"] == ["neon-city"] and not rep["adds"] and "17645 B (the panel takes at most 16384)" in out, "a Formula over the source limit: skipped by default, with a note")
+            panel.files.pop("neon-city", None)
+            code, rep, out = await go("--only", "neon-city", "--force-too-big")
+            ok(code == 0 and rep["adds"][0].get("err") == "too-big" and "neon-city" not in panel.files, "...forced: too-big, nothing held")
+        finally:
+            odc.ADD_MAX_SOURCE = real_max
 
         # --- Resume ------------------------------------------------------------------
         code, rep, out = await go("--resume-test", "--resume-formula", "starfield")
@@ -150,12 +162,15 @@ async def main():
         panel.add_every = None
         ok(code == 0 and all(r["status"] == "landed" for r in rep["adds"]) and rep["adds"][1]["retries"] >= 1,
            f"rate: the card-read rate waited out and tried again ({rep['adds'][1]['retries']} retries), both landed")
+        ok(fs.rate_wait({"err": "rate", "retry_ms": 1234}, 9.0) == 1.284 and fs.rate_wait({"err": "rate"}, 9.0) == 9.0,
+           "rate: a retry_ms is waited exactly (a little over), its absence the default")
 
         panel.add_started = [time.monotonic()] * (odc.ADD_DAY_ADDS - 1)
         code, rep, out = await go("--only", "rain,moire,crt")
         panel.add_started = []
-        ok(code == 3 and [r["status"] for r in rep["adds"]] == ["landed", "err"] and rep["adds"][1]["err"] == "quota" and "STOPPED on quota: likely" in out
-           and "crt" not in panel.files, "quota: the run stops cleanly at the day's limit (exit 3) and says which limit it likely is")
+        ok(code == 3 and [r["status"] for r in rep["adds"]] == ["landed", "err"] and rep["adds"][1]["err"] == "quota" and rep["adds"][1].get("why") == "day"
+           and f"STOPPED on quota: likely day: the per-key day limit: {odc.ADD_DAY_ADDS} adds" in out
+           and "crt" not in panel.files, "quota: the run stops cleanly at the day's limit (exit 3) and names it by the panel's why (day, 64)")
 
         opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--only", "rift-patrol"])
         t = asyncio.create_task(fs.run(opts, http, base, seam, say))

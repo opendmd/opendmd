@@ -6690,6 +6690,8 @@ def psi_sprite_checks(page: Page) -> None:
     page.wait_for_timeout(300)
     check(page.input_value("#psi-src") == HEART, f"sprites: one undo puts the row back ({page.input_value('#psi-src')!r})")
     # A drag across a row with the see-through character: one undo for the stroke.
+    # (The picture closed first, as a tap in the code would: open, it may cover the button.)
+    page.keyboard.press("Escape")
     caret_at(page, HEART.index("key") + 1)
     blk.click()
     page.wait_for_selector("#psi-pic-ed", timeout=5000)
@@ -7533,16 +7535,21 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     examples = bundled()
     tiles = page.eval_on_selector_all("#psi-ex .psi-tile", "els => els.map(e => e.dataset.name)")
     more = page.get_attribute("#psi-more", "href")
-    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile canvas')].filter(c => {
+    # An opaque Formula's thumbnail is lit; a see-through one (over black, as on a panel with nothing under
+    # it: never a stock picture) carries its label instead, which no opaque one has.
+    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile:not([data-over]) canvas')].filter(c => {
         const d = c.getContext('2d').getImageData(0, 0, 128, 32).data; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 90) return false; return true; }).length""")
+    labels = page.evaluate("""() => [[...document.querySelectorAll('#psi-ex .psi-tile[data-over]')].filter(t => t.querySelector('.psi-goes')?.textContent == 'Goes over a GIF').length,
+        document.querySelectorAll('#psi-ex .psi-tile[data-over]').length, document.querySelectorAll('#psi-ex .psi-tile:not([data-over]) .psi-goes').length]""")
     # One card, Bundled: the ten the panel comes with (those that draw over a
     # GIF have the look badge), and More Formulas: the online gallery.
     over = psi_over(page, [e["src"] for e in examples])
     over = [e["name"] for e, o in zip(examples, over) if o]
     badged = page.eval_on_selector_all("#psi-ex .psi-tile:has(.psi-badge)", "els => els.map(e => e.dataset.name)")
     check(len(psi) == 1 and tiles == [e["name"] for e in examples] and len(tiles) == 10 and badged == over and len(over) == 5 and dark == 0
-          and page.locator("#psi-ex-over").count() == 0 and more == "https://opendmd.dev/formulas/",
-          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every thumbnail lit ({dark} dark); More Formulas -> {more}")
+          and page.locator("#psi-ex-over").count() == 0 and more == "https://opendmd.dev/formulas/"
+          and labels == [len(over), len(over), 0],
+          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every opaque thumbnail lit ({dark} dark), the see-through ones labelled ({labels}); More Formulas -> {more}")
     wait_lit(page, "#psi-panel", "formulas: the first example in Details")
     a = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(300)
@@ -7690,6 +7697,8 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     formulas_combine_checks(browser, base, errors)
     formulas_inputs_checks(browser, base, errors)
     formulas_time_checks(browser, base, errors)
+    formulas_pin_checks(browser, base, errors)
+    formulas_code_field_checks(browser, base, errors)
     formulas_versions_checks(browser, base, errors)
     location_checks(browser, base, errors)
 
@@ -8688,9 +8697,10 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
 
 
 def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
-    """Formulas over a GIF: an example that draws over one plays over the
-    sample picture, then over a GIF picked from the playlist (decoded by
-    pkg-art) and changes with it; Show over the panel's GIF sends
+    """Formulas over a GIF: an example that draws over one plays over black
+    (never a stock picture), the line beside it saying part of it is see-through; then
+    over a GIF picked from the playlist (decoded by pkg-art), named, and
+    changes with it; ✕ puts it back over black; Show over the panel's GIF sends
     `"over":true` and takes it off again; Set as the panel's look (it
     declares `look`) sets the config, Settings › Panel lists it and None
     clears it; Save as GIF over the GIF."""
@@ -8701,22 +8711,41 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     page.goto(base + "/#formulas")
     open_formulas(page)
     page.click("#psi-ex .psi-tile[data-name='Old photo']")
-    wait_lit(page, "#psi-panel", "formulas over: Old photo in Details")
-    check(page.is_visible("#psi-under") and page.inner_text("#psi-under-name") == "a sample picture"
+    page.wait_for_function("+document.querySelector('#psi-panel').dataset.frames > 3", timeout=20000)
+    page.wait_for_timeout(300)
+    black = lambda: page.evaluate("""() => { const c = document.querySelector('#psi-panel'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 150) n++; return n; }""")
+    say = page.inner_text("#psi-under-say")
+    dim = black()
+    check(page.is_visible("#psi-under") and say == "Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here."
+          and page.is_hidden("#psi-under-clear") and dim < 50 and page.is_visible("#psi-goes")
           and page.inner_text("#psi-show") == "Show over the panel’s GIF" and page.inner_text("#psi-look") == "Set as the panel’s look"
           and page.is_visible("#psi-ex .psi-tile[data-name='Old photo'] .psi-badge"),
-          f"formulas over: drawn over the sample, Show over the panel’s GIF, Set as the panel’s look (it declares `look`) ({page.inner_text('#psi-show')!r})")
+          f"formulas over: drawn over black ({dim} bright px), said: {say!r}; Show over the panel’s GIF, Set as the panel’s look (it declares `look`) ({page.inner_text('#psi-show')!r})")
+    shot(page, "formulas-over-black", "laptop")
     s0 = canvas_sum(page, "#psi-panel")
     page.click("#psi-under-pick")
     page.wait_for_selector("#psi-glist .mi", timeout=10000)
     first = page.inner_text("#psi-glist .mi >> nth=0")
     page.click("#psi-glist .mi >> nth=0")
-    page.wait_for_function(f"document.querySelector('#psi-under-name').textContent == {json.dumps(first)}", timeout=30000)
+    page.wait_for_function(f"document.querySelector('#psi-under-name')?.textContent == {json.dumps(first)}", timeout=30000)
     page.wait_for_timeout(500)
     s1 = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(700)
     s2 = canvas_sum(page, "#psi-panel")
-    check(s1 != s0, f"formulas over: a GIF from the playlist ('{first}') is under it now ({s0} -> {s1}, then {s2})")
+    check(s1 != s0 and page.inner_text("#psi-under-say") == f"Drawn over {first}" and page.is_visible("#psi-under-clear")
+          and page.is_hidden("#psi-goes") and page.locator("#psi-ex .psi-tile[data-over] .psi-goes").count() == 0,
+          f"formulas over: a GIF from the playlist ('{first}') is under it now, and named ({s0} -> {s1}, then {s2}; {page.inner_text('#psi-under-say')!r})")
+    shot(page, "formulas-over-gif", "laptop")
+    # ✕: over black again, then the same GIF back for what follows.
+    page.click("#psi-under-clear")
+    page.wait_for_timeout(500)
+    check(page.inner_text("#psi-under-say").startswith("Part of this Formula is see-through") and black() < 50,
+          f"formulas over: ✕ puts it back over black ({black()} bright px)")
+    page.click("#psi-under-pick")
+    page.wait_for_selector("#psi-glist .mi", timeout=10000)
+    page.click("#psi-glist .mi >> nth=0")
+    page.wait_for_function(f"document.querySelector('#psi-under-name')?.textContent == {json.dumps(first)}", timeout=30000)
     # On the panel: over its GIF, then off again. (Over the GIF until the
     # playlist moves on, as on the firmware: the mock's 4 s dwell ending
     # between the play and the status read took it off, `formula_look`
@@ -8764,10 +8793,20 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     c = get_json(base + "/api/config")
     check(c["look_formula"] == "" and "Scanlines" in opts and opts[0] == "None",
           f"formulas over: Settings › Panel lists the looks ({len(opts)}) and None turns it off")
-    # Save as GIF over the picked GIF: Add GIFs, titled with both.
+    # Save as GIF with no GIF picked: asked first, never a black GIF without a word; Pick a GIF… carries on
+    # into Add GIFs over it, titled with both.
     goto_view(page, "formulas")
     page.click("#psi-ex .psi-tile[data-name='Old photo']")
+    if page.is_visible("#psi-under-clear"):
+        page.click("#psi-under-clear")
     page.click("#psi-gif")
+    page.wait_for_selector("#psi-ask", timeout=5000)
+    q = page.get_attribute("#psi-ask", "aria-label")
+    check(q == "This Formula goes over a GIF. Pick one to save it with." and page.locator("#dl .dl-item").count() == 0,
+          f"formulas over: Save as GIF with no GIF picked asks first ({q!r})")
+    page.click("#psi-ask .mi >> text=Pick a GIF…")
+    page.wait_for_selector("#psi-glist .mi", timeout=10000)
+    page.click("#psi-glist .mi >> nth=0")
     page.wait_for_selector("#dl .dl-item", timeout=30000)
     page.wait_for_function("document.querySelector('#dl .dl-item')?.dataset.name", timeout=10000)
     name = page.get_attribute("#dl .dl-item", "data-name")
@@ -9115,7 +9154,7 @@ def formulas_time_checks(browser, base: str, errors: list[str]) -> None:
     page.goto(base + "/")
     formula_editor(page, "loop 2\ngray(x)")
     sizes = page.eval_on_selector_all(".psi-time button, #psi-t", "els => els.map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })")
-    check(len(sizes) == 4 and all(w >= 44 and h >= 44 for w, h in sizes) and page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+    check(len(sizes) == 5 and all(w >= 44 and h >= 44 for w, h in sizes) and page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
           f"formulas time (phone): every control at least 44 px, no sideways scroll ({sizes})")
     page.context.close()
     # A panel whose refresh doesn't divide 1000 (117 Hz: a step of 2 refreshes
@@ -9158,6 +9197,164 @@ def formulas_time_checks(browser, base: str, errors: list[str]) -> None:
         page.context.close()
     finally:
         get_json(base + "/mock/refresh?hz=100")
+
+
+def formulas_pin_checks(browser, base: str, errors: list[str]) -> None:
+    """The preview kept in view (the pin button, #psi-ed.pin): a long Formula
+    (Neon city) scrolled to the end of its code, on a laptop and a phone, has
+    the preview on screen, under the header (with the sliders, wide); a tap
+    on it leaves the caret in the code; typing on a line under it brings the
+    line clear of it; pressed off, the code stays where it was and the
+    preview scrolls away, kept off over a reload; on again, back in view."""
+    src = (REPO / "opendmd-web" / "formulas" / "neon-city.psi").read_text()
+    # The code's last line at the window's bottom; the preview's box and the window's.
+    to_end = """() => { const t = document.querySelector('#psi-src'), r = t.getBoundingClientRect(); scrollBy(0, r.bottom - innerHeight + 8); }"""
+    seen = """() => { const p = document.querySelector('#psi-ed-panel').getBoundingClientRect(), h = document.querySelector('#top').getBoundingClientRect(),
+        s = document.querySelector('#psi-ed-sl-a')?.getBoundingClientRect();
+        return { top: Math.round(p.top), bottom: Math.round(p.bottom), under: Math.round(h.bottom), vh: innerHeight, sl: s ? s.top >= h.bottom && s.bottom <= innerHeight : null,
+                 code: Math.round(document.querySelector('.psi-code').getBoundingClientRect().top), pressed: document.querySelector('#psi-pin').getAttribute('aria-pressed') }; }"""
+    for size in ("laptop", "phone"):
+        page = new_page(browser, size, errors)
+        page.goto(base + "/")
+        formula_editor(page, src)
+        page.wait_for_timeout(400)
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        on = page.evaluate(seen)
+        check(on["pressed"] == "true" and on["top"] >= on["under"] and on["bottom"] <= on["vh"] and on["code"] < 0 and (on["sl"] is not False if size == "laptop" else True),
+              f"formulas pin ({size}): on by default, the preview in view at the end of the code ({on})")
+        if size == "laptop":
+            # At rest, the actions beside the preview, above the code, as unpinned.
+            page.evaluate("scrollTo(0, 0)")
+            page.wait_for_timeout(200)
+            rest = page.evaluate("""() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+                return [Math.round(r('.psi-acts').left - r('.psi-top').right), Math.round(r('.psi-code').top - r('.psi-acts').bottom)]; }""")
+            check(rest[0] > 0 and rest[1] > 0, f"formulas pin (laptop): at rest the actions are beside the preview, above the code ({rest})")
+            page.evaluate(to_end)
+            page.wait_for_timeout(300)
+        stuck = page.evaluate("[...document.querySelectorAll('.psi-band,.psi-top')].some(x => x.classList.contains('stuck'))")
+        check(stuck, f"formulas pin ({size}): it wears its stuck shadow")
+        shot(page, "formulas-pinned-end", size)
+        # A tap on the preview while typing: the caret stays in the code.
+        page.focus("#psi-src")
+        page.evaluate("document.querySelector('#psi-src').setSelectionRange(5, 5)")
+        b = page.locator("#psi-ed-panel").bounding_box()
+        (page.touchscreen.tap if size == "phone" else page.mouse.click)(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+        page.wait_for_timeout(200)
+        check(page.evaluate("document.activeElement.id") == "psi-src", f"formulas pin ({size}): a tap on the preview leaves the caret in the code")
+        # Typing on a line hidden under the preview: the browser brings it clear (the page's scroll padding).
+        page.evaluate("""() => { const t = document.querySelector('#psi-src'), lh = parseFloat(getComputedStyle(t).lineHeight), n = t.value.split('\\n'), line = n.length - 30;
+            scrollTo(0, t.getBoundingClientRect().top + scrollY + line * lh - 60); t.focus({ preventScroll: true }); const k = n.slice(0, line).join('\\n').length + 1; t.setSelectionRange(k, k); }""")
+        page.wait_for_timeout(200)
+        page.keyboard.type(" ")  # (an indent: no error to grow the caption meanwhile)
+        page.wait_for_timeout(300)
+        c = page.evaluate("""() => { const t = document.querySelector('#psi-src'), lh = parseFloat(getComputedStyle(t).lineHeight), line = t.value.slice(0, t.selectionStart).split('\\n').length - 1;
+            return [Math.round(t.getBoundingClientRect().top + 8 + line * lh), Math.round(document.querySelector('.psi-band').getBoundingClientRect().bottom || document.querySelector('.psi-top').getBoundingClientRect().bottom),
+                    Math.round(document.querySelector('.psi-top').getBoundingClientRect().bottom)]; }""")
+        page.keyboard.press("Backspace")
+        page.wait_for_timeout(300)
+        check(c[0] >= max(c[1], c[2]) - 1, f"formulas pin ({size}): a line typed on under the preview comes clear of it (caret at {c[0]}, the preview ends at {max(c[1], c[2])})")
+        page.evaluate("document.activeElement.blur()")
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        y0 = page.evaluate("document.querySelector('.psi-code').getBoundingClientRect().top")
+        page.evaluate("document.querySelector('#psi-pin').click()")
+        page.wait_for_timeout(300)
+        off = page.evaluate(seen)
+        check(off["pressed"] == "false" and off["bottom"] < 0 and abs(off["code"] - y0) <= 1
+              and page.evaluate("JSON.parse(localStorage.getItem('odmd.psi.pin'))") is False,
+              f"formulas pin ({size}): pressed off, the code stays put ({round(y0)} -> {off['code']}) and the preview scrolls away ({off})")
+        shot(page, "formulas-unpinned-end", size)
+        page.reload()
+        page.wait_for_selector("#psi-ed #psi-src", timeout=20000)
+        page.wait_for_timeout(600)
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        again = page.evaluate(seen)
+        check(again["pressed"] == "false" and again["bottom"] < 0, f"formulas pin ({size}): still off after a reload ({again})")
+        page.evaluate("document.querySelector('#psi-pin').click()")
+        page.wait_for_timeout(300)
+        back = page.evaluate(seen)
+        check(back["pressed"] == "true" and back["top"] >= back["under"] and back["bottom"] <= back["vh"], f"formulas pin ({size}): on again, back in view ({back})")
+        page.context.close()
+    # A short, narrow window (a phone on its side, a laptop at 200 %): nothing sticks, so the code has the room.
+    page = new_page(browser, "laptop", errors)
+    page.set_viewport_size({"width": 640, "height": 360})
+    page.goto(base + "/")
+    formula_editor(page, src)
+    page.evaluate(to_end)
+    page.wait_for_timeout(300)
+    low = page.evaluate("[...document.querySelectorAll('.psi-band,.psi-top,#psi-err')].map(x => getComputedStyle(x).position)")
+    check("sticky" not in low and page.get_attribute("#psi-pin", "aria-pressed") == "true", f"formulas pin (640x360): nothing sticks ({low})")
+    page.context.close()
+
+
+def formulas_code_field_checks(browser, base: str, errors: list[str]) -> None:
+    """The code is no prose: the editor's text has no spell check,
+    autocorrect, capitals, suggestions, translation or Grammarly (on the
+    element itself, as iOS reads them), nor do a control's name and values
+    in Settings (its label does; so does the Formula's name). Smart
+    punctuation typed or pasted into the code is straightened (curly quotes
+    to straight, a phone's em dash to --), a comment's text left as it is."""
+    page = new_page(browser, "phone", errors)
+    page.goto(base + "/")
+    formula_editor(page, "gray(x)")
+    want = {"spellcheck": "false", "autocorrect": "off", "autocapitalize": "off", "autocomplete": "off", "translate": "no",
+            "data-gramm": "false", "data-gramm_editor": "false", "data-enable-grammarly": "false"}
+    got = page.evaluate("(ks) => Object.fromEntries(ks.map(k => [k, document.querySelector('#psi-src').getAttribute(k)]))", list(want))
+    prose = page.evaluate("[document.querySelector('#psi-name').spellcheck, document.querySelector('#psi-src').spellcheck]")
+    check(got == want and prose == [True, False], f"formulas code: the code field asks for no spell check and the like ({got}); the name keeps it ({prose})")
+    page.fill("#psi-src", "")
+    page.focus("#psi-src")
+    page.keyboard.type("name \u201cDusk\u201d\n\u2014 it\u2019s \u201cdusk\u201d\nhsv(0.7, 0.4, y) \u2014 a sky\n")
+    page.wait_for_timeout(300)
+    src = page.input_value("#psi-src")
+    check(src == 'name "Dusk"\n-- it\u2019s \u201cdusk\u201d\nhsv(0.7, 0.4, y) -- a sky\n' and page.get_attribute("#psi-ed", "data-err") is None,
+          f"formulas code: smart quotes and dashes typed into the code straightened, a comment's left ({src!r})")
+    # As the compiler reads them: a `//` comment left as written, an apostrophe in a name kept.
+    page.fill("#psi-src", "")
+    page.keyboard.type("// it\u2019s \u2014 fine\nname \u201cit\u2019s\u201d\ngray(x)")
+    page.wait_for_timeout(300)
+    src = page.input_value("#psi-src")
+    check(src == '// it\u2019s \u2014 fine\nname "it\u2019s"\ngray(x)' and page.get_attribute("#psi-ed", "data-err") is None,
+          f"formulas code: a // comment left as written, an apostrophe in a name kept ({src!r})")
+    # A composition (Firefox's and Android's keyboards send quotes and dashes so): left alone while it runs,
+    # straightened when it ends.
+    page.fill("#psi-src", "name ")
+    page.focus("#psi-src")
+    page.evaluate("document.querySelector('#psi-src').setSelectionRange(5, 5)")
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.imeSetComposition", {"text": "\u201c", "selectionStart": 1, "selectionEnd": 1})
+    during = page.input_value("#psi-src")
+    cdp.send("Input.insertText", {"text": "\u201c"})
+    page.wait_for_timeout(300)
+    after = page.input_value("#psi-src")
+    caret = page.evaluate("document.querySelector('#psi-src').selectionStart")
+    check(during == "name \u201c" and after == 'name "' and caret == 6,
+          f"formulas code: a composition's quote untouched while it runs ({during!r}), straightened when it ends ({after!r}, caret {caret})")
+    cdp.detach()
+    # A comma before a `+`: still compiles, so a hint (not an error) says what it does, and Fix it takes the comma out.
+    page.fill("#psi-src", "hsv(0.7, + y*0.4, 0.2, 0.3 + 0.7*y)")
+    page.wait_for_timeout(500)
+    hint, cls = page.inner_text("#psi-err"), page.get_attribute("#psi-err", "class")
+    check(hint == "Line 1: A comma starts a new value. Did you mean 0.7 + y*0.4? Fix it" and "hint" in cls and "bad" not in cls
+          and page.get_attribute("#psi-ed", "data-err") is None, f"formulas code: the owner's slip gets a hint ({hint!r}, {cls!r})")
+    page.click("#psi-hint-fix")
+    page.wait_for_timeout(500)
+    check(page.input_value("#psi-src") == "hsv(0.7 + y*0.4, 0.2, 0.3 + 0.7*y)" and page.inner_text("#psi-err") == "",
+          f"formulas code: Fix it takes the comma out ({page.input_value('#psi-src')!r})")
+    page.fill("#psi-src", "hsv(0.7, + y*0.4, 0.2, 0.3 + 0.7*y")
+    page.wait_for_timeout(500)
+    check("bad" in page.get_attribute("#psi-err", "class") and "comma starts" not in page.inner_text("#psi-err"),
+          f"formulas code: when it doesn't compile, the compiler's error wins ({page.inner_text('#psi-err')!r})")
+    page.fill("#psi-src", "control speed = 1 \"Speed\"\ngray(x*speed)")
+    page.wait_for_timeout(400)
+    page.click("#psi-set-btn")
+    page.wait_for_selector("#psi-set-c0-name", timeout=10000)
+    sc = page.evaluate("['name', 'lo', 'hi', 'def', 'label'].map(k => document.querySelector('#psi-set-c0-' + k)?.spellcheck)")
+    check(sc == [False, False, False, False, True], f"formulas code: Settings' control name and values unchecked, its label checked ({sc})")
+    page.keyboard.press("Escape")
+    page.context.close()
 
 
 def formulas_versions_checks(browser, base: str, errors: list[str]) -> None:
@@ -12202,7 +12399,7 @@ def www_update_pass(browser) -> None:
 # A section that takes a page gets a fresh one on Now. WEB_SMOKE_MOCK_ARGS adds
 # mock options (e.g. WEB_SMOKE_ONLY=smart WEB_SMOKE_MOCK_ARGS="--read-delay 300
 # --write-delay 100": requests answered out of the order they were sent).
-ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
+ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_code": formulas_code_field_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
 ONLY_PAGE = {"now_sync": now_sync_checks, "follow": follow_checks, "events": events_checks}
 # (A sprite from a picture, on its own: WEB_SMOKE_ONLY=psi_import.)
 ONLY_BROWSER["psi_import"] = psi_import_checks

@@ -625,7 +625,8 @@ app's `make web` output with the demo card under `demo/`, on
 
 **A formula's page** (`/f/#gallery=<slug>`, a page of the site's)
 is the app's own Formulas editor on the demo's files (`js/formulas.js`
-`editorPage`: the live preview, errors, sliders, cheat sheet and settings),
+`editorPage`: the live preview, kept in view as the code scrolls unless its
+pin is pressed off (`odmd.psi.pin`, each site's own), errors, sliders, cheat sheet and settings),
 with Open on my panel, Copy code and Submit to the gallery
 (`js/fsubmit.js`, the app's form too). A link names a Formula, never
 carries its text: `#gallery=<slug>` (the gallery's tiles), or `#open` (the

@@ -6,8 +6,8 @@
 // firmware's crate: the panel's frames byte for byte) through the LED
 // preview (`Preview.showRgb`); on a device, Show on panel (js/psishow.js).
 // A formula that reads what is under it (`ur ug ub ul`, layers that let it
-// show through) is drawn over a GIF: one picked from the Library or a file
-// (decoded by pkg-art), else a sample picture; on a device it can be shown
+// show through) is drawn over a GIF picked from the Library or a file
+// (decoded by pkg-art), else over black, as the panel plays one on its own; on a device it can be shown
 // over the panel's GIF. A Formula's settings (js/fsheet.js: its name, about,
 // controls and look, as edits of its declaration lines) make it one that
 // can be the panel's look (js/looks.js). The site's Formula page (/f/)
@@ -15,9 +15,9 @@
 
 import { app } from './state.js';
 import { PanelPreview } from './preview.js';
-import { h, clear, on, store, toast, debounce, saver, base, SITE, drawn } from './util.js';
+import { h, clear, on, store, toast, debounce, saver, base, SITE, drawn, CODE } from './util.js';
 import { popup, closeMenu, actions } from './overrides.js';
-import { controls, control, fit, Q, about, TIP, est, refused, TOO_HEAVY, marks, sample, declText, fetchFormula, READY, REMIX, MAX_NAME, MAX_PATH, MAX_SRC, compiler } from './psikit.js';
+import { controls, control, fit, Q, about, TIP, est, refused, TOO_HEAVY, marks, declText, fetchFormula, READY, REMIX, MAX_NAME, MAX_PATH, MAX_SRC, compiler } from './psikit.js';
 import * as S from './fstore.js';
 import { load } from './wasm.js';
 
@@ -96,19 +96,23 @@ const nameOf = (f) => ctlOf(f)?.name || f.name || '';
 const isOver = (f) => !!(info(f.src)[5] & 32);
 
 // --- What is under: the GIF picked (`U`: its name, RGB frames and when each
-// ends), else a sample picture (js/psikit.js: a sky, a sun and hills).
+// ends), else black, as on the panel when it plays one by itself (fx_psi: nothing
+// under it). Never a picture the user didn't pick.
 let U = null;
+const BLACK = new Uint8Array(12288);
 function underAt(ms) {
-  if (!U) return sample();
+  if (!U) return BLACK;
   const t = ms % U.total;
   let k = 0;
   while (U.end[k] <= t) k++;
   return U.f[k];
 }
-const underName = () => (U ? U.name : 'a sample picture');
 const underSet = [];
 function setUnder(u) {
   U = u;
+  const g = gifNext;
+  gifNext = null;
+  if (u && g) setTimeout(() => toGif(...g));
   for (const v of views) v.dirty = true;
   for (const fn of underSet) fn();
   kick();
@@ -130,33 +134,51 @@ async function loadGif(name, bytes) {
     }
     st.free();
     setUnder({ name, f, end, total: t });
-  } catch (e) { toast(`Couldn’t read that GIF: ${e.message || e}`, 'bad'); }
+  } catch (e) { gifNext = null; toast(`Couldn’t read that GIF: ${e.message || e}`, 'bad'); }
 }
-// Which GIF: one of the playlist's (the Library's titles), a file, or the sample.
+// Which GIF: one of the playlist's (the Library's titles), a file, or none (black).
 async function pickGif(btn) {
   const r = btn.getBoundingClientRect();
   const q = h('input', { type: 'search', id: 'psi-gq', placeholder: 'Find a GIF', 'aria-label': 'Find a GIF' });
   const list = h('div', { id: 'psi-glist', style: 'max-height:40vh;overflow:auto' });
-  const file = h('input', { type: 'file', accept: '.gif,image/gif', hidden: true, onchange: () => { const x = file.files[0]; if (x) { closeMenu(); x.arrayBuffer().then((b) => loadGif(x.name.replace(/\.gif$/i, ''), new Uint8Array(b))); } } });
+  // (Closed with nothing picked: a Save as GIF waiting on it is let go.)
+  let chosen = false;
+  const file = h('input', { type: 'file', accept: '.gif,image/gif', hidden: true, onchange: () => { const x = file.files[0]; if (x) { chosen = true; closeMenu(); x.arrayBuffer().then((b) => loadGif(x.name.replace(/\.gif$/i, ''), new Uint8Array(b))); } } });
   let all = [];
   const show = () => {
     const t = q.value.trim().toLowerCase();
-    clear(list, all.filter((e) => e.t.toLowerCase().includes(t)).slice(0, 40).map((e) => h('button.mi', { onclick: () => { closeMenu(); app.previewBytes(e.p).then((b) => loadGif(e.t, b), (er) => toast(`Couldn’t read that GIF: ${er.message}`, 'bad')); } }, e.t)));
+    clear(list, all.filter((e) => e.t.toLowerCase().includes(t)).slice(0, 40).map((e) => h('button.mi', { onclick: () => { chosen = true; closeMenu(); app.previewBytes(e.p).then((b) => loadGif(e.t, b), (er) => { gifNext = null; toast(`Couldn’t read that GIF: ${er.message}`, 'bad'); }); } }, e.t)));
   };
   q.oninput = show;
-  popup(h('div.menu.wide', { id: 'psi-gif-pick', role: 'dialog', 'aria-label': 'Draw it over a GIF' }, h('div.mh', 'Draw it over a GIF'), app.src && q, app.src && list,
+  const el = h('div.menu.wide', { id: 'psi-gif-pick', role: 'dialog', 'aria-label': 'Draw it over a GIF' }, h('div.mh', 'Draw it over a GIF'), app.src && q, app.src && list,
     h('button.mi', { id: 'psi-gif-file', onclick: () => file.click() }, 'A GIF from this computer…'), file,
-    U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'The sample picture')), r.left, r.bottom + 4);
+    U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'No GIF'));
+  el.onclose = () => { if (!chosen) gifNext = null; };
+  popup(el, r.left, r.bottom + 4);
   if (app.src) {
     const text = await app.text(app.activePath).catch(() => '');
     all = (text ? app.wasm.parseManifest(text) : []).filter((e) => !drawn(e.path)).map((e) => ({ t: e.title || base(e.path), p: e.path }));
     show();
   }
 }
-// The row that says what a formula is drawn over, with the picker.
+// A see-through Formula's picture with no GIF picked (over black, what it draws itself): a quiet label in its
+// corner, so a dark one reads as meant. Layers glyph, no emoji.
+const goes = () => {
+  const g = h('span.psi-goes');
+  g.innerHTML = '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 1.5 11 4 6 6.5 1 4z M1 7 6 9.5 11 7" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+  g.append('Goes over a GIF');
+  return g;
+};
+// The row under a see-through formula's preview (it reads what is under it, or lets it show through):
+// what it is drawn over, with the picker; with no GIF picked, why it looks as it does.
 function overRow(id) {
-  const name = h('b', { id: id + '-name' }), el = h('div.row.cap', { id, hidden: true }, 'Drawn over ', name, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'));
-  const upd = () => { name.textContent = underName(); };
+  const say = h('span', { id: id + '-say' }), name = h('b', { id: id + '-name' });
+  const clr = h('button.sm', { id: id + '-clear', 'aria-label': 'Draw it over black again', title: 'No GIF', onclick: () => setUnder(null) }, '✕');
+  const el = h('div.row.cap.psi-under', { id, hidden: true }, say, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'), clr);
+  const upd = () => {
+    if (U) { name.textContent = U.name; clear(say, 'Drawn over ', name); } else say.textContent = 'Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here.';
+    clr.hidden = !U;
+  };
   underSet.push(upd);
   upd();
   return el;
@@ -191,7 +213,7 @@ async function toList(f, btn, keep) {
 }
 const plBtn = (id, f, keep) => app.src && h('button', { id, onclick: (e) => toList(f(), e.currentTarget, keep) }, 'Add to playlist…');
 
-const NOTE = () => (app.device ? 'Show on panel plays it there until the playlist moves on (one that draws over a GIF, over the panel’s GIF); save it as a GIF to keep it.' : 'Formulas play here in the browser. Save one as a GIF to play it on an OpenDMD panel.');
+const NOTE = () => (app.device ? 'Show on panel keeps it on the panel until something else plays (one that draws over a GIF: over the panel’s GIF, until the next one).' : 'Formulas play here in the browser. Save one as a GIF to play it on an OpenDMD panel.');
 
 let PS = null;
 // An error's code and the reference's entry for it (js/psierr.js, imported
@@ -303,9 +325,18 @@ async function submit(btn, f) {
 // Over a GIF: the GIF's length, or the formula's loop if that is longer and it moves.
 // One that never repeats (loop 0): its first FOREVER ms, and a toast says so.
 const FOREVER = 10000;
-async function toGif(f) {
+// A see-through one with no GIF picked: asked first (a GIF to save it with, picked, carries on by itself;
+// or over black, said so), never a black GIF without a word. `at`: the button, for the question.
+let gifNext = null;
+async function toGif(f, at, black) {
   const i = info(f.src), lp = i[4];
   if (!i.length) { toast('Fix the formula first: it doesn’t work yet', 'bad'); return; }
+  if (i[5] & 32 && !U && !black) {
+    ask('This Formula goes over a GIF. Pick one to save it with.', ['Pick a GIF…', () => { gifNext = [f, at]; pickGif(at || document.body); }],
+      ['Save it over black', () => toGif(f, at, true)], at, '.pri');
+    return;
+  }
+  if (black) toast('Saving it over black: on the panel a GIF shows through it');
   const ms = lp || FOREVER;
   if (!lp) toast(`This formula goes on without repeating: saved as its first ${FOREVER / 1000} s`);
   const o = i[5] & 32, len = !o ? ms : i[5] & 24 ? Math.max(ms, U?.total || 0) : U?.total || D;
@@ -423,16 +454,18 @@ function sent() {
 }
 
 // An in-page question (a sheet on a phone): `yes` or `no`, Escape is neither.
-function ask(text, [y, yes], [n, no], at) {
+function ask(text, [y, yes], [n, no], at, cls = '.danger') {
   const r = at?.getBoundingClientRect?.() || { left: innerWidth / 2 - 125, bottom: 120 };
   const b = (t, fn, c = '') => h('button.mi' + c, { onclick: () => { closeMenu(); fn(); } }, t);
-  popup(h('div.menu', { id: 'psi-ask', role: 'alertdialog', 'aria-label': text }, h('p', { style: 'margin:4px 8px' }, text), b(y, yes, '.danger'), b(n, no)), r.left, r.bottom + 4);
+  popup(h('div.menu', { id: 'psi-ask', role: 'alertdialog', 'aria-label': text }, h('p', { style: 'margin:4px 8px' }, text), b(y, yes, cls), b(n, no)), r.left, r.bottom + 4);
 }
 const unsaved = () => { const d = B.draft || stored(); return dirty(d) && d; };
 
 function build(root) {
   const gal = h('div', { id: 'psi-gal' });
   const canvas = h('canvas.panel', { id: 'psi-panel' });
+  const dgoes = goes();
+  dgoes.id = 'psi-goes';
   const cap = h('div.cap', { id: 'psi-cap' });
   const title = h('h2', { id: 'psi-d-title' }), desc = h('p.cap', { id: 'psi-d-desc' });
   const sl = h('div.psi-sls', { id: 'psi-sl' });
@@ -447,13 +480,15 @@ function build(root) {
   const under = overRow('psi-under');
   const side = h('div.side', { id: 'psi-side' }, h('div.card', { id: 'psi-detail' },
     h('button.sm.close', { 'aria-label': 'Close', onclick: () => side.classList.remove('open') }, '✕'),
-    canvas, cap, under, h('div.dhead', h('div.grow', title, desc)), sl,
+    h('div.psi-pic', canvas, dgoes), cap, under, h('div.dhead', h('div.grow', title, desc)), sl,
     h('div.row.acts', show, main, gifBtn),
     h('div.row.acts', pl, look, boot, sets, codeBtn, del), h('p.cap', NOTE())));
   const ed = editor();
   root.append(h('h1.ptitle', 'Formulas'), h('div.libgrid', gal, side), ed.el);
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && side.classList.contains('open') && !document.querySelector('.menu')) side.classList.remove('open'); });
   const pv = view(canvas);
+  // A GIF picked or let go: the tiles drawn over it again, the label with them.
+  underSet.push(() => { tiles(); if (cur) dgoes.hidden = !isOver(cur) || !!U; });
   function pick(f, mineToo) {
     cur = f;
     side.classList.add('open');
@@ -465,6 +500,7 @@ function build(root) {
     sliders(sl, f, () => { pv.dirty = true; PS?.follow(f); });
     if (show) show.disabled = !i.length;
     under.hidden = !(i[5] & 32);
+    dgoes.hidden = !(i[5] & 32) || !!U;
     if (look) look.hidden = !i.length || !c?.look;
     if (boot) boot.hidden = !light(i);
     if (pl) pl.hidden = !i.length;
@@ -475,7 +511,7 @@ function build(root) {
     // Its settings: in the editor (an example's on a remix).
     sets.onclick = (e) => go(mk(), e.currentTarget, 1);
     sets.hidden = !i.length;
-    gifBtn.onclick = () => toGif(f);
+    gifBtn.onclick = (e) => toGif(f, e.currentTarget);
     codeBtn.onclick = () => copyCode(f);
     del.hidden = !mineToo;
     // The panel's look, and its start-up show: they go with their Formula (the panel clears them).
@@ -489,7 +525,8 @@ function build(root) {
   }
   function tile(f, m) {
     const c = h('canvas', { width: 128, height: 32 });
-    const d = ctlOf(f), t = h('button.psi-tile', { 'data-name': nameOf(f), onclick: () => pick(f, m) }, c, h('b', nameOf(f)), (d?.about || f.desc) && h('span.cap', d?.about || f.desc), d?.look && h('span.psi-badge', 'look'));
+    const o = !!(info(f.src)[5] & 32);
+    const d = ctlOf(f), t = h('button.psi-tile', { 'data-name': nameOf(f), 'data-over': o ? '1' : null, onclick: () => pick(f, m) }, h('span.psi-pic', c, o && !U && goes()), h('b', nameOf(f)), (d?.about || f.desc) && h('span.cap', d?.about || f.desc), d?.look && h('span.psi-badge', 'look'));
     t._f = f;
     const rgb = draw(f, Math.floor((info(f.src)[4] || 8000) * 0.3 / D) * D, true);
     if (rgb) {
@@ -529,6 +566,59 @@ function build(root) {
 // A file dropped beside the code while the editor is up: not opened by the browser in place of the page (once, for the module).
 for (const k of ['dragover', 'drop']) addEventListener(k, (e) => { if (document.querySelector('#psi-src')?.offsetParent && !e.defaultPrevented && e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
 
+// Smart punctuation in Psi, straightened in the code as the compiler reads it (compile.rs): a comment is `--`
+// or `//` to the line's end, outside a string, and left as written (a phone's — for `--` starts one); a string
+// is `"` to the next `"` on its line, no escapes. Outside strings “ ” become " (opening or closing one), ‘ ’
+// become ', — becomes -- and – becomes -. Inside one only ” is straightened (it closes it: a phone's keyboard
+// closes a string with it); “ ‘ ’ – — there are its text (an apostrophe in a name stays one).
+const SMART = /[\u201c\u201d\u2018\u2019\u2013\u2014]/;
+const OUT = { '\u201c': '"', '\u201d': '"', '\u2018': "'", '\u2019': "'", '\u2013': '-', '\u2014': '--' };
+// `d` going in after `pre` (its line's text before the caret), straightened where it is code.
+export function unsmart(d, pre) {
+  let q = false, rem = false, last = '', out = '';
+  const walk = (c, keep) => {
+    if (c === '\n') { q = rem = false; last = ''; return c; }
+    if (rem) return c;
+    const s = q ? (c === '\u201d' ? '"' : c) : OUT[c] || c;
+    if (s === '"') q = !q;
+    else if (!q && (s === '--' || ((s[0] === '-' || s[0] === '/') && last === s[0]))) rem = true;
+    last = q ? '' : s.slice(-1);
+    return keep ? c : s;
+  };
+  for (const c of pre) walk(c, true);
+  for (const c of d) out += walk(c, false);
+  return out;
+}
+
+// A slip that still compiles: a comma straight before a `+` (or `*`, `/`) inside a call's brackets, as in
+// `hsv(0.7, + y*0.4, …)`: the `+` reads as a sign and the call gets a value more than meant. The first one:
+// {at, left, right} (the comma's offset, the values either side, trimmed), else null. Comments and strings
+// are skipped as the compiler reads them (compile.rs).
+export function commaSlip(src) {
+  const open = [];
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if ((c === '-' || c === '/') && src[i + 1] === c) { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '"') { i++; while (i < src.length && src[i] !== '"' && src[i] !== '\n') i++; continue; }
+    if (c === '(') open.push(i + 1);
+    else if (c === ')') open.pop();
+    else if (c === ',' && open.length) {
+      const m = /^[ \t]*([+*/])/.exec(src.slice(i + 1));
+      if (m && !(m[1] === '/' && src[i + 1 + m[0].length] === '/')) {
+        // The values either side: to the comma or bracket before, and to the next one at this depth.
+        let d = 0, e = i + 1;
+        for (; e < src.length && src[e] !== '\n'; e++) {
+          if (src[e] === '(') d++;
+          else if (src[e] === ')') { if (!d--) break; } else if (src[e] === ',' && !d) break;
+        }
+        return { at: i, left: src.slice(open[open.length - 1], i).trim(), right: src.slice(i + 1, e).trim() };
+      }
+      open[open.length - 1] = i + 1;
+    }
+  }
+  return null;
+}
+
 function editor() {
   // The name is the formula's `name` line (typed here, written there).
   const name = h('input', { type: 'text', id: 'psi-name', placeholder: 'Untitled formula', maxLength: 60, 'aria-label': 'Name', oninput: () => { B.draft.name = name.value; stash(); }, onchange: () => setTimeout(nameIn) });
@@ -537,8 +627,7 @@ function editor() {
   const head = h('div.card.psi-edhead', !PAGE && h('button', { id: 'psi-back', onclick: () => close(true) }, '‹ Formulas'), name, setBtn,
     !PAGE && h('button.pri', { id: 'psi-save', onclick: () => save().catch(() => {}) }, 'Save'));
   const said = saver(head);
-  const ta = h('textarea', { id: 'psi-src', spellcheck: false, autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Formula', 'aria-describedby': 'psi-err' });
-  ta.setAttribute('autocorrect', 'off');
+  const ta = h('textarea', { id: 'psi-src', ...CODE, wrap: 'off', 'aria-label': 'Formula', 'aria-describedby': 'psi-err' });
   const hl = h('pre.psi-hl', { 'aria-hidden': 'true' }), gut = h('div.psi-gut', { 'aria-hidden': 'true' });
   const err = h('div.cap.bad', { id: 'psi-err', 'aria-live': 'polite' });
   const val = h('b.mono', { id: 'psi-num' });
@@ -549,7 +638,9 @@ function editor() {
   // The tour (the site's guide; on a panel, opendmd.dev's).
   const learn = h('a.btn.sm', { id: 'psi-learn', href: ROOT() + 'guide/psi-1.html', target: '_blank', rel: 'noopener' }, 'Learn Psi');
   const vers = h('button.sm', { id: 'psi-vers-btn', 'aria-haspopup': 'dialog', onclick: (e) => { const b = e.currentTarget; hist((m) => m.menu(b, { key: hkey(B.draft), cur: ta.value, back, site: !!PAGE })); } }, 'Earlier versions…');
-  const canvas = h('canvas.panel', { id: 'psi-ed-panel', tabIndex: 0, 'aria-label': 'Preview (, and . step a frame)' });
+  // (A tap on it leaves the caret in the code: the keyboard stays up.)
+  const noFocus = (e) => { if (document.activeElement === ta) e.preventDefault(); };
+  const canvas = h('canvas.panel', { id: 'psi-ed-panel', tabIndex: 0, 'aria-label': 'Preview (, and . step a frame)', onpointerdown: noFocus, onmousedown: noFocus });
   // The preview's time: paused (pv.hold, ms), a frame back or on, or dragged
   // through: the loop, or the first 10 s of one that goes on.
   const tr = h('input', { type: 'range', id: 'psi-t', min: 0, max: 0, value: 0, 'aria-label': 'Time', oninput: () => seek(Math.floor(+tr.value * grain()), +tr.value) });
@@ -560,8 +651,13 @@ function editor() {
   // step would put the GIF underneath back to its first time round.)
   const pz = h('button.sm', { id: 'psi-pause', onclick: () => { if (pv.hold != null) { seek(null); return; } const k = Math.floor(elapsed() / grain()); seek(Math.floor(k * grain()), k); } });
   const stp = (k) => h('button.sm', { id: k < 0 ? 'psi-t-back' : 'psi-t-on', 'aria-label': k < 0 ? 'A frame back' : 'A frame on', title: k < 0 ? 'A frame back (,)' : 'A frame on (.)', onclick: () => step(k) }, k < 0 ? '‹' : '›');
-  const trow = h('div.psi-time', pz, stp(-1), tr, stp(1), tnow);
-  const cap = h('div.cap', { id: 'psi-ed-cap' }), heavy = h('p.cap', { id: 'psi-heavy', hidden: true }, HEAVY);
+  // Keep the preview in view (odmd.psi.pin, this browser's; on unless turned off): formulas.css #psi-ed.pin.
+  const pinB = h('button.sm', { id: 'psi-pin', 'aria-label': 'Keep the preview in view', title: 'Keep the preview in view while the code scrolls', onpointerdown: (e) => e.preventDefault(), onclick: () => pin(!el.classList.contains('pin'), 1) });
+  pinB.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10.3 1 15 5.7l-1.4 1.4-.9-.9-2.9 2.9.4 3.3-1.4 1.4-2.8-2.8L2.4 15H1v-1.4l3.6-3.6-2.8-2.8 1.4-1.4 3.3.4 2.9-2.9-.9-.9z"/></svg>';
+  const trow = h('div.psi-time', pz, stp(-1), tr, stp(1), tnow, pinB);
+  // (Pinned on a phone: one line, a tap for the rest, or Enter on it; formulas.css. Its tab stop and state only there.)
+  const capAll = () => { cap.classList.toggle('all'); capKeys(); };
+  const cap = h('div.cap', { id: 'psi-ed-cap', onclick: capAll, onkeydown: (e) => { if (cap.tabIndex >= 0 && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); capAll(); } } }), heavy = h('p.cap', { id: 'psi-heavy', hidden: true }, HEAVY);
   const sl = h('div.psi-sls', { id: 'psi-ed-sl' });
   // A formula that reads a built-in input: its controls (js/fconds.js).
   const cond = h('div', { hidden: true });
@@ -603,16 +699,96 @@ function editor() {
   ta.addEventListener('drop', (e) => { const x = file(e.dataTransfer, 1); if (x) { e.preventDefault(); pic(x); } });
   // (A picture pasted; text is pasted as ever, a picture beside it too, as a spreadsheet's copy puts one.)
   ta.addEventListener('paste', (e) => { const x = !e.clipboardData?.getData('text/plain') && file(e.clipboardData); if (x) { e.preventDefault(); pic(x); } });
-  // One card: the preview (stuck to the top on a phone), the sliders, the
+  // Smart punctuation (a phone's keyboard, a paste from a document) straightened in the code as it goes in:
+  // “ ” ‘ ’ to " and ', — to -- (a phone's -- comes back as one), – to -. A comment's text is left as written.
+  // (A composition, as Firefox's and Android's keyboards send these, is never touched while it runs: what it
+  // put in is straightened once it ends, as one edit after it, the caret where it was.)
+  let comp = -1;
+  ta.addEventListener('compositionstart', () => { comp = ta.selectionStart; });
+  ta.addEventListener('compositionend', () => {
+    const a = comp, e = ta.selectionEnd;
+    comp = -1;
+    if (a < 0 || e <= a) return;
+    const d = ta.value.slice(a, e), v = ta.value;
+    if (!SMART.test(d)) return;
+    const t = unsmart(d, v.slice(v.lastIndexOf('\n', a - 1) + 1, a));
+    if (t === d) return;
+    // (After the composition's own input event: the browser has finished with the text.)
+    setTimeout(() => {
+      if (ta.value !== v || document.activeElement !== ta) return;
+      ta.setSelectionRange(a, e);
+      document.execCommand('insertText', false, t);
+    });
+  });
+  ta.addEventListener('beforeinput', (e) => {
+    const d = e.data ?? e.dataTransfer?.getData('text/plain');
+    if (e.isComposing || !d || !SMART.test(d) || !/^insert(Text|FromPaste|FromDrop)$/.test(e.inputType)) return;
+    const t = unsmart(d, ta.value.slice(ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1, ta.selectionStart));
+    if (t === d) return;
+    e.preventDefault();
+    document.execCommand('insertText', false, t);
+  });
+  // One card: the preview (kept in view while pinned), the sliders, the
   // error over the code, the code, the actions.
   const top = h('div.psi-top', canvas, trow, cap, under);
   top.addEventListener('keydown', (e) => { if ((e.key === ',' || e.key === '.') && e.target !== tr && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(e.key === '.' ? 1 : -1); } });
-  const el = h('div', { id: 'psi-ed' }, head, h('div.card.psi-edb', top, h('div.psi-sl2', sl, heavy), cond, err,
-    h('div.psi-code', h('div.psi-src', gut, h('div.psi-wrap', hl, ta, kp)), strip,
+  // (.psi-band: the preview and the sliders, one box only while pinned on a wide screen.)
+  const band = h('div.psi-band', top, h('div.psi-sl2', sl, heavy));
+  const edb = h('div.card.psi-edb', band, cond, err,
+    h('div.psi-code', h('div.psi-src', { translate: 'no' }, gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
-    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, h('button', { id: 'psi-ed-gif', onclick: () => { if (ready()) toGif(B.draft); } }, 'Save as GIF…'),
+    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),
-      h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE())])));
+      h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE())]));
+  const el = h('div', { id: 'psi-ed' }, head, edb);
+  // The actions: beside the preview on a wide screen (in the band, so they stay as at rest when it sticks, and
+  // come before the code as they show), after the code on a narrower one.
+  const acts = edb.querySelector('.psi-acts'), wide = matchMedia('(min-width:1001px)');
+  const place = () => (wide.matches ? band : edb).append(acts);
+  wide.addEventListener('change', place);
+  place();
+  // Pinned: the box that sticks (the band, else the preview; none on a short screen) tells its height
+  // (--pin-h: the error line sticks under it, the page's scroll padding keeps the caret clear of both) and
+  // wears a shadow while stuck. Pressed, the code stays where it was on the screen.
+  const stuckBox = () => [band, top].find((x) => el.classList.contains('pin') && getComputedStyle(x).position === 'sticky');
+  const pinTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pin-top')) || 0;
+  // (The observer once formulas.css is in: its rootMargin is the header's height.)
+  let io = null;
+  const pinned = () => {
+    const x = stuckBox(), R = document.documentElement.style;
+    R.setProperty('--pin-h', (x ? x.offsetHeight : 0) + 'px');
+    R.setProperty('--pin-e', (x ? err.offsetHeight : 0) + 'px');
+    if (io || !getComputedStyle(document.documentElement).getPropertyValue('--pin-top')) return;
+    io = new IntersectionObserver((es) => { for (const e of es) e.target.classList.toggle('stuck', e.target === stuckBox() && e.intersectionRatio > 0 && e.intersectionRatio < 1 && e.boundingClientRect.top < pinTop() + 1); },
+      { rootMargin: `-${pinTop() + 1}px 0px 0px 0px`, threshold: [0, 1] });
+    io.observe(band);
+    io.observe(top);
+  };
+  const ro = new ResizeObserver(pinned);
+  for (const x of [band, top, err]) ro.observe(x);
+  // (A window made shorter can unstick it without changing its size.)
+  addEventListener('resize', pinned);
+  const narrow = matchMedia('(max-width:760px) and (min-height:420px)');
+  function capKeys() {
+    const k = el.classList.contains('pin') && narrow.matches;
+    cap.tabIndex = k ? 0 : -1;
+    if (k) { cap.setAttribute('role', 'button'); cap.setAttribute('aria-expanded', cap.classList.contains('all')); } else { cap.removeAttribute('role'); cap.removeAttribute('aria-expanded'); cap.removeAttribute('tabindex'); }
+  }
+  narrow.addEventListener('change', capKeys);
+  function pin(on, pressed) {
+    const c = el.querySelector('.psi-code'), y = c.getBoundingClientRect().top;
+    el.classList.toggle('pin', on);
+    pinB.setAttribute('aria-pressed', on);
+    pinned();
+    for (const x of [band, top]) { x.classList.remove('stuck'); io?.unobserve(x); io?.observe(x); }
+    capKeys();
+    if (!pressed) return;
+    store.set('psi.pin', on);
+    scrollBy(0, c.getBoundingClientRect().top - y);
+  }
+  pin(store.get('psi.pin', true));
+  // The screen's top below the pinned preview (and its error line), else 0.
+  const clear0 = () => { const x = stuckBox(); return x ? Math.max(0, x.getBoundingClientRect().bottom + err.offsetHeight) : 0; };
   let pv = null, toks = [], bad = null, num = null, good = null;
   // The site's What costs most and Tidy up (js/fcost.js, never on the panel): the last compile, told.
   let fc = null, fcs = [null];
@@ -721,6 +897,15 @@ function editor() {
     if (ok) {
       bad = null;
       err.textContent = '';
+      // (It compiles: a slip that reads as something else, as a hint, never in the compiler's way.)
+      const slip = commaSlip(f.src);
+      err.classList.toggle('bad', !slip);
+      err.classList.toggle('hint', !!slip);
+      if (slip) {
+        const line = f.src.slice(0, slip.at).split('\n').length;
+        clear(err, h('button.txt', { id: 'psi-hint-line', onclick: () => goLine(slip.at) }, `Line ${line}`), ': A comma starts a new value. Did you mean ',
+          h('code', `${slip.left} ${slip.right}`), '? ', h('button.sm', { id: 'psi-hint-fix', onclick: () => put({ s: slip.at, e: slip.at + 1 }, '') }, 'Fix it'));
+      }
       const i = info(f.src);
       cap.textContent = about(i, HZ(), !!ctlOf(f)?.look);
       cap.title = TIP(i);
@@ -756,6 +941,8 @@ function editor() {
       el.dataset.err = line;
       const msg = miss ? miss.why : T(() => P.error(), '');
       // "Line N" takes the caret there; Fix it (only on the text it was for).
+      err.classList.add('bad');
+      err.classList.remove('hint');
       clear(err, h('button.txt', { id: 'psi-err-line', onclick: () => goLine(at[0]) }, `Line ${line}`), ': ', msg.split('`').map((t, k) => (k % 2 ? h('code', t) : t)));
       // Its code, linked to the language reference's entry (the editor's
       // own messages, `miss`, have none); one with a suggestion, Fix it.
@@ -789,7 +976,7 @@ function editor() {
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(p, p);
     const r = ta.getBoundingClientRect(), y = r.top + parseFloat(getComputedStyle(ta).lineHeight) * (ta.value.slice(0, p).split('\n').length - 1);
-    scrollBy({ top: y - innerHeight / 2, behavior: 'smooth' });
+    scrollBy({ top: y - (clear0() + innerHeight) / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
   ta.addEventListener('scroll', () => { hl.scrollLeft = ta.scrollLeft; swatch(); });
 

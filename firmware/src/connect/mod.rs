@@ -62,11 +62,24 @@ pub fn gallery_verifies() -> u32 {
     fadd::verifies()
 }
 
+/// A remote Formula add is held or landing now (`card_formulas`' boot pass).
+#[cfg(feature = "connect-formula-add")]
+pub fn fadd_under_way() -> bool {
+    fadd::add_held()
+}
+
 /// The emulator's Connect image: the next Formula landing's dating fails on
 /// purpose (`POST /api/test/clock?date_fail=1`).
 #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
 pub fn fadd_date_fail_once() {
     fadd::DATE_FAIL_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The emulator's Connect image: the next Formula landing holds its
+/// Formula claimed `ms` before its checks (`POST /api/test/clock?land_hold=N`).
+#[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
+pub fn fadd_land_hold(ms: u32) {
+    fadd::LAND_HOLD_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
 }
 #[cfg_attr(not(feature = "connect-measure"), allow(dead_code))]
 mod measure;

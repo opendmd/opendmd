@@ -47,7 +47,7 @@ draw {
 }
 ```
 
-`circfill(x, y, r, colour)` paints a filled circle. Painting is drawn on top of everything else, so this Formula needs no colour line. Under the paint you see whatever is under the Formula: on this page a sample picture of sky, sun and hills, and on the display black, or the GIF it is drawn over. There are also `circ` for a ring, `rect` and `rectfill` for boxes, `trifill` for triangles, `pset` for one pixel, `print` for text and `cls` to fill the whole panel.
+`circfill(x, y, r, colour)` paints a filled circle. Painting is drawn on top of everything else, so this Formula needs no colour line. Under the paint you see whatever is under the Formula: black, or the GIF it is drawn over. There are also `circ` for a ring, `rect` and `rectfill` for boxes, `trifill` for triangles, `pset` for one pixel, `print` for text and `cls` to fill the whole panel.
 
 A `draw` block can't read the pixel's position. `dot(x, 1)` is an error, because `x` is different for each pixel and `draw` runs once, before any of them.
 

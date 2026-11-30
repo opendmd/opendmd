@@ -191,7 +191,7 @@ impl Client {
     fn formulas(&mut self, after: Option<String>) -> Done {
         let now = super::client::core_now();
         if !self.formulas_rate.take(after.as_deref(), now) {
-            return Err(Refusal::Rate);
+            return Err(Refusal::RateFor(self.formulas_rate.retry_ms(now)));
         }
         // (The status lock let go before the card is read.)
         let card = self.link.status.lock().unwrap().sd_usable();
