@@ -116,7 +116,7 @@ export async function put(f) {
     // half made.)
     try { await compile(file, f.src); } catch (e) {
       await app.src.deleteFile(file).catch(() => {});
-      throw e;
+      throw new Error(`the panel didn’t take it, so nothing was kept: try again`);
     }
   } else {
     await app.src.writeFile(file, f.src);
