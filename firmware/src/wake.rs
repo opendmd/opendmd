@@ -126,18 +126,33 @@ impl Waker {
     /// `esp_timer_get_time` (IRAM), not
     /// `Instant::now` (`clock_gettime` and its helpers, from flash: ~4 % of
     /// a raced Formula's frame instructions spun on the flash bus).
-    pub fn sleep_until(&self, at: u64) {
+    pub fn sleep_until(&self, at: u64) -> bool {
+        self.sleep(at, true)
+    }
+
+    /// [`Waker::sleep_until`] for a wake that is not the loop's (a raced
+    /// Formula's second pass: `Panel::beam_pass`): left out of the wake
+    /// counts. True if a command's kick ended it.
+    pub fn nap_until(&self, at: u64) -> bool {
+        self.sleep(at, false)
+    }
+
+    /// Sleep until `at`; counted in the wake stats if `count`. True if a
+    /// kick ended it (the caller goes to its commands: no more sleeping).
+    fn sleep(&self, at: u64, count: bool) -> bool {
         let now = crate::uclock::now_us();
         let left = Duration::from_micros(at.saturating_sub(now));
         let start = now as u32;
         if KICKED.swap(false, Relaxed) {
             WOKE_AT.store(start, Relaxed);
-            return;
+            return true;
         }
         if left.is_zero() {
             // (Already due: the frame ran over, not the wake.)
-            WOKE_AT.store(start, Relaxed);
-            return;
+            if count {
+                WOKE_AT.store(start, Relaxed);
+            }
+            return false;
         }
         let us = left.as_micros().min(u128::from(u32::MAX / 2)) as u32;
         let due = start.wrapping_add(us);
@@ -154,15 +169,17 @@ impl Waker {
                 sys::xQueueSemaphoreTake(self.sem, 0);
                 if sys::esp_timer_start_once(self.timer, fire) != sys::ESP_OK {
                     std::thread::sleep(left);
-                    note(due);
-                    return;
+                    if count {
+                        note(due);
+                    }
+                    return false;
                 }
                 // A kick whose give the take above swallowed set its flag
                 // first: seen here.
                 if KICKED.swap(false, Relaxed) {
                     sys::esp_timer_stop(self.timer);
                     WOKE_AT.store(now_us(), Relaxed);
-                    return;
+                    return true;
                 }
                 sys::xQueueSemaphoreTake(self.sem, ticks);
             }
@@ -171,15 +188,18 @@ impl Waker {
                 // SAFETY: the waker's own timer.
                 unsafe { sys::esp_timer_stop(self.timer) };
                 WOKE_AT.store(now_us(), Relaxed);
-                return;
+                return true;
             }
         }
         let spin = now_us();
         while (now_us().wrapping_sub(due) as i32) < 0 {
             core::hint::spin_loop();
         }
-        SPUN_US.fetch_add(now_us().wrapping_sub(spin), Relaxed);
-        note(due);
+        if count {
+            SPUN_US.fetch_add(now_us().wrapping_sub(spin), Relaxed);
+            note(due);
+        }
+        false
     }
 }
 
@@ -195,10 +215,26 @@ fn note(due: u32) {
     MAX_US.fetch_max(late, Relaxed);
 }
 
-/// Sleep until `at` with `w`, else as the loop did before.
-pub fn sleep_until(w: Option<&Waker>, at: u64) {
+/// Sleep until `at` with `w`, else as the loop did before. True if a
+/// command's kick ended it.
+pub fn sleep_until(w: Option<&Waker>, at: u64) -> bool {
     match w {
         Some(w) => w.sleep_until(at),
-        None => std::thread::sleep(Duration::from_micros(at.saturating_sub(crate::uclock::now_us()))),
+        None => {
+            std::thread::sleep(Duration::from_micros(at.saturating_sub(crate::uclock::now_us())));
+            false
+        }
+    }
+}
+
+/// [`sleep_until`] for a wake that is not the loop's own (left out of the
+/// wake counts): a raced Formula's second pass's bursts.
+pub fn nap_until(w: Option<&Waker>, at: u64) -> bool {
+    match w {
+        Some(w) => w.nap_until(at),
+        None => {
+            std::thread::sleep(Duration::from_micros(at.saturating_sub(crate::uclock::now_us())));
+            false
+        }
     }
 }

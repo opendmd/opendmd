@@ -66,6 +66,9 @@ pub struct DirtyMap {
 }
 
 const WORDS_PER_ROW: usize = WIDTH / 64;
+
+/// One row's marks ([`DirtyMap::row_bits`]).
+pub type RowBits = [u64; WORDS_PER_ROW];
 // The row summary is a `u32`, and a row is a whole number of words.
 const _: () = assert!(HEIGHT <= 32 && WIDTH.is_multiple_of(64));
 
@@ -138,6 +141,27 @@ impl DirtyMap {
         if y < HEIGHT {
             self.bits[y * WORDS_PER_ROW..(y + 1) * WORDS_PER_ROW].fill(0);
             self.rows &= !(1 << y);
+        }
+    }
+
+    /// Row `y`'s marks, a bit a pixel (`[0; _]` off the canvas): what a
+    /// row whose write is put off keeps ([`or_row`](Self::or_row) gives
+    /// it back).
+    pub fn row_bits(&self, y: usize) -> RowBits {
+        let mut r = [0; WORDS_PER_ROW];
+        if y < HEIGHT {
+            r.copy_from_slice(&self.bits[y * WORDS_PER_ROW..(y + 1) * WORDS_PER_ROW]);
+        }
+        r
+    }
+
+    /// Mark row `y`'s pixels set in `bits` too ([`row_bits`](Self::row_bits)).
+    pub fn or_row(&mut self, y: usize, bits: &RowBits) {
+        if y < HEIGHT && bits.iter().any(|&w| w != 0) {
+            for (w, b) in self.bits[y * WORDS_PER_ROW..(y + 1) * WORDS_PER_ROW].iter_mut().zip(bits) {
+                *w |= b;
+            }
+            self.rows |= 1 << y;
         }
     }
 

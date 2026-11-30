@@ -552,7 +552,7 @@ pub(crate) fn frame<T: Target>(
         #[cfg(feature = "stats")]
         clk.lap(stats::KERNEL);
         columns_kept = true;
-        if i & 1 == 1 && beam.is_some() {
+        if beam.is_some() && (i & 1 == 1 || scratch.tops) {
             tell_pair(&mut beam, changed.as_deref(), dest, row);
         }
     }
@@ -562,7 +562,8 @@ pub(crate) fn frame<T: Target>(
 }
 
 /// Racing the beam: rows `row - 16` and `row` are drawn, the pair told
-/// (`row` [`crate::BEAM_START`]: the rows start). (Out of the row loop.)
+/// (`row` [`crate::BEAM_START`]: the rows start; a top row `row < 16`:
+/// it alone, [`crate::BEAM_TOP`]). (Out of the row loop.)
 #[inline(never)]
 fn tell_pair(
     beam: &mut Option<crate::PairSink<'_>>,
@@ -578,6 +579,11 @@ fn tell_pair(
     let all = unsafe { core::slice::from_raw_parts(dest(0).cast_const(), W * H * 3) };
     if row == crate::BEAM_START {
         return sink(crate::BEAM_START, all, 0, 0);
+    }
+    // A top row (`Scratch::set_beam_tops`): told before its bottom row.
+    if row < H / 2 {
+        let a = changed.map_or(u32::MAX, |c| c[row]);
+        return sink(crate::BEAM_TOP | row, all, a, 0);
     }
     let p = row - H / 2;
     let (a, b) = changed.map_or((u32::MAX, u32::MAX), |c| (c[p], c[row]));
