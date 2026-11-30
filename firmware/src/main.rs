@@ -547,6 +547,10 @@ fn seed_on_screen(eng: &opendmd_core::engine::Engine) -> Option<i32> {
     }
 }
 
+/// The turn end (`Engine::turn_end`, ms | 1, wrapping) a raced Formula's waiting
+/// bottom rows were last put up for (`Panel::beam_settle`): once a turn.
+static SETTLED_TURN: AtomicU32 = AtomicU32::new(0);
+
 /// Racing the beam: may this tick's Formula frame write
 /// its pairs as it draws them? Not with the panel dark, under the glow or
 /// a formula look, nor while a transition runs. (Out of line: once a tick,
@@ -2386,6 +2390,17 @@ fn main() -> Result<()> {
         resume_engine(eng);
         // What was kept before a rebuild of this playlist, kept again.
         carry_kept(eng, &mut canvas, epoch.elapsed(), &status);
+        // A turn ending this tick opens the next file (a stall with no
+        // blit): a raced Formula's bottom rows waiting for its next frame
+        // go up first, paced within a refresh. Once a turn's end (a kept
+        // file's end stays in the past, a lingering one's frames go on).
+        if let Some(end) = eng.turn_end().filter(|&e| !off && e <= tick_now && !eng.is_lingering()) {
+            let key = end.as_millis() as u32 | 1;
+            if SETTLED_TURN.swap(key, Ordering::Relaxed) != key {
+                let refresh = panel::refresh_us() + 1_000;
+                panel.beam_settle(eng.display_mut(&mut canvas), Budget::frame(refresh), true);
+            }
+        }
         let outcome = if off {
             TickOutcome::Idle
         } else {
@@ -2484,6 +2499,10 @@ fn main() -> Result<()> {
                     last_frame: last_frame_at,
                 };
                 if unsaved && save_hold.due(epoch.elapsed(), display, true) {
+                    // (The write stalls the loop: a raced Formula's bottom
+                    // rows waiting for the next frame go up first.)
+                    let left = us(next_frame_at.saturating_sub(epoch.elapsed()));
+                    panel.beam_settle(eng.display_mut(&mut canvas), Budget::frame(left), true);
                     let t = uclock::now_us();
                     flush_settings(&mut nvs_config, &settings, &mut unsaved);
                     save_hold.written();
@@ -2665,9 +2684,12 @@ fn main() -> Result<()> {
             TickOutcome::Idle if off => config::OFF_SLEEP,
             TickOutcome::Idle => {
                 // A raced Formula's bottom rows still waiting for a frame
-                // that has not come (paused, stopped): up now
-                // (`panel_split`, `scan::Split`).
-                panel.beam_settle(eng.display_mut(&mut canvas));
+                // that has not come (paused, stopped): up once overdue
+                // (`panel_split`, `scan::Split`), never past the next frame.
+                let settle = eng.frame_due().map_or(Budget::NONE, |d| {
+                    Budget::frame(us(d.saturating_sub(epoch.elapsed())))
+                });
+                panel.beam_settle(eng.display_mut(&mut canvas), settle, false);
                 // A turn over, waiting on its last frame for the next
                 // file's steps ahead: they run after this, up to the
                 // linger's end (no frame is due before it).
@@ -2716,6 +2738,9 @@ fn main() -> Result<()> {
                 }
             }
             TickOutcome::Exhausted => {
+                // (Nothing left to play: a raced Formula's waiting bottom
+                // rows up now.)
+                panel.beam_settle(eng.display_mut(&mut canvas), Budget::NONE, true);
                 log::error!(
                     "playlist exhausted — nothing opened. Reshuffling in {}s",
                     config::RETRY_INTERVAL.as_secs()

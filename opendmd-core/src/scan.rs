@@ -480,22 +480,33 @@ pub enum Split {
 }
 
 /// What the second pass needs of a frame held `frames` refreshes beyond
-/// its own render (µs): the bursts end up to ~1.5 ms (a late wake) and
-/// ~1.5 ms of writes after the scan leaves the last pair in `T`, and the
-/// next frame starts its render that long before `T + frames`.
+/// its own rows and the loop's work before them: the bursts end up to
+/// ~1.5 ms (a late wake) and ~1.5 ms of writes after the scan leaves the
+/// last pair in `T`, and the next frame starts its rows that long, plus
+/// its own work before them, before `T + frames`.
 pub const SECOND_ROOM_US: u32 = 3_500;
 
 /// Kept in a burst for a wake late by up to this (µs): a 1 ms tick's sleep
 /// and the scheduler.
 pub const BURST_SLACK_US: u32 = 1_500;
 
-/// The split for a raced frame held `frames` refreshes of `cycle_us`, its
-/// last pair drawn `last_us` after its rows start ([`Split`]).
-pub fn race_split(on: bool, frames: u32, last_us: u32, cycle_us: u32) -> Split {
+/// Whether a frame held `frames` refreshes of `cycle_us`, its last pair
+/// drawn `last_us` after its rows start and the loop's work before its
+/// rows `pre_us`, leaves room for the second pass before the next frame
+/// ([`Split::Second`]). Never for rows longer than a refresh: the pass
+/// could not meet `T + 1`.
+pub fn second_room(frames: u32, last_us: u32, pre_us: u32, cycle_us: u32) -> bool {
+    frames >= 2 && last_us <= cycle_us && (frames - 1) * cycle_us >= last_us + pre_us + SECOND_ROOM_US
+}
+
+/// The split for a raced frame held `frames` refreshes of `cycle_us`
+/// ([`Split`]); `second`: the second pass has room (steadily: the
+/// firmware's hysteresis over [`second_room`]).
+pub fn race_split(on: bool, frames: u32, second: bool, cycle_us: u32) -> Split {
     match frames {
         _ if !on || cycle_us == 0 => Split::Off,
         0 | 1 => Split::Carry,
-        f if (f - 1) * cycle_us >= last_us + SECOND_ROOM_US => Split::Second,
+        _ if second => Split::Second,
         _ => Split::Heavy,
     }
 }
@@ -533,6 +544,7 @@ impl Bottoms {
 
     /// Pair `k`'s bottom row marked in `dirty` waits: kept here (with what
     /// already waited) and taken off `dirty`.
+    #[inline(always)]
     pub fn keep(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) {
         let y = k + PAIRS;
         if dirty.row_mask() & (1 << y) == 0 {
@@ -547,6 +559,7 @@ impl Bottoms {
     }
 
     /// Pair `k`'s waiting bottom row back into `dirty` (to be written now).
+    #[inline(always)]
     pub fn give(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) {
         if self.mask & (1 << k) != 0 {
             dirty.or_row(k + PAIRS, &self.rows[k]);
@@ -594,10 +607,12 @@ impl SplitRace {
         self.tops = 0;
     }
 
+    #[inline(always)]
     pub fn mode(&self) -> Split {
         self.mode
     }
 
+    #[inline(always)]
     fn splits(&self) -> bool {
         matches!(self.mode, Split::Carry | Split::Second)
     }
@@ -607,6 +622,7 @@ impl SplitRace {
     /// window), the top row and the frame before's bottom row if it still
     /// waits (given back to `dirty`). False when not splitting (the pair
     /// goes up whole when told).
+    #[inline(always)]
     pub fn top(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) -> bool {
         if !self.splits() || k >= PAIRS {
             return false;
@@ -620,6 +636,7 @@ impl SplitRace {
     /// the pair now, whole (not splitting, or its top row was not told:
     /// what still waited of its bottom row with it); false when its
     /// bottom row waits ([`Bottoms::keep`]).
+    #[inline(always)]
     pub fn pair(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) -> bool {
         if k >= PAIRS {
             return false;
@@ -1234,13 +1251,17 @@ mod tests {
     #[test]
     fn the_split_follows_the_hold_and_the_room_for_a_second_pass() {
         let c = 7_984;
-        assert_eq!(race_split(false, 1, 1_000, c), Split::Off);
-        assert_eq!(race_split(true, 1, 1_000, 0), Split::Off, "no scan");
-        assert_eq!(race_split(true, 1, 6_500, c), Split::Carry, "every refresh: no pass");
-        assert_eq!(race_split(true, 2, 1_600, c), Split::Second);
-        assert_eq!(race_split(true, 2, c - SECOND_ROOM_US, c), Split::Second);
-        assert_eq!(race_split(true, 2, c - SECOND_ROOM_US + 1, c), Split::Heavy);
-        assert_eq!(race_split(true, 4, 12_000, c), Split::Second);
+        assert_eq!(race_split(false, 1, true, c), Split::Off);
+        assert_eq!(race_split(true, 1, true, 0), Split::Off, "no scan");
+        assert_eq!(race_split(true, 1, false, c), Split::Carry, "every refresh: no pass");
+        assert_eq!(race_split(true, 2, true, c), Split::Second);
+        assert_eq!(race_split(true, 2, false, c), Split::Heavy);
+        assert!(second_room(2, 1_600, 1_000, c));
+        assert!(second_room(2, c - SECOND_ROOM_US - 1_000, 1_000, c));
+        assert!(!second_room(2, c - SECOND_ROOM_US - 999, 1_000, c), "the next frame's work before its rows counts");
+        assert!(second_room(4, 7_000, 2_000, c));
+        assert!(!second_room(4, c + 1, 0, c), "rows over a refresh: the pass can't meet T + 1");
+        assert!(!second_room(1, 0, 0, c));
     }
 
     #[test]
@@ -1301,7 +1322,7 @@ mod tests {
             let mut pass_end = 0;
             for (n, &(frames, last)) in plan.iter().enumerate() {
                 let n = n as u32 + 1;
-                let mode = race_split(on, frames, last, C);
+                let mode = race_split(on, frames, second_room(frames, last, 0, C), C);
                 sr.begin(mode);
                 modes.push(mode);
                 targets.push(target);

@@ -12,7 +12,7 @@ use esp_idf_sys::hub75;
 use opendmd_core::canvas::{Canvas, DirtyMap, Rgb, HEIGHT, WIDTH};
 use opendmd_core::look::{tint, Glow, GlowLevel, Look, GLOW_STEP};
 use opendmd_core::panel_timing::PanelTiming;
-use opendmd_core::scan::{Beam, Budget, Judge, Pacer, Reading, SPLIT_LEAD_US};
+use opendmd_core::scan::{Budget, Judge, Pacer, Reading, SPLIT_LEAD_US};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -360,15 +360,15 @@ impl Panel {
         opendmd_core::fx_psi::set_beam_split(on);
     }
 
-    /// Between frames with nothing drawn (paused, idle): a raced
-    /// Formula's bottom rows still waiting for a next frame that has not
-    /// come in two refreshes go up now ([`beam::flush_into`]), paced as a
-    /// GIF's blit.
-    pub fn beam_settle(&mut self, canvas: &mut Canvas) {
-        if beam::flush_into(canvas.dirty_mut(), false) {
+    /// A raced Formula's bottom rows still waiting for their next frame
+    /// ([`beam::flush_into`]) go up now, paced within `budget` as a GIF's
+    /// blit: `now` before a stall with no blit (a settings write, a turn's
+    /// end opening the next file, nothing left to play), else only once
+    /// the next frame is two refreshes overdue (paused, idle).
+    pub fn beam_settle(&mut self, canvas: &mut Canvas, budget: Budget, now: bool) {
+        if beam::flush_into(canvas.dirty_mut(), now) {
             self.repaint |= self.glow.level() != GlowLevel::Off;
-            // (Paced, nothing else due: up to two refreshes' wait.)
-            self.blit_within(canvas, Budget::frame(20_000));
+            self.blit_within(canvas, budget);
         }
     }
 
@@ -1113,56 +1113,52 @@ fn pace(pacer: &Pacer, pair: usize, last: bool) -> u32 {
 /// (Without Formulas, `psi`, only its counters are read.)
 #[cfg_attr(not(feature = "psi"), allow(dead_code))]
 mod beam {
-    use super::{now_us, read_scan, write_pair, write_row, Beam, Look, Relaxed};
+    use super::{now_us, read_scan, write_pair, write_row, Look, Relaxed};
     use opendmd_core::canvas::DirtyMap;
-    use opendmd_core::scan::{race_split, Split, SplitRace, BURST_SLACK_US, PAIRS};
+    use opendmd_core::racer::{BeamStats, RaceIo, Racer};
+    use opendmd_core::scan::Reading;
     use std::cell::UnsafeCell;
     use std::sync::atomic::AtomicU32;
 
-    /// What one pair's write is allowed in the plan (µs): ~74 measured for
-    /// a full pair from flash, plus the scan reading's error (a descriptor,
-    /// up to ~102 µs).
-    const WRITE_US: u32 = 180;
-    const WRITE_US_TINTED: u32 = 330;
-    /// Kept from a slot's edges (the pacer's `SYNC_MARGIN_US`).
-    const MARGIN_US: u32 = 30;
-    /// A top row told ([`pair`]; `psi::BEAM_TOP`, here without `psi`).
-    const BEAM_TOP: usize = 1 << 8;
     #[cfg(feature = "psi")]
-    const _TOP: () = assert!(BEAM_TOP == opendmd_core::psi::BEAM_TOP);
+    const _TOP: () = assert!(opendmd_core::racer::BEAM_TOP == opendmd_core::psi::BEAM_TOP);
 
-    struct State {
-        /// One row pair's scan time (0: the scan can't be read, nothing
-        /// raced).
-        row_us: u32,
+    /// The panel as the racer sees it: the scan, the clock, the
+    /// scheduler's sleep and the DMA writers, in the look.
+    struct Io {
         look: Look,
-        frame: Option<Frame>,
-        /// When the first and the last pair were drawn after a frame's
-        /// start (µs, waits left out): running means, 1/4 a frame (0: none
-        /// yet). What the plan aims the start with.
-        first_us: u32,
-        last_us: u32,
-        /// `panel_split` for raced frames ([`Split`]): the halves a refresh
-        /// apart, and the bottom rows still waiting.
-        split: bool,
-        race: SplitRace,
-        /// The clock when bottom rows were last left waiting for the next
-        /// frame ([`Split::Carry`]).
-        kept_at: u32,
     }
 
-    #[derive(Clone, Copy)]
-    struct Frame {
-        beam: Beam,
-        err: i32,
-        /// The clock when drawing started (after any wait for the window).
-        start: u32,
-        /// µs waited for the scan: at the start, and for pairs.
-        waited: u32,
-        pair_waited: u32,
-        first: u32,
-        last: u32,
-        late: bool,
+    impl RaceIo for Io {
+        #[inline(always)]
+        fn read_scan(&mut self) -> Option<Reading> {
+            read_scan()
+        }
+        #[inline(always)]
+        fn now_us(&mut self) -> u32 {
+            now_us()
+        }
+        fn sleep_ticks(&mut self, ticks: u32) {
+            // SAFETY: a FreeRTOS delay of the calling task (1 ms ticks).
+            unsafe { esp_idf_sys::vTaskDelay(ticks) };
+        }
+        #[inline(always)]
+        fn spin(&mut self) {
+            core::hint::spin_loop();
+        }
+        #[inline(always)]
+        fn write_pair(&mut self, bytes: &[u8], dirty: &DirtyMap, p: usize) {
+            write_pair(bytes, dirty, p, self.look);
+        }
+        #[inline(always)]
+        fn write_row(&mut self, bytes: &[u8], dirty: &DirtyMap, y: usize) {
+            write_row(bytes, dirty, y, self.look);
+        }
+    }
+
+    struct State {
+        racer: Racer,
+        look: Look,
     }
 
     /// The main task's alone (the display loop calls every function here
@@ -1171,162 +1167,51 @@ mod beam {
     // SAFETY: only the main task touches the state (see above).
     unsafe impl Sync for Cell {}
 
-    static STATE: Cell = Cell(UnsafeCell::new(State {
-        row_us: 0,
-        look: Look::Colour,
-        frame: None,
-        first_us: 0,
-        last_us: 0,
-        split: false,
-        race: SplitRace::new(),
-        kept_at: 0,
-    }));
-
-    /// The state. Main task only, and no two of these alive at once (each
-    /// function here takes it once and calls nothing that takes it).
-    #[allow(clippy::mut_from_ref)]
-    fn state() -> &'static mut State {
-        // SAFETY: as above.
-        unsafe { &mut *STATE.0.get() }
-    }
-
-    fn mean(m: u32, v: u32) -> u32 {
-        if m == 0 {
-            v
-        } else {
-            m - m / 4 + v / 4
-        }
-    }
-
     /// Since boot (`/api/status` `scan.beam`, [`json`]).
-    static FRAMES: AtomicU32 = AtomicU32::new(0);
-    static LATE_FRAMES: AtomicU32 = AtomicU32::new(0);
-    static LATE_PAIRS: AtomicU32 = AtomicU32::new(0);
-    static WAITS: AtomicU32 = AtomicU32::new(0);
-    static PAIR_WAITS: AtomicU32 = AtomicU32::new(0);
-    static WAIT_US: AtomicU32 = AtomicU32::new(0);
-    static WRITE_TOTAL_US: AtomicU32 = AtomicU32::new(0);
-    static PAIR_TOTAL_US: AtomicU32 = AtomicU32::new(0);
-    static UNREAD: AtomicU32 = AtomicU32::new(0);
-    static LATE_STARTS: AtomicU32 = AtomicU32::new(0);
-    static RETARGETS: AtomicU32 = AtomicU32::new(0);
-    static FIRST_US: AtomicU32 = AtomicU32::new(0);
-    static LAST_US: AtomicU32 = AtomicU32::new(0);
-    /// The split (`scan.beam.split`, [`json`]): raced frames carried
-    /// (every refresh), put up by a second pass, and held two or more but
-    /// sent whole (no room for the pass); pairs sent whole in a split
-    /// frame (no top row told); the second passes' bursts, their bottom
-    /// rows written past their window (each shows a refresh late), µs in
-    /// the passes (wrapping, waits included) and spinning in them; and the
-    /// times waiting rows went with another blit (`flushes`).
-    static SPLIT_ON: AtomicU32 = AtomicU32::new(0);
-    static CARRIED: AtomicU32 = AtomicU32::new(0);
-    static SECOND: AtomicU32 = AtomicU32::new(0);
-    static HEAVY: AtomicU32 = AtomicU32::new(0);
-    static WHOLE_PAIRS: AtomicU32 = AtomicU32::new(0);
-    static BURSTS: AtomicU32 = AtomicU32::new(0);
-    static SPLIT_LATE: AtomicU32 = AtomicU32::new(0);
-    static PASS_US: AtomicU32 = AtomicU32::new(0);
-    static SPIN_US: AtomicU32 = AtomicU32::new(0);
-    static FLUSHES: AtomicU32 = AtomicU32::new(0);
+    static STATS: BeamStats = BeamStats::new();
+    static STATE: Cell = Cell(UnsafeCell::new(State { racer: Racer::new(&STATS), look: Look::Colour }));
+
+    /// The state and the panel. Main task only, and no two of these alive
+    /// at once (each function here takes it once and calls nothing that
+    /// takes it).
+    #[inline(always)]
+    fn state() -> (&'static mut Racer, Io) {
+        // SAFETY: as above.
+        let st = unsafe { &mut *STATE.0.get() };
+        (&mut st.racer, Io { look: st.look })
+    }
 
     pub(super) fn set(row_us: u32, look: Look) {
-        let st = state();
-        st.row_us = row_us;
+        // SAFETY: as in `state`.
+        let st = unsafe { &mut *STATE.0.get() };
         st.look = look;
-        st.frame = None;
-        st.first_us = 0;
-        st.last_us = 0;
-        st.race = SplitRace::new();
+        st.racer.set(row_us, look != Look::Colour);
+    }
+
+    pub(super) fn set_look(look: Look) {
+        // SAFETY: as in `state`.
+        let st = unsafe { &mut *STATE.0.get() };
+        st.look = look;
+        st.racer.set_tinted(look != Look::Colour);
     }
 
     /// `panel_split` for raced frames (what still waits goes up with the
     /// next frame, whole, when it is turned off).
     pub(super) fn set_split(on: bool) {
-        state().split = on;
-        SPLIT_ON.store(u32::from(on), Relaxed);
+        state().0.set_split(on);
     }
 
     /// Bottom rows still waiting given back to `dirty` (the next blit
     /// writes them): `now`, or once their next frame is two refreshes
-    /// overdue. True if any were. Main task only.
+    /// overdue. True if any were.
     pub(super) fn flush_into(dirty: &mut DirtyMap, now: bool) -> bool {
-        let st = state();
-        if st.race.bottoms.is_empty() {
-            return false;
-        }
-        let overdue = now_us().wrapping_sub(st.kept_at) > 2 * st.row_us * PAIRS as u32 + 1_000;
-        if !now && !overdue {
-            return false;
-        }
-        st.race.bottoms.give_all(dirty);
-        FLUSHES.fetch_add(1, Relaxed);
-        true
+        let (r, mut io) = state();
+        r.flush_into(&mut io, dirty, now)
     }
 
-    pub(super) fn set_look(look: Look) {
-        state().look = look;
-    }
-
-    /// `{"frames","late_frames","late_pairs","waits","pair_waits",
-    /// "wait_us","write_us","pair_us","first_us","last_us","unread"}`:
-    /// raced frames since boot, those with a pair written past its window
-    /// (`late_pairs` in all: each shows a refresh late, a seam for that
-    /// refresh), the starts past their window's late edge and of them the
-    /// ones moved to the next refresh instead (a frame held for two or
-    /// more), the frames that waited for their window as their rows
-    /// started and
-    /// the pairs that waited for theirs (µs in all, wrapping), the µs spent
-    /// writing pairs and in the pair hook in all (writes included;
-    /// wrapping), the running means of when a frame's first and last pair
-    /// are drawn (µs after its rows start), and the frames not raced because the
-    /// scan could not be read.
+    /// `scan.beam` (docs/api.md).
     pub(super) fn json() -> String {
-        format!(
-            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"spin_us":{},"flushes":{}}}}}"#,
-            FRAMES.load(Relaxed),
-            LATE_FRAMES.load(Relaxed),
-            LATE_PAIRS.load(Relaxed),
-            LATE_STARTS.load(Relaxed),
-            RETARGETS.load(Relaxed),
-            WAITS.load(Relaxed),
-            PAIR_WAITS.load(Relaxed),
-            WAIT_US.load(Relaxed),
-            WRITE_TOTAL_US.load(Relaxed),
-            PAIR_TOTAL_US.load(Relaxed),
-            FIRST_US.load(Relaxed),
-            LAST_US.load(Relaxed),
-            UNREAD.load(Relaxed),
-            SPLIT_ON.load(Relaxed) != 0,
-            CARRIED.load(Relaxed),
-            SECOND.load(Relaxed),
-            HEAVY.load(Relaxed),
-            WHOLE_PAIRS.load(Relaxed),
-            BURSTS.load(Relaxed),
-            SPLIT_LATE.load(Relaxed),
-            PASS_US.load(Relaxed),
-            SPIN_US.load(Relaxed),
-            FLUSHES.load(Relaxed),
-        )
-    }
-
-    /// Wait `us`: whole ticks asleep while more than 1.5 ms is left, then a
-    /// spin on the clock. Returns the µs waited.
-    #[cold]
-    fn wait_for(us: u32) -> u32 {
-        let t = now_us();
-        loop {
-            let gone = now_us().wrapping_sub(t);
-            if gone >= us {
-                return gone;
-            }
-            if us - gone > 1_500 {
-                // SAFETY: a FreeRTOS delay of the calling task (1 ms ticks).
-                unsafe { esp_idf_sys::vTaskDelay(1) };
-            } else {
-                core::hint::spin_loop();
-            }
-        }
+        STATS.json()
     }
 
     /// The time from the loop's wake to a raced frame's start (µs): raced
@@ -1341,237 +1226,53 @@ mod beam {
     /// A stretch: this much over the running mean.
     pub(super) const PRE_SPIKE_US: u32 = 300;
 
-    fn note_pre(pre: u32) {
+    /// One more start `pre` µs after its wake; the running mean.
+    fn note_pre(pre: u32) -> u32 {
         let mean = PRE_MEAN.load(Relaxed);
         if mean > 0 && pre > mean + PRE_SPIKE_US {
             PRE_SPIKES.fetch_add(1, Relaxed);
         }
-        PRE_MEAN.store(if mean == 0 { pre } else { mean - mean / 16 + pre / 16 }, Relaxed);
+        let mean = if mean == 0 { pre } else { mean - mean / 16 + pre / 16 };
+        PRE_MEAN.store(mean, Relaxed);
         PRE_N.fetch_add(1, Relaxed);
         PRE_SUM.fetch_add(pre, Relaxed);
         PRE_MAX.fetch_max(pre, Relaxed);
+        mean
     }
 
     /// `fx_psi::BeamHooks::begin`: can this frame be raced (the scan read)?
     pub(super) fn begin() -> Option<u32> {
-        let st = state();
-        st.frame = None;
-        // (Not split until `start` plans it: a frame that is not raced
-        // after all sends its pairs whole, what waited with them.)
-        st.race.begin(Split::Off);
-        if st.row_us == 0 {
-            return None;
-        }
-        if read_scan().is_none() {
-            UNREAD.fetch_add(1, Relaxed);
-            return None;
-        }
-        Some(st.row_us * PAIRS as u32)
+        let (r, mut io) = state();
+        r.begin(&mut io)
     }
 
     /// `fx_psi::BeamHooks::start`: the rows start (the frame's steps and
     /// draw stage done): the race planned from here, so a heavy draw stage
     /// (Starfield's 192 lines) is not the first pair's time.
     pub(super) fn start(est_us: u32, frames: u32) {
-        let st = state();
-        let Some(now) = read_scan() else {
-            UNREAD.fetch_add(1, Relaxed);
-            return;
-        };
         // From the loop's wake to here: its work before the tick, the
-        // tick, the frame's steps and draw stage (what moves the start).
+        // tick, the frame's steps and draw stage (what moves the start;
+        // the next frame's too, which the second pass must leave room for).
         let pre = now_us().wrapping_sub(crate::wake::woke_at_us());
-        if pre < 1_000_000 {
-            note_pre(pre);
-        }
-        let write = if st.look == Look::Colour { WRITE_US } else { WRITE_US_TINTED };
-        // Measured, else from the governor's mean (a frame's render is at
-        // least its pairs' writes).
-        let last = if st.last_us > 0 { st.last_us } else { est_us.max(PAIRS as u32 * write) };
-        let first = if st.first_us > 0 { st.first_us } else { last / PAIRS as u32 };
-        let plan = Beam::plan(st.row_us, now, first, last, write, MARGIN_US, frames >= 2);
-        let mode = race_split(st.split, frames, last, st.row_us * PAIRS as u32);
-        st.race.begin(mode);
-        let count = match mode {
-            Split::Carry => Some(&CARRIED),
-            Split::Second => Some(&SECOND),
-            Split::Heavy => Some(&HEAVY),
-            Split::Off => None,
-        };
-        if let Some(c) = count {
-            c.fetch_add(1, Relaxed);
-        }
-        if plan.late_by > 0 {
-            LATE_STARTS.fetch_add(1, Relaxed);
-        }
-        let mut waited = 0;
-        if plan.wait_us > 0 {
-            waited = wait_for(plan.wait_us);
-            if plan.retarget {
-                RETARGETS.fetch_add(1, Relaxed);
-            } else {
-                WAITS.fetch_add(1, Relaxed);
-            }
-            WAIT_US.fetch_add(waited, Relaxed);
-        }
-        st.frame = Some(Frame {
-            beam: plan.beam,
-            err: plan.err,
-            start: now_us(),
-            waited,
-            pair_waited: 0,
-            first: 0,
-            last: 0,
-            late: false,
-        });
+        let mean = if pre < 1_000_000 { note_pre(pre) } else { PRE_MEAN.load(Relaxed) };
+        let (r, mut io) = state();
+        r.start(&mut io, est_us, frames, mean);
     }
 
-    /// A pair early for its window: spin on the scan until it opens.
-    /// Returns the µs waited.
-    #[cold]
-    #[inline(never)]
-    fn wait_window(beam: &Beam, p: usize, w: u32) -> u32 {
-        let t = now_us();
-        while read_scan().is_some_and(|r| beam.wait(p, r) > 0) && now_us().wrapping_sub(t) < w + 1_000 {
-            core::hint::spin_loop();
-        }
-        let waited = now_us().wrapping_sub(t);
-        PAIR_WAITS.fetch_add(1, Relaxed);
-        WAIT_US.fetch_add(waited, Relaxed);
-        waited
-    }
-
-    /// `fx_psi::BeamHooks::pair`: one scan reading before (is its window
-    /// open?) and one after (did the write end inside it?). In IRAM with
-    /// the writers it calls (`write_pair`).
+    /// `fx_psi::BeamHooks::pair` (`opendmd_core::racer::Racer::pair`,
+    /// inlined): one scan reading before (is its window open?) and one
+    /// after (did the write end inside it?). In IRAM with the writers it
+    /// calls (`write_pair`) and the split's bookkeeping (`SplitRace`).
     #[link_section = ".iram1.opendmd_pair"]
     pub(super) fn pair(p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
-        let t = now_us();
-        let st = state();
-        let look = st.look;
-        // A top row told (`panel_split`): the pair goes up now, its bottom
-        // row the frame before's; else the pair whole, or its bottom row
-        // kept for later (`SplitRace`).
-        let top = p & BEAM_TOP != 0;
-        let p = p & !BEAM_TOP;
-        let Some(f) = st.frame.as_mut() else {
-            if !top {
-                st.race.bottoms.give(p, dirty);
-                write_pair(bytes, dirty, p, look);
-            }
-            return;
-        };
-        let write = if top {
-            st.race.top(p, dirty)
-        } else {
-            let whole = st.race.pair(p, dirty);
-            if whole && matches!(st.race.mode(), Split::Carry | Split::Second) {
-                WHOLE_PAIRS.fetch_add(1, Relaxed);
-            }
-            whole
-        };
-        if !write {
-            return;
-        }
-        let ready = t.wrapping_sub(f.start).saturating_sub(f.pair_waited);
-        if p == 0 {
-            f.first = ready;
-        } else if p == PAIRS - 1 {
-            f.last = ready;
-        }
-        if dirty.row_mask() & ((1u32 << p) | (1 << (p + PAIRS))) == 0 {
-            return;
-        }
-        if let Some(w) = read_scan().map(|r| f.beam.wait(p, r)).filter(|&w| w > 0) {
-            let waited = wait_window(&f.beam, p, w);
-            f.waited += waited;
-            f.pair_waited += waited;
-        }
-        let w0 = now_us();
-        write_pair(bytes, dirty, p, look);
-        let w1 = now_us();
-        WRITE_TOTAL_US.fetch_add(w1.wrapping_sub(w0), Relaxed);
-        if read_scan().is_some_and(|a| f.beam.late(p, a)) {
-            f.late = true;
-            LATE_PAIRS.fetch_add(1, Relaxed);
-        }
-        if top {
-            // (Written: the player leaves a top row's marks to the hook.)
-            dirty.clear_row(p);
-            dirty.clear_row(p + PAIRS);
-        }
-        PAIR_TOTAL_US.fetch_add(now_us().wrapping_sub(t), Relaxed);
+        let (r, mut io) = state();
+        r.pair(&mut io, p, bytes, dirty);
     }
 
-    /// [`Split::Second`]: the frame's bottom rows, a refresh after its top
-    /// rows, in bursts as the scan leaves their pairs in the frame's
-    /// refresh ([`Beam::burst`]): a sleep of whole ticks (never past the
-    /// burst's start), then a spin on the scan for the rest. Returns the
-    /// µs waited. In flash: twice a frame at most.
-    #[inline(never)]
-    fn second_pass(st: &mut State, beam: &Beam, bytes: &[u8], dirty: &mut DirtyMap) -> u32 {
-        let t0 = now_us();
-        let next = beam.next();
-        let write = if st.look == Look::Colour { WRITE_US } else { WRITE_US_TINTED };
-        let mut waited = 0;
-        while !st.race.bottoms.is_empty() {
-            let Some(now) = read_scan() else {
-                // (The scan lost: the rest with the blit after the tick.)
-                st.race.bottoms.give_all(dirty);
-                break;
-            };
-            let (w, group) = beam.burst(st.race.bottoms.mask(), write, BURST_SLACK_US, now);
-            if group == 0 {
-                break;
-            }
-            let last = 15 - group.leading_zeros() as usize;
-            let w0 = now_us();
-            if w >= 1_000 {
-                // SAFETY: a FreeRTOS delay of the calling task (1 ms
-                // ticks): wakes between w/1000 - 1 and w/1000 ms later.
-                unsafe { esp_idf_sys::vTaskDelay(w / 1_000) };
-            }
-            let s0 = now_us();
-            while read_scan().is_some_and(|r| next.wait(last, r) > 0) && now_us().wrapping_sub(w0) < w + 1_000 {
-                core::hint::spin_loop();
-            }
-            SPIN_US.fetch_add(now_us().wrapping_sub(s0), Relaxed);
-            waited += now_us().wrapping_sub(w0);
-            BURSTS.fetch_add(1, Relaxed);
-            for k in (0..PAIRS).filter(|k| group & (1 << k) != 0) {
-                st.race.bottoms.give(k, dirty);
-                write_row(bytes, dirty, k + PAIRS, st.look);
-                dirty.clear_row(k + PAIRS);
-                if read_scan().is_some_and(|a| next.late(k, a)) {
-                    SPLIT_LATE.fetch_add(1, Relaxed);
-                }
-            }
-        }
-        PASS_US.fetch_add(now_us().wrapping_sub(t0), Relaxed);
-        waited
-    }
-
-    /// `fx_psi::BeamHooks::end`.
+    /// `fx_psi::BeamHooks::end`: the frame drawn, its second pass if any.
     pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool) {
-        let st = state();
-        let Some(mut f) = st.frame.take() else {
-            return (0, 0, false);
-        };
-        if st.race.second_pass() {
-            f.waited += second_pass(st, &f.beam, bytes, dirty);
-        }
-        if !st.race.bottoms.is_empty() {
-            st.kept_at = now_us();
-        }
-        if f.last > 0 {
-            st.first_us = mean(st.first_us, f.first);
-            st.last_us = mean(st.last_us, f.last);
-            FIRST_US.store(st.first_us, Relaxed);
-            LAST_US.store(st.last_us, Relaxed);
-        }
-        FRAMES.fetch_add(1, Relaxed);
-        LATE_FRAMES.fetch_add(u32::from(f.late), Relaxed);
-        (f.err, f.waited, f.late)
+        let (r, mut io) = state();
+        r.end(&mut io, bytes, dirty)
     }
 }
 

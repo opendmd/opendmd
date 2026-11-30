@@ -3507,7 +3507,7 @@ mod tests {
     /// written at the end at once.
     fn split_start(_est: u32, frames: u32) {
         STARTS.with(|n| n.set(n.get() + 1));
-        let mode = crate::scan::race_split(true, frames, 1_600, 7_980);
+        let mode = crate::scan::race_split(true, frames, crate::scan::second_room(frames, 1_600, 0, 7_980), 7_980);
         SPLIT.with(|s| s.borrow_mut().begin(mode));
     }
 

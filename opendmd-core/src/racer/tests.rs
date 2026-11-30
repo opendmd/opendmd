@@ -1,0 +1,392 @@
+//! The racer over a simulated scan: the firmware's hooks' own code
+//! (`Racer`), the player's calls in its order (`fx_psi`'s `tell`), a
+//! panel of frame numbers.
+
+use super::*;
+use crate::canvas::{HEIGHT, WIDTH};
+use crate::scan::beam_delay_us;
+
+const R: u32 = 499;
+const C: u32 = R * PAIRS as u32;
+
+/// A pixel's bytes for frame `n` (24 bits of it).
+fn px(n: u32) -> [u8; 3] {
+    [n as u8, (n >> 8) as u8, (n >> 16) as u8]
+}
+
+fn id(b: &[u8]) -> u32 {
+    u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16
+}
+
+/// One write of the racer's: row, its frame numbers by pixel (`None`
+/// where not written), and when.
+struct Write {
+    y: usize,
+    t0: u64,
+    t1: u64,
+}
+
+struct Sim {
+    t: u64,
+    rng: u64,
+    /// A sleep's wake: up to this late (µs).
+    jitter: u32,
+    /// The panel: each pixel's frame number.
+    panel: Vec<u32>,
+    /// Each pixel's writes' frame numbers went backwards.
+    backwards: u32,
+    writes: Vec<Write>,
+    /// Per row: (time, frame number of its first pixel) of every write.
+    history: Vec<Vec<(u64, u32)>>,
+}
+
+impl Sim {
+    fn new(jitter: u32, seed: u64) -> Self {
+        Sim {
+            t: 3 * u64::from(C) + 1_234,
+            rng: seed | 1,
+            jitter,
+            panel: vec![0; WIDTH * HEIGHT],
+            backwards: 0,
+            writes: Vec::new(),
+            history: vec![Vec::new(); HEIGHT],
+        }
+    }
+
+    fn rnd(&mut self, n: u32) -> u32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        if n == 0 {
+            0
+        } else {
+            (self.rng % u64::from(n)) as u32
+        }
+    }
+
+    fn copy(&mut self, bytes: &[u8], dirty: &DirtyMap, y: usize) -> u32 {
+        let mut cost = 0;
+        for (x0, x1) in dirty.row_spans(y) {
+            cost += 1 + (x1 - x0) as u32 / 2;
+            for x in x0..x1 {
+                let i = y * WIDTH + x;
+                let n = id(&bytes[i * 3..i * 3 + 3]);
+                if n < self.panel[i] {
+                    self.backwards += 1;
+                }
+                self.panel[i] = n;
+            }
+        }
+        if dirty.row_mask() & (1 << y) != 0 {
+            let n = self.panel[y * WIDTH];
+            self.history[y].push((self.t, n));
+        }
+        cost
+    }
+
+    /// The writes that overlapped their pair's slot (written under the
+    /// scan), a pair's two rows written together counted once (as the
+    /// racer counts a late pair).
+    fn under_scan(&self) -> u32 {
+        let mut seen = std::collections::BTreeSet::new();
+        self.writes
+            .iter()
+            .filter(|w| seen.insert((w.t0, w.y % PAIRS)))
+            .filter(|w| {
+                let k = (w.y % PAIRS) as u64;
+                let (c, r) = (u64::from(C), u64::from(R));
+                let n = w.t0 / c;
+                (n.saturating_sub(1)..n + 2).any(|n| {
+                    let (a, b) = (n * c + k * r, n * c + (k + 1) * r);
+                    w.t0 < b && w.t1 > a
+                })
+            })
+            .count() as u32
+    }
+
+    /// What refresh `f` shows on row `y` (the frame number of its first
+    /// pixel: the last write before its slot).
+    fn shown(&self, f: u64, y: usize) -> u32 {
+        let at = f * u64::from(C) + (y % PAIRS) as u64 * u64::from(R);
+        self.history[y].iter().filter(|w| w.0 < at).map(|w| w.1).next_back().unwrap_or(0)
+    }
+}
+
+impl RaceIo for Sim {
+    fn read_scan(&mut self) -> Option<Reading> {
+        self.t += 3;
+        Some(Reading { pos: (self.t % u64::from(C)) as u32, at: self.t as u32 })
+    }
+    fn now_us(&mut self) -> u32 {
+        self.t as u32
+    }
+    fn sleep_ticks(&mut self, ticks: u32) {
+        let tick = self.t / 1_000 + u64::from(ticks);
+        let late = self.rnd(self.jitter + 1);
+        self.t = (tick * 1_000).max(self.t) + u64::from(late);
+    }
+    fn spin(&mut self) {
+        self.t += 1;
+    }
+    fn write_pair(&mut self, bytes: &[u8], dirty: &DirtyMap, p: usize) {
+        let t0 = self.t;
+        let whole = dirty.row_full(p) && dirty.row_full(p + PAIRS);
+        let c = self.copy(bytes, dirty, p) + self.copy(bytes, dirty, p + PAIRS);
+        self.t += u64::from(if whole { 74 } else { c.max(1) });
+        for y in [p, p + PAIRS].into_iter().filter(|&y| dirty.row_mask() & (1 << y) != 0) {
+            self.writes.push(Write { y, t0, t1: self.t });
+        }
+    }
+    fn write_row(&mut self, bytes: &[u8], dirty: &DirtyMap, y: usize) {
+        let t0 = self.t;
+        let c = self.copy(bytes, dirty, y);
+        self.t += u64::from(c.max(1));
+        if dirty.row_mask() & (1 << y) != 0 {
+            self.writes.push(Write { y, t0, t1: self.t });
+        }
+    }
+}
+
+/// The player's side: a canvas of frame numbers and its dirty map.
+struct Player {
+    bytes: Vec<u8>,
+    dirty: DirtyMap,
+    /// The loop's next wake.
+    wake: u64,
+}
+
+impl Player {
+    fn new(t: u64) -> Self {
+        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t }
+    }
+
+    /// Row `y` of frame `n`: the pixels `x0..x1` new (none when equal).
+    fn draw(&mut self, y: usize, n: u32, x0: usize, x1: usize) {
+        for x in x0..x1 {
+            let i = (y * WIDTH + x) * 3;
+            self.bytes[i..i + 3].copy_from_slice(&px(n));
+        }
+        if x0 < x1 {
+            self.dirty.mark_span(y, x0, x1);
+        }
+    }
+
+    /// One raced frame `n` as `fx_psi` races it: the loop's wake (late by
+    /// up to the sim's jitter), `pre` µs to the rows, rows `last / 32`
+    /// apart in pair order, each changed over `span(y)`; tops told when
+    /// `tops`. Returns the racer's mode for it.
+    #[allow(clippy::too_many_arguments)]
+    fn frame(
+        &mut self,
+        sim: &mut Sim,
+        racer: &mut Racer,
+        n: u32,
+        frames: u32,
+        last: u32,
+        pre: u32,
+        tops: bool,
+        span: &mut dyn FnMut(&mut Sim, usize) -> (usize, usize),
+    ) -> Split {
+        let late = sim.rnd(sim.jitter + 1);
+        sim.t = sim.t.max(self.wake + u64::from(late)) + u64::from(pre);
+        let wake = self.wake;
+        assert!(racer.begin(sim).is_some());
+        racer.start(sim, last, frames, pre);
+        let mode = racer.mode();
+        let row = last / HEIGHT as u32;
+        for k in 0..PAIRS {
+            sim.t += u64::from(row);
+            let (a, b) = span(sim, k);
+            self.draw(k, n, a, b);
+            if tops {
+                racer.pair(sim, BEAM_TOP | k, &self.bytes, &mut self.dirty);
+            }
+            sim.t += u64::from(row);
+            let (a, b) = span(sim, k + PAIRS);
+            self.draw(k + PAIRS, n, a, b);
+            racer.pair(sim, k, &self.bytes, &mut self.dirty);
+            self.dirty.clear_row(k);
+            self.dirty.clear_row(k + PAIRS);
+        }
+        let (err, _, _) = racer.end(sim, &self.bytes, &mut self.dirty);
+        assert!(self.dirty.is_clean(), "frame {n}: left for the blit");
+        self.wake = wake + u64::from(beam_delay_us(frames, C, err));
+        mode
+    }
+
+    /// A blit of what the map marks (a GIF's frame, the flush's): each row
+    /// written as the scan leaves its pair (not the racer's: not judged).
+    fn blit(&mut self, sim: &mut Sim) {
+        let rows = self.dirty.row_mask();
+        let mut t = sim.t;
+        for y in (0..HEIGHT).filter(|y| rows & (1 << y) != 0) {
+            let k = (y % PAIRS) as u64;
+            let c = u64::from(C);
+            let free = (t / c) * c + (k + 1) * u64::from(R) + 40;
+            t = if free > t { free } else { free + c };
+            let saved = sim.t;
+            sim.t = t;
+            let _ = sim.copy(&self.bytes, &self.dirty, y);
+            sim.t = saved;
+        }
+        sim.t = t + 100;
+        self.dirty.clear();
+    }
+}
+
+fn racer(split: bool) -> Racer {
+    let stats: &'static BeamStats = Box::leak(Box::new(BeamStats::new()));
+    let mut r = Racer::new(stats);
+    r.set(R, false);
+    r.set_split(split);
+    r
+}
+
+/// The halves a refresh apart through the racer itself, every row of
+/// every frame new: every refresh, then every 2nd (whole until the
+/// hysteresis lets the pass in), every 4th, a heavy one, back. Each top
+/// row first shows frame `n` in some refresh `T`, its bottom row in `T + 1`
+/// when the frame was split, in `T` otherwise; nothing late, nothing under
+/// the scan, and after the stop the panel is the canvas.
+#[test]
+fn the_racer_puts_the_bottom_half_up_a_refresh_after_the_top() {
+    for split in [true, false] {
+        let mut sim = Sim::new(700, 99);
+        let mut r = racer(split);
+        let mut pl = Player::new(sim.t + 500);
+        // (frames, last µs): runs of each.
+        let plan: Vec<(u32, u32)> = [(1, 1_600); 6]
+            .into_iter()
+            .chain([(2, 1_600); 14])
+            .chain([(4, 2_400); 6])
+            .chain([(2, 6_500); 4])
+            .chain([(1, 1_600); 5])
+            .chain([(2, 1_600); 3])
+            .collect();
+        let mut modes = Vec::new();
+        for (i, &(frames, last)) in plan.iter().enumerate() {
+            let n = i as u32 + 1;
+            modes.push(pl.frame(&mut sim, &mut r, n, frames, last, 300, split, &mut |_, _| (0, WIDTH)));
+        }
+        let stats = r.stats;
+        assert_eq!(stats.late_pairs.load(Relaxed) + stats.split_late.load(Relaxed), 0, "{split}: late");
+        assert_eq!(sim.under_scan(), 0, "{split}: written under the scan");
+        assert_eq!(sim.backwards, 0);
+        // Which refresh first shows frame n on row y.
+        let end = sim.t / u64::from(C) + 4;
+        let first = |n: u32, y: usize| (0..end).find(|&f| sim.shown(f, y) >= n);
+        for (i, &mode) in modes.iter().enumerate() {
+            let n = i as u32 + 1;
+            let split_n = matches!(mode, Split::Carry | Split::Second);
+            // A carried frame's bottom rows go with the next frame's top
+            // rows: when that one is not split, its own bottom rows with them.
+            let next = modes.get(i + 1).copied();
+            let skip = mode == Split::Carry && !matches!(next, Some(Split::Carry | Split::Second));
+            for k in 0..PAIRS {
+                let t = first(n, k).unwrap();
+                if skip {
+                    continue;
+                }
+                let want = if split_n { t + 1 } else { t };
+                assert_eq!(first(n, k + PAIRS), Some(want), "{split} frame {n} ({mode:?}) pair {k}");
+            }
+        }
+        if split {
+            for want in [Split::Carry, Split::Second, Split::Heavy] {
+                assert!(modes.contains(&want), "{want:?} never ran: {modes:?}");
+            }
+            // The hysteresis: every 2nd refresh starts whole, then the pass.
+            assert_eq!(&modes[6..6 + SECOND_IN as usize - 1], &[Split::Heavy; SECOND_IN as usize - 1][..]);
+            assert_eq!(modes[6 + SECOND_IN as usize - 1], Split::Second);
+            // Heavy frames (rows of 6.5 ms) keep it out after them.
+            assert!(modes[modes.len() - 3..].iter().all(|&m| m == Split::Heavy), "{modes:?}");
+        } else {
+            assert!(modes.iter().all(|&m| m == Split::Off));
+        }
+        // The stop.
+        r.flush_into(&mut sim, &mut pl.dirty, true);
+        pl.blit(&mut sim);
+        assert_eq!(r.waiting(), 0);
+        let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+        assert!(sim.panel == canvas, "{split}: the panel after the stop");
+    }
+}
+
+/// The property: random frame times and holds, wakes late by up to 3 ms,
+/// a few pixels to every pixel changed a row, GIF frames and pauses
+/// between runs (the flush), the split turned off and on: no pixel ever
+/// goes back to an older frame, a write under the scan only ever as a
+/// counted late one, nothing left for the blit after a frame, and after
+/// each flush and at the end the panel is the canvas with nothing waiting.
+#[test]
+fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
+    let mut frames_run = 0;
+    for seed in 1..=24u64 {
+        let mut sim = Sim::new(3_000, seed * 7_919);
+        let mut r = racer(true);
+        let mut split = true;
+        let mut pl = Player::new(sim.t + 500);
+        let mut n = 0;
+        for _run in 0..12 {
+            let frames = [1, 1, 2, 2, 4][sim.rnd(5) as usize];
+            let last = 600 + sim.rnd(7_000);
+            let pre = 100 + sim.rnd(1_500);
+            let coarse = sim.rnd(3);
+            for _ in 0..1 + sim.rnd(30) {
+                n += 1;
+                let mut span = |s: &mut Sim, _y: usize| match coarse {
+                    0 => (0, WIDTH),
+                    1 => (0, 0),
+                    _ => {
+                        let a = s.rnd(WIDTH as u32) as usize;
+                        (a, (a + 1 + s.rnd(40) as usize).min(WIDTH))
+                    }
+                };
+                pl.frame(&mut sim, &mut r, n, frames, last, pre, split, &mut span);
+                frames_run += 1;
+            }
+            match sim.rnd(5) {
+                // A GIF frame (or anything drawn): what waits goes with it.
+                0 => {
+                    n += 1;
+                    for y in 0..HEIGHT {
+                        if sim.rnd(2) == 0 {
+                            pl.draw(y, n, 0, WIDTH);
+                        }
+                    }
+                    r.flush_into(&mut sim, &mut pl.dirty, true);
+                    pl.blit(&mut sim);
+                }
+                // A pause: nothing before the overdue settle, then the blit.
+                1 => {
+                    assert!(!r.flush_into(&mut sim, &mut pl.dirty, false) || r.waiting() == 0);
+                    sim.t += u64::from(3 * C);
+                    r.flush_into(&mut sim, &mut pl.dirty, false);
+                    assert_eq!(r.waiting(), 0, "seed {seed}: overdue rows kept");
+                    pl.blit(&mut sim);
+                    pl.wake = sim.t + 1_000;
+                }
+                // The split turned off or on.
+                2 => {
+                    split = !split;
+                    r.set_split(split);
+                }
+                _ => {}
+            }
+            if r.waiting() == 0 && pl.dirty.is_clean() {
+                let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+                assert!(sim.panel == canvas, "seed {seed}: the panel with nothing waiting");
+            }
+        }
+        r.flush_into(&mut sim, &mut pl.dirty, true);
+        pl.blit(&mut sim);
+        assert_eq!(r.waiting(), 0);
+        let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+        assert!(sim.panel == canvas, "seed {seed}: the panel at the end");
+        assert_eq!(sim.backwards, 0, "seed {seed}: a pixel went back to an older frame");
+        let late = r.stats.late_pairs.load(Relaxed) + r.stats.split_late.load(Relaxed);
+        let under = sim.under_scan();
+        assert!(under <= late, "seed {seed}: {under} writes under the scan, {late} counted late");
+    }
+    assert!(frames_run > 1_000, "only {frames_run} frames");
+}
