@@ -1,0 +1,4 @@
+loop 8
+-- psi-refresh: a 16-way pick a pixel (Neon city's colour step) over gray(x)
+k = floor(px % 16)
+gray(pick(k, .1, .2, .3, .4, .5, .6, .7, .8, .9, .15, .25, .35, .45, .55, .65, .75) + x*0.01)
