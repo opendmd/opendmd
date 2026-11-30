@@ -998,12 +998,35 @@ class Lane:
         # (Short: it may be over before a status read; the console says.)
         opened = re.compile(r"\[\d+\] (/gifs/\S+\.gif) <- (prepared|original)")
 
-        async def played_then_next():
-            hits = [m for _, m in self.emu.find(opened, mark_send)]
-            i = next((j for j, m in enumerate(hits) if m[1] == "/gifs/Sent/lane-sent.gif"), None)
-            return i is not None and len(hits) > i + 1 and hits[i][2] == "prepared" and hits[i + 1][1] != "/gifs/Sent/lane-sent.gif"
-        await self.wait("the sent GIF played (from its copy), then the playlist went on", played_then_next, 300, every=2)
-        self.ok("send: played once from its prepared copy, then the playlist carried on", "")
+        # A sent GIF with `play` is played by hand: kept on the panel until
+        # something else plays (`now_playing.kept_s` 0, as a LAN play;
+        # docs/connect-protocol.md 8); a `next` releases it and the
+        # playlist goes on.
+        sent = "/gifs/Sent/lane-sent.gif"
+
+        def opened_after(mark):
+            return [m for _, m in self.emu.find(opened, mark)]
+
+        async def kept():
+            np_ = (await self.status()).get("now_playing") or {}
+            return np_ if np_.get("path") == sent and np_.get("kept_s") == 0 else None
+        np_ = await self.wait("the sent GIF playing, kept (now_playing.kept_s 0)", kept, 120, every=2)
+        hits = opened_after(mark_send)
+        self.expect(hits and hits[0][1] == sent and hits[0][2] == "prepared", "send: the sent GIF played from its prepared copy", f"{[(m[1], m[2]) for m in hits[:3]]}")
+        await asyncio.sleep(15)
+        np2 = (await self.status()).get("now_playing") or {}
+        others = [m for m in opened_after(mark_send) if m[1] != sent]
+        self.expect(np2.get("path") == sent and np2.get("kept_s") == 0 and not others,
+                    "send: ...and kept on the panel (played by hand: nothing else opened 15 s on)", f"{np_} -> {np2}; others {[(m[1]) for m in others[:3]]}")
+        mark_next = self.emu.mark()
+        r = await cmd_n(a, "next")
+
+        async def went_on():
+            hits = opened_after(mark_next)
+            np_ = (await self.status()).get("now_playing") or {}
+            return bool(hits) and hits[0][1] != sent and np_.get("path") != sent and "kept_s" not in np_
+        await self.wait("a next releases it: the playlist goes on", went_on, 120, every=2)
+        self.ok("send: a next releases the kept sent GIF and the playlist carries on", json.dumps(r))
         su = (st_send.get("connect") or {}).get("stack_unused")
         self.expect(isinstance(su, int) and su >= 1024, "the network worker's stack after a send (hashing and card writes at the top level): >= 1 KB left", f"{su} B")
         self.report["send"] = {"bytes": len(gif) + len(copy), "wall_s": round(wall, 1), "credits": len(credits), "stack_unused": su,
@@ -1020,9 +1043,14 @@ class Lane:
         # any stale copy for that name goes).
         small = (root / "gifs" / "Arcade" / "ARCADE_Galaga_01.gif").read_bytes()
         tid += 1
+        mark_quiet = self.emu.mark()
         r = await send(a, send_args(tid, "lane-sent.gif", small))
         _, end, _ = await stream(a, tid, small, timeout=120)
         self.expect(r and r.get("ok") and end and end.get("name") == "lane-sent_2.gif", "send: a taken name gets the next one", json.dumps(end))
+        await asyncio.sleep(3)
+        np3 = (await self.status()).get("now_playing") or {}
+        self.expect(np3.get("path") != "/gifs/Sent/lane-sent_2.gif" and not self.emu.find(re.compile(r"play now: /gifs/Sent/lane-sent_2\.gif"), mark_quiet),
+                    "send: a sent GIF without play does not interrupt the playlist", json.dumps(np3)[:200])
         code, got = await self.get_bytes("/gifs/Sent/lane-sent.gif")
         self.expect(code == 200 and got == gif, "...and the first is untouched", f"{len(got)} B")
 

@@ -189,7 +189,8 @@ class Panel:
             raise odc.Bad("bad-arg")
         self.files[h["target"]] = (src, psb)
         if self.card_formulas is not None:
-            n = int.from_bytes(psb[4:6], "big")
+            # (The header: "PSB", the ABI, a flags byte, the name's length, the name.)
+            n = psb[5]
             name = psb[6:6 + n].decode(errors="replace") or h["target"]
             self.card_formulas = [x for x in self.card_formulas if x[0] != h["target"]] + [(h["target"], name)]
         h["landed"] = True

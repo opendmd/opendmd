@@ -25,10 +25,13 @@ panel's. Each add: `formula-add`, then 384-byte parts (source, then
 compiled file), every reply checked (each `next` the part's end, strictly
 increasing, within the stream; the end `{done, stem}` with the stem the
 slug or slug-2 ... slug-9), with its timings. `rate` and `busy` are waited
-out and tried again (a bounded number of times); `quota` stops the run and
-says which limit it likely is. A Formula over the panel's limits (neon-city's
-source is over 16,384 bytes) is skipped unless --force-too-big, which
-expects `too-big`.
+out and tried again (a bounded number of times; a `rate` with `retry_ms`
+waits exactly that); `quota` stops the run and says which limit by its
+`why` (day, panel-day, card-full, names). A Formula over the panel's limits
+(32,768 bytes of source, 8,192 compiled: none in the gallery now) is
+skipped unless --force-too-big, which expects `too-big`; the red case
+`too-big` sends a signed Formula's add with its source size past the limit
+on purpose.
 
 The controller is removed at the end whatever happens (Ctrl-C, SIGTERM and
 SIGHUP included): `DELETE /api/connect/controllers/<k>` on the LAN, as the
@@ -75,11 +78,19 @@ SPACE_S = 2.2
 REMOVE_TRIES = 4
 REMOVE_BACKOFF_S = 0.5
 RED_NAMES = ("garbage-sig", "other-stem", "wrong-abi", "unknown-kid", "rev-zero", "too-big", "tampered-part")
+# `quota`'s `why` (docs/connect-protocol.md 5.7), in words.
 LIMITS = {
-    "key": f"the per-key day limit: {odc.ADD_DAY_ADDS} adds started per controller key per day of the panel's uptime (in RAM: a restart resets it)",
-    "panel": "the per-panel day limit: 32 adds started per day of uptime, all keys together (in RAM: a restart resets it)",
-    "card": "the card: 128 Formulas in /formulas/, or no free stem among <slug>, <slug>-2 ... <slug>-9",
+    "day": f"the per-key day limit: {odc.ADD_DAY_ADDS} adds started (or as many \"already there\" answers) per controller key per day of the panel's uptime (in RAM: a restart resets it)",
+    "panel-day": f"the per-panel day limit: {odc.ADD_PANEL_DAY_ADDS} adds started (or as many \"already there\" answers) per day of uptime, all keys together (in RAM: a restart resets it)",
+    "card-full": f"the card is full: {odc.ADD_MAX_FORMULAS} Formulas in /formulas/ (every .psi counts, listed or not)",
+    "names": "no free stem: <slug> and <slug>-2 ... <slug>-9 are all taken by other Formulas",
 }
+
+
+def rate_wait(r, default: float) -> float:
+    """How long a `rate` says to wait (its `retry_ms`, a little over), else `default`."""
+    ms = (r or {}).get("retry_ms")
+    return ms / 1000 + 0.05 if odc.is_int(ms) and ms >= 0 else default
 
 
 # --- The panel's LAN side (pairing and removal) ---------------------------------
@@ -360,7 +371,7 @@ class Sender:
             for i in range(4):
                 r = await self.cmd("formulas", {"after": after} if after else None)
                 if r and r.get("err") == "rate":
-                    await asyncio.sleep(5.2)
+                    await asyncio.sleep(rate_wait(r, 5.2))
                     continue
                 break
             if not r or not r.get("ok"):
@@ -405,10 +416,12 @@ class Sender:
                 if err in ("rate", "busy") and tries < self.retries:
                     tries += 1
                     res["retries"] += 1
-                    await asyncio.sleep(SPACE_S if err == "rate" else 1.5 * tries)
+                    await asyncio.sleep(rate_wait(r, SPACE_S) if err == "rate" else 1.5 * tries)
                     continue
                 if err:
                     res.update(status="err", err=err)
+                    if (r or {}).get("why"):
+                        res["why"] = r["why"]
                     break
                 rr = r.get("r") or {}
                 if rr.get("done"):
@@ -493,11 +506,15 @@ def by_hand(lan: str, k: str, key_env: str) -> str:
 
 
 def quota_limit(sender: Sender, res) -> str:
+    """Which limit: the panel's `why`, else (an older panel) a guess."""
+    why = (res or {}).get("why")
+    if why in LIMITS:
+        return f"{why}: {LIMITS[why]}"
     if sender.started >= odc.ADD_DAY_ADDS:
-        return LIMITS["key"]
-    if len(sender.card) >= 128:
-        return LIMITS["card"]
-    return f"{LIMITS['panel']} (this key started {sender.started}); or {LIMITS['card']}"
+        return LIMITS["day"]
+    if len(sender.card) >= odc.ADD_MAX_FORMULAS:
+        return LIMITS["card-full"]
+    return f"{LIMITS['panel-day']} (this key started {sender.started}); or {LIMITS['names']}"
 
 
 # --- The run ------------------------------------------------------------------------
@@ -528,7 +545,7 @@ async def run(opts, http, server: str, seam, say=print) -> tuple[int, dict]:
             return 2, rep
 
         if len([x for x in chosen if not fs[x].too_big()]) > odc.ADD_DAY_ADDS:
-            say(f"note: {len(chosen)} Formulas asked: a key may start {odc.ADD_DAY_ADDS} adds a day of the panel's uptime and the panel 32 in all; expect quota past them")
+            say(f"note: {len(chosen)} Formulas asked: a key may start {odc.ADD_DAY_ADDS} adds a day of the panel's uptime and the panel {odc.ADD_PANEL_DAY_ADDS} in all; expect quota past them")
         for slug in chosen:
             f = fs[slug]
             if f.too_big() and not opts.force_too_big:
@@ -684,7 +701,10 @@ async def red_case(s: Sender, fs, name: str, say) -> tuple[bool, str]:
     if name == "too-big":
         big = [f for f in fs.values() if f.too_big()]
         if not big:
-            return False, "no signed Formula over the limits to send"
+            # (None in the gallery: a signed one's add with its source's
+            # size past the limit, on purpose; refused on the size, before
+            # the signature or the card.)
+            return await refused(a_f.args(id_, src_size=odc.ADD_MAX_SOURCE + 1), "too-big")
         return await refused(big[0].args(id_), "too-big")
     if name == "tampered-part":
         await s.formulas()
