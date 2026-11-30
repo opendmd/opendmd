@@ -2286,10 +2286,11 @@ class Lane:
         n_ += 1
         self._restart_last = asyncio.create_task(self.as_d("formula-part", {"id": 80, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_))
         held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
-        b_code = await self._status_code("/formulas/tunnel.psb")
-        i_code = await self._status_code("/formulas/tunnel.psi")
-        self.expect(r and (r.get("r") or {}).get("next") == 0 and all(x and x.get("ok") for x in oks) and bool(held) and b_code == 200 and i_code == 404,
-                    "an add's landing held between its renames just before the restart (the .psb in, the .psi not)", f"{json.dumps(r)}, held {bool(held)}, psb {b_code}, psi {i_code}")
+        self._cut_mark = mark
+        # (Nothing read from the card meanwhile: the restart must come
+        # inside the hold, and the heap is at its tightest during a landing.)
+        self.expect(r and (r.get("r") or {}).get("next") == 0 and all(x and x.get("ok") for x in oks) and bool(held),
+                    "an add's landing held between its renames (the .psb in, the .psi not yet) just before the restart", f"{json.dumps(r)}, held {bool(held)}")
 
     async def added_after_restart(self):
         """After a restart: the mount pass takes every added Formula as
@@ -2319,8 +2320,9 @@ class Lane:
         parts = await self.parts_of(80)
         files = await self._files("tunnel")
         swept = self.emu.find(re.compile(r"formulas: /formulas/tunnel\.psb has no source beside it: removed"), self._restart_mark)
-        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404] and files == [404, 404] and bool(swept),
-                    "a power cut between a landing's renames: after the restart no add held, the part files and the lone .psb removed by the boot pass", f"{json.dumps(r)}, parts {parts}, files {files}, swept {bool(swept)}")
+        cut_in_time = not self.emu.find(re.compile(r"formula-add: landed as /formulas/tunnel\.psi"), self._cut_mark)
+        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404] and files == [404, 404] and bool(swept) and cut_in_time,
+                    "a power cut between a landing's renames: after the restart no add held, the part files and the lone .psb removed by the boot pass", f"{json.dumps(r)}, parts {parts}, files {files}, swept {bool(swept)}, restart inside the hold {cut_in_time}")
         e_ = self.sigs["tunnel"][0]
         n_, r = 1, None
         for _ in range(10):
