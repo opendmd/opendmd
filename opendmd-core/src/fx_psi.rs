@@ -3189,7 +3189,12 @@ mod tests {
     /// A heavier one still starts at its own (slower) level.
     #[test]
     fn a_formula_played_over_a_held_one_starts_on_its_own_grid() {
-        const ROAD: &str = include_str!("../../opendmd-web/formulas/endless-road.psi");
+        // (A `smooth` one of ~4.6 ms by the VM's estimate: near a 5 ms
+        // budget, yet every refresh from the start on the host, which has
+        // no JIT. Endless road was this test's until its VM estimate
+        // counted its row steps as the board does, 5.1 ms: every 2nd from
+        // the start.)
+        const ROAD: &str = "loop 4\nsmooth\ngray(noise(x, y, t))";
         const SCAN: &str = include_str!("../../opendmd-web/formulas/scanlines.psi");
         let mut fx = PsiFx::from_query(&super::path(ROAD, "")[Q..]).unwrap();
         // (Its first frames are the grace's: cold, not counted. A budget
@@ -3201,7 +3206,7 @@ mod tests {
         assert_eq!(fx.gov.beam_frames(1), 1, "late in its grace: not held");
         assert!(!fx.gov.note_late(true, NEAR));
         assert!(fx.gov.note_late(true, NEAR));
-        assert_eq!(fx.gov.beam_frames(1), 2, "the road held");
+        assert_eq!(fx.gov.beam_frames(1), 2, "held");
         fx.retune_from(&super::path(SCAN, "")[Q..], Retune::Play).unwrap();
         assert_eq!((fx.ms(), fx.gov.delay_ms(fx.ms())), (20, 20));
         assert_eq!(fx.gov.beam_frames(2), 2, "every 2nd refresh: its 50 fps, not 25");

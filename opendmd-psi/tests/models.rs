@@ -311,8 +311,8 @@ fn the_cost_table_is_the_estimates() {
         ),
         ("| colour `rgb` | 120 |", 120, "gray(x)", "rgb(x, x, x)"),
         (
-            "| a sprite's pixel, `s[u, v]` | 120 |",
-            120,
+            "| a sprite's pixel, `s[u, v]` | 315 |",
+            315,
             "sprite s {\nkey . 0, X 1\n.X\n}\ngray(px*x)",
             "sprite s {\nkey . 0, X 1\n.X\n}\ngray(px*s[x, px])",
         ),

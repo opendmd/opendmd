@@ -135,6 +135,10 @@ const FRAME_WIDE: (&str, &str) = device!("frame-wide-14");
 const FRAME_NARROW: (&str, &str) = device!("frame-narrow-14");
 const GUARDS_NONE: (&str, &str) = device!("guards-none");
 const GUARDS_ROWS: (&str, &str) = device!("guards-rows");
+// The JIT's side of Neon city's miss (~0.7 ms, its parts' too): the row
+// chain, the store reads and a 16-way pick on the real path, JIT on and
+// off (probe7).
+const PICK_16: (&str, &str) = device!("pick-16");
 const INK_3: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 12, 5 + t) } }\ngray(ink)");
 const INK_12: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)");
 const INK_25: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 34, 5 + t) } }\ngray(ink)");
@@ -174,12 +178,16 @@ const ROWS: &[Row] = &[
     row("PAINT_FORMULAS", "Neon city", NEON, REAL),
     // (Its second control, Rain, at 1: the rain field's cost.)
     row("PAINT_FORMULAS", "Neon city (rain 1)", NEON, How::Effect("b=1")),
-    row("CAL_NEON", "no draw block", NEON_NODRAW, REAL),
-    row("CAL_NEON", "no scenes", NEON_NOSCENES, REAL),
-    row("CAL_SCENES_REAL", "scenes none", SCENES_NONE, REAL),
-    row("CAL_SCENES_REAL", "scenes rows", SCENES_ROWS, REAL),
-    row("CAL_SCENES_REAL", "guards none", GUARDS_NONE, REAL),
-    row("CAL_SCENES_REAL", "guards rows", GUARDS_ROWS, REAL),
+    row("CAL_JIT_PARTS", "row chain 64", ROW_CHAIN, REAL),
+    row("CAL_JIT_PARTS", "table entry a pixel", STORE_TAB, REAL),
+    row("CAL_JIT_PARTS", "sprite pixel a pixel", STORE_SPR, REAL),
+    row("CAL_JIT_PARTS", "pick 16 a pixel", PICK_16, REAL),
+    row("NEON_PARTS", "no draw block", NEON_NODRAW, REAL),
+    row("NEON_PARTS", "no scenes", NEON_NOSCENES, REAL),
+    row("SCENES_REAL", "scenes none", SCENES_NONE, REAL),
+    row("SCENES_REAL", "scenes rows", SCENES_ROWS, REAL),
+    row("SCENES_REAL", "guards none", GUARDS_NONE, REAL),
+    row("SCENES_REAL", "guards rows", GUARDS_ROWS, REAL),
     row("JIT_EFFECTS", "Endless road", ROAD, REAL),
     row("JIT_EFFECTS", "Time gate", TIME_GATE, REAL),
     row("JIT_EFFECTS", "Wireframe cube", CUBE, REAL),
@@ -242,17 +250,17 @@ const ROWS: &[Row] = &[
     row("FRAME_STEPS", "frame sin 128", FRAME_SIN, STEP),
     row("FRAME_STEPS", "frame hash 128", FRAME_HASH, STEP),
     row("FRAME_STEPS", "frame noise 64", FRAME_NOISE, STEP),
-    row("CAL_STORE", "table entry a pixel", STORE_TAB, PLAYER),
-    row("CAL_STORE", "sprite pixel a pixel", STORE_SPR, PLAYER),
-    row("CAL_ROWS", "row chain 64", ROW_CHAIN, STEP),
-    row("CAL_WIDE", "wide 14", FRAME_WIDE, STEP),
-    row("CAL_WIDE", "narrow 14", FRAME_NARROW, STEP),
-    row("CAL_SCENES", "scenes none", SCENES_NONE, PLAYER),
-    row("CAL_SCENES", "scenes rows", SCENES_ROWS, PLAYER),
-    row("CAL_INK", "line 3 x256", INK_3, SPEED),
-    row("CAL_INK", "line 12 x256", INK_12, SPEED),
-    row("CAL_INK", "line 25 x256", INK_25, SPEED),
-    row("CAL_INK", "line 3 unknown x256", INK_3_UNKNOWN, SPEED),
+    row("STORE", "table entry a pixel", STORE_TAB, PLAYER),
+    row("STORE", "sprite pixel a pixel", STORE_SPR, PLAYER),
+    row("ROW_STEPS", "row chain 64", ROW_CHAIN, STEP),
+    row("WIDE_STEPS", "wide 14", FRAME_WIDE, STEP),
+    row("WIDE_STEPS", "narrow 14", FRAME_NARROW, STEP),
+    row("SCENES", "scenes none", SCENES_NONE, PLAYER),
+    row("SCENES", "scenes rows", SCENES_ROWS, PLAYER),
+    row("INK", "line 3 x256", INK_3, SPEED),
+    row("INK", "line 12 x256", INK_12, SPEED),
+    row("INK", "line 25 x256", INK_25, SPEED),
+    row("INK", "line 3 unknown x256", INK_3_UNKNOWN, SPEED),
 ];
 
 fn fnv64(b: &[u8]) -> u64 {

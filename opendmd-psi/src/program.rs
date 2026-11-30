@@ -1578,17 +1578,34 @@ impl Prog {
             }
             k += 1;
         }
-        // A scene's row steps (its guard's run in the row section).
-        let mut row = self.counts().1 as u32;
+        // The row steps, ns a row each ([`row_ns`]); a scene's (its guard's
+        // run in the row section) apart.
+        let (de, re) = (
+            (self.draw_end as usize).min(MAX_OPS),
+            (self.row_end as usize).min(MAX_OPS),
+        );
+        let row_sum = |r: core::ops::Range<usize>| -> u32 {
+            self.ops[r.start.max(de)..r.end.min(re)]
+                .iter()
+                .map(|o| row_ns(o.code))
+                .sum()
+        };
+        let mut row = row_sum(de..re);
+        // (With the JIT, the row stage is the kernel's: its row steps as
+        // before, 10 µs a frame each, the road's P0b-4 rows' fit.)
+        let mut row_n = (re.saturating_sub(de)) as u32;
         for (r, sn) in &guards {
             if r.start <= self.row_end as usize {
-                scene[*sn as usize % 16].3 += r.len() as u32;
-                row -= r.len() as u32;
+                let n = row_sum(r.clone());
+                scene[*sn as usize % 16].3 += if jit { r.len() as u32 * 10_000 / H as u32 } else { n };
+                row -= n;
+                row_n -= r.len() as u32;
             }
         }
+        let row_jit = row_n * 10;
         // (The two largest by a scan: a sort's code is ~3 KB of wasm.) For
-        // one frame: every scene, by the rows it is on (a row step's 10 µs
-        // a frame is 32 rows' worth).
+        // one frame: every scene, by the rows it is on (its row steps' ns a
+        // row, on the rows it is on).
         let (mut top, mut next, mut framed) = (0u32, 0u32, 0u32);
         let (mut top_s, mut next_s) = (usize::MAX, usize::MAX);
         // A kernel guard's zeros and jump on each row its scene is off,
@@ -1603,10 +1620,10 @@ impl Prog {
         };
         for (s, &(sp, sk, ss, sr)) in scene.iter().enumerate() {
             let p = if jit { sk * JIT_PATH_PCT / 100 } else { sp }.saturating_sub(ss);
-            let c = p * (W * H) as u32 / 1000 + sr * 10;
+            let c = p * (W * H) as u32 / 1000 + sr * H as u32 / 1000;
             if let Some(r) = frame.map(|f| &f.rows) {
                 let n = u32::from(r[s].min(H as u8));
-                framed += (p * W as u32 * n) / 1000 + sr * 10 * n / H as u32;
+                framed += (p * W as u32 * n) / 1000 + sr * n / 1000;
                 if pixel_guards & (1 << s) != 0 {
                     framed += (on_row * n + off_row * (H as u32 - n)) / 1000;
                 }
@@ -1671,7 +1688,7 @@ impl Prog {
                 (45 + slow_ns).div_ceil(rate) + HELD_COPY_NS
             };
         ((px * (W * H) as u32) / 1000
-            + row * 10
+            + if jit { row_jit } else { row * H as u32 / 1000 }
             + turns
             + tweens
             + frame_steps
@@ -2913,6 +2930,27 @@ pub(crate) const STILL_COPY_NS: u32 = 1;
 /// (p2probe-b: 816 ns a pixel for the step row against 1,103 with eight).
 pub(crate) const NOISE_FLAT_NS: u32 = 565;
 
+/// A row step's cost on the VM, ns a row (a scalar, once a row): as a
+/// frame step ([`frame_ns`]'s 360 over its own work, [`value_ns`]), 32 a
+/// frame. psi-refresh probe6 on a test board (2026-11-30, `ROW_STEPS`: a
+/// chain of 64 multiplies and adds on `py`, the VM's frame directly,
+/// 3,031 µs where 10 µs a row step a frame said 2,169) reads ~520 a step
+/// for the chain's, which -13 % leaves within its rows; the look Old TV
+/// (13 row steps, +15 % at 360) holds it there. It was 10 µs a frame,
+/// ~310 ns a row, for every row step. (With the JIT the row stage is the
+/// kernel's: still 10 µs a step a frame. probe7's row chain on the real
+/// path says the row kernel itself is ~55 ns a step a row (1,221 µs, where
+/// 10 µs reads +83 %), and the P0b-4 road's direct kernel frames fit
+/// either; but the Formulas measured on the real path with the JIT (Neon
+/// city, Endless road, Rotozoom floor, Time gate, the Megacity sketch) go
+/// 15-26 % under with it, even with the kernel's helper calls a row at the
+/// VM's cost: the 10 µs carries a cost of theirs not yet found, so it
+/// stays until a probe finds it.)
+pub(crate) fn row_ns(c: u8) -> u32 {
+    ROW_STEP_NS + value_ns(c)
+}
+pub(crate) const ROW_STEP_NS: u32 = 360;
+
 /// A frame step's cost, ns (once a frame, a scalar on the VM): psi-refresh
 /// on a test board (probe4 and probe5, 2026-11-30, `CAL_FRAME`, in
 /// tests/measured.rs as `FRAME_STEPS`: chains of 128 adds, hashes, sines
@@ -3001,7 +3039,10 @@ pub(crate) fn value_ns(c: u8) -> u32 {
         // low too; the next probe's store rows (TAB, SPR) are to say. The
         // store's place, its first numbers or past 900, changes nothing.
         TAB => 100,
-        SPR => 120,
+        // (psi-refresh probe6, 2026-11-30, `STORE`: one `s[px % 5, py % 4]`
+        // a pixel over the table row's same steps, 2,116 µs against 754 for
+        // `T[px % 16]`: ~315 a pixel; it was 120, a guess from the table's.)
+        SPR => 315,
         MIX => 130,
         SMOOTH => 214,
         NOISE => 855,

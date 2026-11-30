@@ -764,7 +764,9 @@ a multiply).
 ## 13. The cost model
 
 The panel's processor runs each step for 4,096 pixels; the estimate is
-`(45 + Σ per-pixel step costs) ns × 4096` (+ ~10 µs per per-row step),
+`(45 + Σ per-pixel step costs) ns × 4096` (+ each per-row step's ~0.4 µs a
+row, 32 rows: ~13 µs a frame on the VM, ~10 with the JIT; + each per-frame
+step's ~0.4 µs, once),
 then × 1.15 for what playing it adds (the copy to the panel, the picture
 under a look), where every colour costs 120 to write when it varies per
 pixel (about 5 when it is one value along a row), so `gray(x)` is 165.
@@ -814,7 +816,7 @@ multiplies (exactly the division: `/` gives the same at every level).
 | `under(x, y)` (each channel; the JIT's ~75) | 275 | | | |
 | `digit` `glyph` | 240 | | `bit` | 55 |
 | `pick` (values the same for every pixel) | 100 | | `pick` of per-pixel values | its compares and selects |
-| a sprite's pixel, `s[u, v]` | 120 | | | |
+| a sprite's pixel, `s[u, v]` | 315 | | | |
 | each extra layer | its colour + 190 (multiply 245, screen 300, max/min 180; with coverage add 575, multiply 630, screen 600, max/min 450, over 390) | | showing the picture under | free |
 
 **The draw stage** adds, a frame: ~420 ns for each step each time it runs

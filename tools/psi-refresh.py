@@ -42,7 +42,7 @@ from pathlib import Path
 
 REPORT = "filelist-psi-probe.txt"
 DONE = "psi-probe: done"
-EXPECTED_ROWS = 76  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
+EXPECTED_ROWS = 80  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
 
 # Rows the refresh retires (table, name): no longer measured (see the
 # refresh notes in the branch's report).
@@ -357,7 +357,7 @@ def cmd_apply(a) -> int:
     edits = []  # (start, end, text) on msrc
     measured_at = {}  # key -> (path, commit); None: remove
     done = set()
-    tables = ["STEPS", "LOOKS", "DRAW_LANES", "FRAME_STEPS", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
+    tables = ["STEPS", "LOOKS", "DRAW_LANES", "FRAME_STEPS", "STORE", "ROW_STEPS", "WIDE_STEPS", "INK", "SCENES", "SCENES_REAL", "NEON_PARTS", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
     for table in tables:
         lo, hi = table_span(msrc, table)
         insert_at = None
@@ -387,7 +387,9 @@ def cmd_apply(a) -> int:
                     return 1
             else:
                 nf[1] = f'include_str!("../../{r["file"]}")'
-            if table == "PAINT_FORMULAS":
+            if table in ("SCENES_REAL", "NEON_PARTS"):
+                nf[-2], nf[-1] = str(r["values"]["vm"]), str(r["values"]["jit"])
+            elif table == "PAINT_FORMULAS":
                 # (The row's controls must be the ones the board played it at.)
                 if unstr(fl[2]) != r.get("opts", ""):
                     print(f"{table} {name}: the row's controls {unstr(fl[2])!r} are not the ones measured ({r.get('opts', '')!r})", file=sys.stderr)

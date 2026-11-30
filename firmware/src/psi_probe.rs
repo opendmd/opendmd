@@ -2781,6 +2781,13 @@ pub(crate) mod jit2 {
                 say!(error, "psi-probe: jit2: example {name}: did not open ({} B of program; heap {h0} B free, largest block {big0} B)", psb.len());
                 break;
             };
+            // (Both runs, and every probe run, with the golden frames' seed:
+            // a Formula that reads `seed` (Neon city's rain, Time gate) is
+            // the same picture each time, not a new one at each open, which
+            // moved Neon city at Rain 1 ±6 % between probe5 and probe6.)
+            if let Fx::Psi(ref mut p) = fx {
+                p.set_seed(psi::golden::SEED);
+            }
             let delay = fx.delay();
             let n = fx.loop_frames();
             for k in 0..12 {
