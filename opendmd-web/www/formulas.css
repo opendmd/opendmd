@@ -54,7 +54,8 @@
 #psi-cheat h3{margin:8px 0 4px}
 @media (max-width:1000px){.psi-edb{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "sl" "err" "code" "acts"}#psi-side:not(.open){display:none!important}}
 @media (max-width:760px){
-  .psi-top{position:sticky;top:44px;z-index:3;background:var(--bg2);margin:-12px -12px 0;padding:12px 12px 4px}
+  .psi-edb{--cpad:12px}
+  .psi-top{margin:-12px -12px 0;padding:12px 12px 4px}
   .psi-acts .cap{display:none}
   .psi-gut,.psi-hl,#psi-src{font-size:16px}
   .psi-tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
@@ -87,3 +88,37 @@
 .psi-chips .cap{margin:0;white-space:nowrap}
 @media (max-width:760px){.psi-chips{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom));z-index:2;background:var(--bg2);padding:4px 0}}
 #psi-err .txt{padding:0;min-height:0;color:inherit;text-decoration:underline;font:inherit}
+/* The preview kept in view (#psi-ed.pin: the pin button, js/formulas.js): stuck under the header (--pin-top: the
+   app's bar; the site's page has none that stays) while the code scrolls. Wide, the preview and the sliders in one
+   band with the actions under it; narrower, the preview alone; a short screen, nothing. The error line sticks
+   under it (--pin-h, its height); typing while it is stuck, the page's scroll padding keeps the caret clear of both. */
+:root{--pin-top:44px}
+.psi-edb{--cpad:16px}
+.psi-band{display:contents}
+.psi-band>.psi-sl2{min-width:0}
+html:has(.psied>#psi-ed.pin .stuck):has(#psi-src:focus){scroll-padding-top:calc(var(--pin-top) + var(--pin-h,0px) + var(--pin-e,0px) + 8px)}
+#psi-pin{padding:0;color:var(--mut)}
+#psi-pin[aria-pressed=true]{color:var(--acc);border-color:var(--acc)}
+.pin .stuck{box-shadow:0 10px 10px -10px #000c}
+@media (min-width:1001px) and (min-height:520px){
+  .pin .psi-edb{grid-template-areas:"band band" "acts acts" "err err" "code code"}
+  .pin .psi-band{display:grid;grid-area:band;grid-template-columns:minmax(0,512px) minmax(0,1fr);gap:8px 16px;align-items:start;position:sticky;top:var(--pin-top);z-index:3;background:var(--bg2);margin:-8px calc(-1*var(--cpad)) 0;padding:8px var(--cpad)}
+  .pin .psi-band>*{grid-area:auto}
+}
+@media (max-width:1000px) and (min-width:761px) and (min-height:520px){
+  .pin .psi-top{position:sticky;top:var(--pin-top);z-index:3;background:var(--bg2);margin:-8px calc(-1*var(--cpad)) 0;padding:8px var(--cpad) 4px}
+}
+@media (max-width:760px){.pin .psi-top{position:sticky;top:var(--pin-top);z-index:3;background:var(--bg2)}.pin #psi-ed-cap:not(.all){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+@media (min-height:520px),(max-width:760px){
+  .pin #psi-err:not(:empty){position:sticky;top:calc(var(--pin-top) + var(--pin-h,0px));z-index:3;background:var(--bg2);margin:-4px calc(-1*var(--cpad));padding:4px var(--cpad)}
+}
+/* A phone: the time row's buttons, the time under them beside the caption (one row of the preview's grid), so
+   the bar to drag through keeps its width beside the pin. */
+@media (max-width:760px){
+  .psi-top{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:4px;align-items:center}
+  .psi-top>*{grid-column:1/-1}
+  .psi-top>.psi-time{display:contents}
+  #psi-t-now{order:1;grid-column:1/3;text-align:left;min-width:0;align-self:baseline}
+  .psi-top>#psi-ed-cap{order:2;grid-column:3/-1;margin:0;align-self:baseline}
+  .psi-top>:not(canvas):not(.psi-time):not(#psi-ed-cap){order:3}
+}

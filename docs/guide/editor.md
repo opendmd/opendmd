@@ -10,8 +10,13 @@ and press **Remix** for a bundled one or **Edit** for one of yours.
 
 ## The preview
 
-The preview is at the top, and on a phone it stays in view while you
-scroll. The line under it says how long the loop is, or that the Formula
+The preview is at the top, and it stays in view while you scroll down
+the code: on a computer with the sliders beside it, on a phone by itself,
+with the line under it cut to one line (tap it for the rest). The pin
+button at the end of its time controls turns that off and on again; the
+browser remembers your choice. When the code has an error, the error's
+line stays in view under the preview too. The line under the preview
+says how long the loop is, or that the Formula
 follows the clock, how often the panel draws it (every refresh, every 2nd
 or every 4th, with about how many a second: your panel's own figure when
 one is connected), and how hard it is for the panel: **light**, **medium**
@@ -45,7 +50,10 @@ Under the preview are the controls for time.
 - **‹** and **›** step a frame back or on. With the preview selected, the
   `,` and `.` keys do the same.
 - The slider drags through the loop, or through the first 10 seconds of a
-  Formula that goes on without repeating. `t` is shown beside it.
+  Formula that goes on without repeating. `t` is shown beside it (on a
+  phone, under it).
+- The pin keeps the preview in view while you scroll, or lets it scroll
+  away with the page.
 
 If you edit while the preview is paused, it draws the new text at the
 same moment of the loop.

@@ -549,7 +549,9 @@ function editor() {
   // The tour (the site's guide; on a panel, opendmd.dev's).
   const learn = h('a.btn.sm', { id: 'psi-learn', href: ROOT() + 'guide/psi-1.html', target: '_blank', rel: 'noopener' }, 'Learn Psi');
   const vers = h('button.sm', { id: 'psi-vers-btn', 'aria-haspopup': 'dialog', onclick: (e) => { const b = e.currentTarget; hist((m) => m.menu(b, { key: hkey(B.draft), cur: ta.value, back, site: !!PAGE })); } }, 'Earlier versions…');
-  const canvas = h('canvas.panel', { id: 'psi-ed-panel', tabIndex: 0, 'aria-label': 'Preview (, and . step a frame)' });
+  // (A tap on it leaves the caret in the code: the keyboard stays up.)
+  const noFocus = (e) => { if (document.activeElement === ta) e.preventDefault(); };
+  const canvas = h('canvas.panel', { id: 'psi-ed-panel', tabIndex: 0, 'aria-label': 'Preview (, and . step a frame)', onpointerdown: noFocus, onmousedown: noFocus });
   // The preview's time: paused (pv.hold, ms), a frame back or on, or dragged
   // through: the loop, or the first 10 s of one that goes on.
   const tr = h('input', { type: 'range', id: 'psi-t', min: 0, max: 0, value: 0, 'aria-label': 'Time', oninput: () => seek(Math.floor(+tr.value * grain()), +tr.value) });
@@ -560,8 +562,12 @@ function editor() {
   // step would put the GIF underneath back to its first time round.)
   const pz = h('button.sm', { id: 'psi-pause', onclick: () => { if (pv.hold != null) { seek(null); return; } const k = Math.floor(elapsed() / grain()); seek(Math.floor(k * grain()), k); } });
   const stp = (k) => h('button.sm', { id: k < 0 ? 'psi-t-back' : 'psi-t-on', 'aria-label': k < 0 ? 'A frame back' : 'A frame on', title: k < 0 ? 'A frame back (,)' : 'A frame on (.)', onclick: () => step(k) }, k < 0 ? '‹' : '›');
-  const trow = h('div.psi-time', pz, stp(-1), tr, stp(1), tnow);
-  const cap = h('div.cap', { id: 'psi-ed-cap' }), heavy = h('p.cap', { id: 'psi-heavy', hidden: true }, HEAVY);
+  // Keep the preview in view (odmd.psi.pin, this browser's; on unless turned off): formulas.css #psi-ed.pin.
+  const pinB = h('button.sm', { id: 'psi-pin', 'aria-label': 'Keep the preview in view', title: 'Keep the preview in view while the code scrolls', onpointerdown: (e) => e.preventDefault(), onclick: () => pin(!el.classList.contains('pin'), 1) });
+  pinB.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10.3 1 15 5.7l-1.4 1.4-.9-.9-2.9 2.9.4 3.3-1.4 1.4-2.8-2.8L2.4 15H1v-1.4l3.6-3.6-2.8-2.8 1.4-1.4 3.3.4 2.9-2.9-.9-.9z"/></svg>';
+  const trow = h('div.psi-time', pz, stp(-1), tr, stp(1), tnow, pinB);
+  // (Pinned on a phone: one line, a tap for the rest; formulas.css.)
+  const cap = h('div.cap', { id: 'psi-ed-cap', onclick: () => cap.classList.toggle('all') }), heavy = h('p.cap', { id: 'psi-heavy', hidden: true }, HEAVY);
   const sl = h('div.psi-sls', { id: 'psi-ed-sl' });
   // A formula that reads a built-in input: its controls (js/fconds.js).
   const cond = h('div', { hidden: true });
@@ -603,16 +609,50 @@ function editor() {
   ta.addEventListener('drop', (e) => { const x = file(e.dataTransfer, 1); if (x) { e.preventDefault(); pic(x); } });
   // (A picture pasted; text is pasted as ever, a picture beside it too, as a spreadsheet's copy puts one.)
   ta.addEventListener('paste', (e) => { const x = !e.clipboardData?.getData('text/plain') && file(e.clipboardData); if (x) { e.preventDefault(); pic(x); } });
-  // One card: the preview (stuck to the top on a phone), the sliders, the
+  // One card: the preview (kept in view while pinned), the sliders, the
   // error over the code, the code, the actions.
   const top = h('div.psi-top', canvas, trow, cap, under);
   top.addEventListener('keydown', (e) => { if ((e.key === ',' || e.key === '.') && e.target !== tr && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(e.key === '.' ? 1 : -1); } });
-  const el = h('div', { id: 'psi-ed' }, head, h('div.card.psi-edb', top, h('div.psi-sl2', sl, heavy), cond, err,
+  // (.psi-band: the preview and the sliders, one box only while pinned on a wide screen.)
+  const band = h('div.psi-band', top, h('div.psi-sl2', sl, heavy));
+  const el = h('div', { id: 'psi-ed' }, head, h('div.card.psi-edb', band, cond, err,
     h('div.psi-code', h('div.psi-src', gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
     h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, h('button', { id: 'psi-ed-gif', onclick: () => { if (ready()) toGif(B.draft); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),
       h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE())])));
+  // Pinned: the box that sticks (the band, else the preview; none on a short screen) tells its height
+  // (--pin-h: the error line sticks under it, the page's scroll padding keeps the caret clear of both) and
+  // wears a shadow while stuck. Pressed, the code stays where it was on the screen.
+  const stuckBox = () => [band, top].find((x) => el.classList.contains('pin') && getComputedStyle(x).position === 'sticky');
+  const pinTop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pin-top')) || 0;
+  // (The observer once formulas.css is in: its rootMargin is the header's height.)
+  let io = null;
+  const pinned = () => {
+    const x = stuckBox(), R = document.documentElement.style;
+    R.setProperty('--pin-h', (x ? x.offsetHeight : 0) + 'px');
+    R.setProperty('--pin-e', (x ? err.offsetHeight : 0) + 'px');
+    if (io || !getComputedStyle(document.documentElement).getPropertyValue('--pin-top')) return;
+    io = new IntersectionObserver((es) => { for (const e of es) e.target.classList.toggle('stuck', e.target === stuckBox() && e.intersectionRatio > 0 && e.intersectionRatio < 1 && e.boundingClientRect.top < pinTop() + 1); },
+      { rootMargin: `-${pinTop() + 1}px 0px 0px 0px`, threshold: [0, 1] });
+    io.observe(band);
+    io.observe(top);
+  };
+  const ro = new ResizeObserver(pinned);
+  for (const x of [band, top, err]) ro.observe(x);
+  function pin(on, pressed) {
+    const c = el.querySelector('.psi-code'), y = c.getBoundingClientRect().top;
+    el.classList.toggle('pin', on);
+    pinB.setAttribute('aria-pressed', on);
+    pinned();
+    for (const x of [band, top]) { x.classList.remove('stuck'); io?.unobserve(x); io?.observe(x); }
+    if (!pressed) return;
+    store.set('psi.pin', on);
+    scrollBy(0, c.getBoundingClientRect().top - y);
+  }
+  pin(store.get('psi.pin', true));
+  // The screen's top below the pinned preview (and its error line), else 0.
+  const clear0 = () => { const x = stuckBox(); return x ? Math.max(0, x.getBoundingClientRect().bottom + err.offsetHeight) : 0; };
   let pv = null, toks = [], bad = null, num = null, good = null;
   // The site's What costs most and Tidy up (js/fcost.js, never on the panel): the last compile, told.
   let fc = null, fcs = [null];
@@ -789,7 +829,7 @@ function editor() {
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(p, p);
     const r = ta.getBoundingClientRect(), y = r.top + parseFloat(getComputedStyle(ta).lineHeight) * (ta.value.slice(0, p).split('\n').length - 1);
-    scrollBy({ top: y - innerHeight / 2, behavior: 'smooth' });
+    scrollBy({ top: y - (clear0() + innerHeight) / 2, behavior: 'smooth' });
   }
   ta.addEventListener('scroll', () => { hl.scrollLeft = ta.scrollLeft; swatch(); });
 

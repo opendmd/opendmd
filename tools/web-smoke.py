@@ -6690,6 +6690,8 @@ def psi_sprite_checks(page: Page) -> None:
     page.wait_for_timeout(300)
     check(page.input_value("#psi-src") == HEART, f"sprites: one undo puts the row back ({page.input_value('#psi-src')!r})")
     # A drag across a row with the see-through character: one undo for the stroke.
+    # (The picture closed first, as a tap in the code would: open, it may cover the button.)
+    page.keyboard.press("Escape")
     caret_at(page, HEART.index("key") + 1)
     blk.click()
     page.wait_for_selector("#psi-pic-ed", timeout=5000)
@@ -7690,6 +7692,7 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     formulas_combine_checks(browser, base, errors)
     formulas_inputs_checks(browser, base, errors)
     formulas_time_checks(browser, base, errors)
+    formulas_pin_checks(browser, base, errors)
     formulas_versions_checks(browser, base, errors)
     location_checks(browser, base, errors)
 
@@ -9115,7 +9118,7 @@ def formulas_time_checks(browser, base: str, errors: list[str]) -> None:
     page.goto(base + "/")
     formula_editor(page, "loop 2\ngray(x)")
     sizes = page.eval_on_selector_all(".psi-time button, #psi-t", "els => els.map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })")
-    check(len(sizes) == 4 and all(w >= 44 and h >= 44 for w, h in sizes) and page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+    check(len(sizes) == 5 and all(w >= 44 and h >= 44 for w, h in sizes) and page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
           f"formulas time (phone): every control at least 44 px, no sideways scroll ({sizes})")
     page.context.close()
     # A panel whose refresh doesn't divide 1000 (117 Hz: a step of 2 refreshes
@@ -9158,6 +9161,77 @@ def formulas_time_checks(browser, base: str, errors: list[str]) -> None:
         page.context.close()
     finally:
         get_json(base + "/mock/refresh?hz=100")
+
+
+def formulas_pin_checks(browser, base: str, errors: list[str]) -> None:
+    """The preview kept in view (the pin button, #psi-ed.pin): a long Formula
+    (Neon city) scrolled to the end of its code, on a laptop and a phone, has
+    the preview on screen, under the header (with the sliders, wide); a tap
+    on it leaves the caret in the code; typing on a line under it brings the
+    line clear of it; pressed off, the code stays where it was and the
+    preview scrolls away, kept off over a reload; on again, back in view."""
+    src = (REPO / "opendmd-web" / "formulas" / "neon-city.psi").read_text()
+    # The code's last line at the window's bottom; the preview's box and the window's.
+    to_end = """() => { const t = document.querySelector('#psi-src'), r = t.getBoundingClientRect(); scrollBy(0, r.bottom - innerHeight + 8); }"""
+    seen = """() => { const p = document.querySelector('#psi-ed-panel').getBoundingClientRect(), h = document.querySelector('#top').getBoundingClientRect(),
+        s = document.querySelector('#psi-ed-sl-a')?.getBoundingClientRect();
+        return { top: Math.round(p.top), bottom: Math.round(p.bottom), under: Math.round(h.bottom), vh: innerHeight, sl: s ? s.top >= h.bottom && s.bottom <= innerHeight : null,
+                 code: Math.round(document.querySelector('.psi-code').getBoundingClientRect().top), pressed: document.querySelector('#psi-pin').getAttribute('aria-pressed') }; }"""
+    for size in ("laptop", "phone"):
+        page = new_page(browser, size, errors)
+        page.goto(base + "/")
+        formula_editor(page, src)
+        page.wait_for_timeout(400)
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        on = page.evaluate(seen)
+        check(on["pressed"] == "true" and on["top"] >= on["under"] and on["bottom"] <= on["vh"] and on["code"] < 0 and (on["sl"] is not False if size == "laptop" else True),
+              f"formulas pin ({size}): on by default, the preview in view at the end of the code ({on})")
+        stuck = page.evaluate("[...document.querySelectorAll('.psi-band,.psi-top')].some(x => x.classList.contains('stuck'))")
+        check(stuck, f"formulas pin ({size}): it wears its stuck shadow")
+        shot(page, "formulas-pinned-end", size)
+        # A tap on the preview while typing: the caret stays in the code.
+        page.focus("#psi-src")
+        page.evaluate("document.querySelector('#psi-src').setSelectionRange(5, 5)")
+        b = page.locator("#psi-ed-panel").bounding_box()
+        (page.touchscreen.tap if size == "phone" else page.mouse.click)(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+        page.wait_for_timeout(200)
+        check(page.evaluate("document.activeElement.id") == "psi-src", f"formulas pin ({size}): a tap on the preview leaves the caret in the code")
+        # Typing on a line hidden under the preview: the browser brings it clear (the page's scroll padding).
+        page.evaluate("""() => { const t = document.querySelector('#psi-src'), lh = parseFloat(getComputedStyle(t).lineHeight), n = t.value.split('\\n'), line = n.length - 30;
+            scrollTo(0, t.getBoundingClientRect().top + scrollY + line * lh - 60); t.focus({ preventScroll: true }); const k = n.slice(0, line).join('\\n').length + 1; t.setSelectionRange(k, k); }""")
+        page.wait_for_timeout(200)
+        page.keyboard.type(" ")  # (an indent: no error to grow the caption meanwhile)
+        page.wait_for_timeout(300)
+        c = page.evaluate("""() => { const t = document.querySelector('#psi-src'), lh = parseFloat(getComputedStyle(t).lineHeight), line = t.value.slice(0, t.selectionStart).split('\\n').length - 1;
+            return [Math.round(t.getBoundingClientRect().top + 8 + line * lh), Math.round(document.querySelector('.psi-band').getBoundingClientRect().bottom || document.querySelector('.psi-top').getBoundingClientRect().bottom),
+                    Math.round(document.querySelector('.psi-top').getBoundingClientRect().bottom)]; }""")
+        page.keyboard.press("Backspace")
+        page.wait_for_timeout(300)
+        check(c[0] >= max(c[1], c[2]) - 1, f"formulas pin ({size}): a line typed on under the preview comes clear of it (caret at {c[0]}, the preview ends at {max(c[1], c[2])})")
+        page.evaluate("document.activeElement.blur()")
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        y0 = page.evaluate("document.querySelector('.psi-code').getBoundingClientRect().top")
+        page.evaluate("document.querySelector('#psi-pin').click()")
+        page.wait_for_timeout(300)
+        off = page.evaluate(seen)
+        check(off["pressed"] == "false" and off["bottom"] < 0 and abs(off["code"] - y0) <= 1
+              and page.evaluate("JSON.parse(localStorage.getItem('odmd.psi.pin'))") is False,
+              f"formulas pin ({size}): pressed off, the code stays put ({round(y0)} -> {off['code']}) and the preview scrolls away ({off})")
+        shot(page, "formulas-unpinned-end", size)
+        page.reload()
+        page.wait_for_selector("#psi-ed #psi-src", timeout=20000)
+        page.wait_for_timeout(600)
+        page.evaluate(to_end)
+        page.wait_for_timeout(300)
+        again = page.evaluate(seen)
+        check(again["pressed"] == "false" and again["bottom"] < 0, f"formulas pin ({size}): still off after a reload ({again})")
+        page.evaluate("document.querySelector('#psi-pin').click()")
+        page.wait_for_timeout(300)
+        back = page.evaluate(seen)
+        check(back["pressed"] == "true" and back["top"] >= back["under"] and back["bottom"] <= back["vh"], f"formulas pin ({size}): on again, back in view ({back})")
+        page.context.close()
 
 
 def formulas_versions_checks(browser, base: str, errors: list[str]) -> None:
@@ -12202,7 +12276,7 @@ def www_update_pass(browser) -> None:
 # A section that takes a page gets a fresh one on Now. WEB_SMOKE_MOCK_ARGS adds
 # mock options (e.g. WEB_SMOKE_ONLY=smart WEB_SMOKE_MOCK_ARGS="--read-delay 300
 # --write-delay 100": requests answered out of the order they were sent).
-ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
+ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
 ONLY_PAGE = {"now_sync": now_sync_checks, "follow": follow_checks, "events": events_checks}
 # (A sprite from a picture, on its own: WEB_SMOKE_ONLY=psi_import.)
 ONLY_BROWSER["psi_import"] = psi_import_checks
