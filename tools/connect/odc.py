@@ -129,7 +129,11 @@ def key_id(pub: bytes) -> bytes:
 
 
 class Bad(Exception):
-    pass
+    """A refusal by its code; `extra`: the ack's additive fields (`why`,
+    `retry_ms`)."""
+    def __init__(self, code: str, **extra):
+        super().__init__(code)
+        self.extra = extra
 
 
 def _no_dupes(pairs):
@@ -422,9 +426,9 @@ def sent_name_ok(s: str) -> bool:
 
 
 class Refusal(Exception):
-    def __init__(self, code: str, k: bytes | None = None, n: int | None = None):
+    def __init__(self, code: str, k: bytes | None = None, n: int | None = None, extra: dict | None = None):
         super().__init__(code)
-        self.code, self.k, self.n = code, k, n
+        self.code, self.k, self.n, self.extra = code, k, n, extra or {}
 
     def ack(self):
         if self.k is None:
@@ -433,6 +437,9 @@ class Refusal(Exception):
         if self.n is not None:
             m["n"] = self.n
         m["err"] = self.code
+        # (Additive, after `err`: `why` for a Formula add's quota, `retry_ms`
+        # for a rate with a known wait.)
+        m.update(self.extra)
         return dumps(m)
 
 
@@ -645,8 +652,14 @@ ADD_MAX_STEM = 40
 ADD_MAX_SOURCE = 32 * 1024
 ADD_MIN_PSB, ADD_MAX_PSB = 6, 8 * 1024
 ADD_MAX_PART = 384
-# Adds that may start in a day of uptime (fadd::DAY_ADDS: in RAM).
-ADD_DAY_ADDS, ADD_DAY = 16, 24 * 3600
+# Adds that may start in a day of uptime, per controller key and in all
+# (fadd::DAY_ADDS, PANEL_DAY_ADDS: in RAM); "already there" answers the same.
+ADD_DAY_ADDS, ADD_PANEL_DAY_ADDS, ADD_DAY = 64, 128, 24 * 3600
+ADD_THERE_DAY, ADD_PANEL_THERE_DAY = 64, 128
+ADD_MAX_FORMULAS = 128
+ADD_LIFE_S = 300
+# A Formula add's `quota` says which (5.7).
+ADD_WHY = ("day", "panel-day", "card-full", "names")
 # The gallery's signature (opendmd_core::gallery_sig): its domain, the keys
 # a panel trusts by id (firmware/keys/gallery.pub is key 0), the floor, and
 # the compiled format the mock panel plays.

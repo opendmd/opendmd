@@ -40,8 +40,8 @@ use super::client::{core_now, Client};
 use crate::config;
 use opendmd_core::connect::fadd::{self, AddArgs, Part, Pre, Signed};
 use opendmd_core::connect::keys::KeyId;
-use opendmd_core::connect::proto::Refusal;
-use std::io::{Read, Write};
+use opendmd_core::connect::proto::{Refusal, Why};
+use std::io::{Read, Seek, Write};
 
 type Done = Result<Option<String>, Refusal>;
 
@@ -156,8 +156,9 @@ fn target(args: &AddArgs) -> Result<Target, Refusal> {
     let _busy = crate::cache_builder::busy();
     let choices: Vec<String> = fadd::stem_choices(&args.stem).collect();
     let (taken, sources) = scan(&choices).ok_or(Refusal::Busy)?;
+    // (Every `.psi` counts, listed by `formulas` or not.)
     if sources >= fadd::MAX_FORMULAS {
-        return Err(Refusal::Quota);
+        return Err(Refusal::QuotaOf(Why::CardFull));
     }
     log::info!("formula-add: looked on the card for {}", args.stem);
     let mut free = None;
@@ -174,7 +175,7 @@ fn target(args: &AddArgs) -> Result<Target, Refusal> {
             }
         }
     }
-    free.map(Target::New).ok_or(Refusal::Quota)
+    free.map(Target::New).ok_or(Refusal::QuotaOf(Why::Names))
 }
 
 fn done(stem: &str) -> Option<String> {
@@ -569,6 +570,26 @@ impl Client {
             return Err(Refusal::Busy);
         }
         self.formula_tick();
+        // The bytes written first, the part taken only once they are: a
+        // write that fails (a transient card error) leaves the add where it
+        // was, `busy`, and the same part again goes on from there. Each run
+        // goes at its own offset (the file cut back to it first), so a
+        // partial write before is overwritten, never appended to.
+        let runs = self.adds.part_runs(k, id, off, data.len(), core_now())?;
+        {
+            let _busy = crate::cache_builder::busy();
+            for (which, at, range) in &runs {
+                let w = std::fs::OpenOptions::new().write(true).open(part_path(id, *which)).and_then(|mut f| {
+                    f.set_len(u64::from(*at))?;
+                    f.seek(std::io::SeekFrom::Start(u64::from(*at)))?;
+                    f.write_all(&data[range.clone()])
+                });
+                if w.is_err() {
+                    log::warn!("formula-add: a part's write failed: not taken (busy; the same part again goes on)");
+                    return Err(Refusal::Busy);
+                }
+            }
+        }
         let p = match self.adds.part(k, id, off, &data, core_now()) {
             Ok(p) => p,
             Err(Refusal::BadArg) if self.adds.held.is_none() => {
@@ -577,17 +598,6 @@ impl Client {
             }
             Err(e) => return Err(e),
         };
-        {
-            let _busy = crate::cache_builder::busy();
-            for (which, _, range) in &p.runs {
-                let w = std::fs::OpenOptions::new().append(true).open(part_path(id, *which)).and_then(|mut f| f.write_all(&data[range.clone()]));
-                if w.is_err() {
-                    self.adds.drop_held();
-                    remove_parts(id);
-                    return Err(Refusal::Busy);
-                }
-            }
-        }
         if p.complete {
             let Some((_, w)) = self.adds.whole(&k, id) else {
                 return Err(Refusal::BadArg);

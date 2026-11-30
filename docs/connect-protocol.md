@@ -354,10 +354,14 @@ that lacks a later argument.
   again later. `more: false`: the list is complete.
 - **Its own rate, per panel.** A listing's first page (no `after`, or an
   `after` other than the last `next` the panel gave) at most one every
-  5 s, else `rate`. The pages that follow it, each with the `after` the
+  5 s, else `rate` with `"retry_ms"`: how long until a first page would
+  go (an additive field of the `ack`; a client that waits exactly that
+  long gets its page). The pages that follow it, each with the `after` the
   previous page gave as `next`, within 60 s of it, are free, up to 8 pages
   in a listing. A controller asks a listing's pages in turn and stops
-  after 8.
+  after 8. (Per panel, not per key: it bounds the card's directory passes
+  whatever the number of paired keys; two pages listing at once on one
+  panel take turns, each told exactly when.)
 - The card is read the gentle way: one directory pass noting the stems
   that have a compiled file larger than a mark, a second noting the
   smallest candidate stems after `after` among those (a source with no
@@ -421,15 +425,35 @@ one forever.
    and `psb_size` 6 to 8,192 (more: `too-big`); both hashes hex. Then the
    signature (`not-allowed`). Then, before the card is read: the card-read
    rate (one directory pass for an add per key in 2 s and per panel in 1 s:
-   `rate`; a pass that finds the Formula already there counts too), the same
-   add signed again (`r {next}` from where it was, or `done` again if it
-   landed; with all its bytes in, it is a card read too, so sent again
-   within the card-read rate it answers `rate`), another key's add under
-   way (`busy`), and the day's counts, in the last day of the panel's
-   uptime: adds started, 16 per controller key and 32 in all, and
-   "already there" answers (below), 16 per controller key and 32 in all
-   (`quota`; counted in RAM; a restart starts them again, and nothing remote
-   can restart a panel). A held add has an absolute life of 5 minutes from
+   `rate`, with `"retry_ms"`, the wait until a read would go; a pass that
+   finds the Formula already there counts too), the same add again (below),
+   another key's add under way (`busy`), and the day's counts, in the last
+   day of the panel's uptime: adds started, 64 per controller key and 128
+   in all, and "already there" answers (below), 64 per controller key and
+   128 in all (`quota`; counted in RAM; a restart starts them again, and
+   nothing remote can restart a panel). They leave room for the whole
+   gallery in one sitting; the card's 128 Formulas are the real bound on
+   what lands. Their worst case on the card is 128 adds' part files a day,
+   each at most 40 KB (some 5 MB of writes a day), an abandoned add's
+   removed.
+
+   **The same add again (a resume).** A controller resumes an add by
+   sending the same `formula-add` again: the same `id` and the same
+   arguments (the panel compares them all), signed in a new command (a
+   new `n`, any session). It answers `r {next}`: the stream offset (source
+   then compiled file) of the first byte it does not have, where the next
+   `formula-part` goes; `done` again if it landed. With all its bytes in,
+   it is the landing tried again and a card read, so sent again within the
+   card-read rate it answers `rate`. A resume is never a new add (nothing
+   counted); the same Formula with another `id` is a new add (the held one
+   given up for it, counted).
+
+   **Which `quota`.** Its `ack` says which in `"why"` (additive; the code
+   stays `quota`): `day`, this controller key's day; `panel-day`, the
+   panel's day, all keys; `card-full`, the card has 128 Formulas (every
+   `.psi` in `/formulas` counts, including ones `formulas` does not list:
+   a stem outside its rule); `names`, the stem and its `-2` … `-9` are all
+   taken by other Formulas. A held add has an absolute life of 5 minutes from
    its start, however often it is sent again (a resume works within it; it
    is dropped after 10 minutes without a part, or at that life, whichever
    comes first). The panel looks for where it lands, with 28 KB of heap
@@ -451,7 +475,10 @@ one forever.
    700 bytes), strictly at the panel's `next`; the stream is the source then
    the compiled file. Each part's `ack` is `r {next}`. With no add held:
    `not-allowed`, before the card. A part out of order is `bad-arg` and
-   nothing is written; another key's is `not-allowed`.
+   nothing is written; another key's is `not-allowed`. A part the panel
+   cannot write now (a LAN transfer on the card, a card error) is `busy`
+   and not taken: the add is kept where it was, and the same part again
+   (or a resume, for its `next`) goes on from there.
 3. On the last part the panel checks both SHA-256s against the signed ones
    (a tampered part: `bad-arg`, nothing kept), reads both part files back
    from the card and hashes them against the signature again (a mismatch is
@@ -490,8 +517,8 @@ entry's hex signature as base64url. A Formula the page changed, or one
 without an entry, has no Add to panel.
 
 **What this leaves.** A paired controller (or a page using its key) can
-add only Formulas the project published, byte for byte, up to 16 adds a
-day per controller key (32 a day in all) and 128 Formulas on the card, each
+add only Formulas the project published, byte for byte, up to 64 adds a
+day per controller key (128 a day in all) and 128 Formulas on the card, each
 under a free stem (or, for one already there, its `.psb` put back); the
 owner removes them on the LAN.
 A signed Formula found harmful is revoked by re-signing the rest at a
@@ -672,7 +699,7 @@ server can show a controller a false state, never change the panel's.
 | Pairing window | 5 minutes, one use, 3 tries |
 | Guests | 2 at a time, 60 s each |
 | Guest slot `g` | assigned 1 to 255; read 0 to 2^31 - 1 (to 255 up to 1.1.0-beta.4) |
-| A Formula added by remote | 32 KB of source, 8 KB compiled, 384 B a part; 16 adds a day per controller key (32 in all), and as many "already there" answers; 128 Formulas on the card; one add in 2 s per key, 1 s per panel |
+| A Formula added by remote | 32 KB of source (the compiler's and the editor's own cap; at 384 B a part the largest add is 107 parts; the landing hashes the source back from the card in 512 B pieces, never whole in RAM), 8 KB compiled, 384 B a part; 64 adds a day per controller key (128 in all), and as many "already there" answers; 128 Formulas on the card; one add's card read in 2 s per key, 1 s per panel. `make gallery-check` fails if any project Formula is past one of these |
 | `formulas` | a listing's first page one in 5 s per panel; 8 pages a listing |
 
 ## 10. Test vectors and mocks

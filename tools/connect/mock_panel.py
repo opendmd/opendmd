@@ -101,7 +101,7 @@ class Panel:
         self.abi = odc.GALLERY_ABI
         self.files: dict[str, tuple[bytes, bytes]] = {}
         self.add: dict | None = None
-        self.add_started: list[float] = []
+        self.add_started: list[tuple[bytes, float]] = []
 
     async def register(self, http: aiohttp.ClientSession):
         async with http.post(f"{self.server}/v1/register", data=f'{{"v":{odc.VERSION},"secret_hash":"{odc.sha256(self.secret).hex()}"}}') as r:
@@ -142,12 +142,14 @@ class Panel:
             target = st
             break
         if target is None:
-            raise odc.Bad("quota")
+            raise odc.Bad("quota", why="names")
         now = time.monotonic()
-        self.add_started = [t for t in self.add_started if now - t < odc.ADD_DAY]
-        if len(self.add_started) >= odc.ADD_DAY_ADDS:
-            raise odc.Bad("quota")
-        self.add_started.append(now)
+        self.add_started = [(x, t) for x, t in self.add_started if now - t < odc.ADD_DAY]
+        if sum(1 for x, _ in self.add_started if x == k) >= odc.ADD_DAY_ADDS:
+            raise odc.Bad("quota", why="day")
+        if len(self.add_started) >= odc.ADD_PANEL_DAY_ADDS:
+            raise odc.Bad("quota", why="panel-day")
+        self.add_started.append((k, now))
         self.add = {"k": k, "a": a, "target": target, "next": 0, "buf": b"", "at": now}
         return {"next": 0}
 
@@ -401,7 +403,9 @@ class Panel:
                 return
             r = self.formulas_page(a.get("after"))
             if r is None:
-                await self.send(odc.Refusal("rate", k, n).ack())
+                # (With the wait until a first page would go, as the firmware.)
+                wait = self.formulas_every - (time.monotonic() - (self.formulas_first_at or 0))
+                await self.send(odc.Refusal("rate", k, n, {"retry_ms": max(0, int(wait * 1000))}).ack())
                 return
         elif c == "controllers":
             r = [{"k": x.k.hex(), "label": x.label, "f": x.flags, "added": x.added, "added_by": x.added_by.hex() if x.added_by else None, "last_s": None} for x in self.keys.values()]
@@ -422,7 +426,7 @@ class Panel:
             try:
                 r = self.on_add(k, a) if c == "formula-add" else self.on_part(k, a)
             except odc.Bad as e:
-                await self.send(odc.Refusal(str(e), k, n).ack())
+                await self.send(odc.Refusal(str(e), k, n, e.extra).ack())
                 return
         elif c == "send":
             try:

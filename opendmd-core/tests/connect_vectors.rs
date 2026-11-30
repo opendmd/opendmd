@@ -450,7 +450,10 @@ fn build() -> Value {
             "ok_with_result": proto::ack_ok(&key_id(&a_pub), 2, Some("{\"paused\":true}")),
             "err": proto::ack_err(&key_id(&a_pub), Some(3), Refusal::Replay),
             "err_without_n": proto::ack_err(&key_id(&a_pub), None, Refusal::BadSig),
+            "err_quota_why": proto::ack_err(&key_id(&a_pub), Some(4), Refusal::QuotaOf(proto::Why::CardFull)),
+            "err_rate_retry": proto::ack_err(&key_id(&a_pub), Some(5), Refusal::RateFor(1250)),
         },
+        "formula_add": formula_add_limits(),
         "formula_lists": formula_lists(),
         "signature_check": {
             "note": "Ed25519 (RFC 8032) over the cmd domain then the body; a sanity line for a new implementation",
@@ -514,6 +517,23 @@ fn vectors_are_pinned() {
     }
     let pinned = std::fs::read_to_string(PATH).expect("tests/connect-vectors.json (CONNECT_VECTORS=write makes it)");
     assert!(pinned == got, "the core no longer makes tests/connect-vectors.json: a protocol change? (CONNECT_VECTORS=write, then review the diff)");
+}
+
+/// A remote Formula add's limits (5.7), for the other implementations.
+#[cfg(feature = "connect-formula-add")]
+fn formula_add_limits() -> serde_json::Value {
+    use opendmd_core::connect::fadd;
+    use proto::Why;
+    serde_json::json!({
+        "max_stem": fadd::MAX_STEM, "max_source": fadd::MAX_SOURCE, "min_psb": fadd::MIN_PSB, "max_psb": fadd::MAX_PSB, "max_part": fadd::MAX_PART,
+        "day_adds": fadd::DAY_ADDS, "panel_day_adds": fadd::PANEL_DAY_ADDS, "there_day": fadd::THERE_DAY, "panel_there_day": fadd::PANEL_THERE_DAY,
+        "max_formulas": fadd::MAX_FORMULAS, "life_s": fadd::LIFETIME.as_secs(),
+        "why": [Why::Day.code(), Why::PanelDay.code(), Why::CardFull.code(), Why::Names.code()],
+    })
+}
+#[cfg(not(feature = "connect-formula-add"))]
+fn formula_add_limits() -> serde_json::Value {
+    serde_json::Value::Null
 }
 
 /// The pinned file read back as another implementation would: every case

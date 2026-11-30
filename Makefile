@@ -583,9 +583,9 @@ gallery-check: gallery-out
 	@$(MAKE) --no-print-directory gallery-check-only
 gallery-check-only:
 	@echo "==> The gallery's signatures ($(WEB)/formulas/signatures.json) by the firmware's verifier (opendmd-core src/gallery_sig_set.rs)"
-	@cd $(CORE) && GALLERY_OUT=$(GALLERY_OUT) RUSTUP_TOOLCHAIN=stable cargo test -q --features gallery-sig --lib gallery_sig::set -- --nocapture > $(GALLERY_OUT).check.log 2>&1; \
-	  grep -oE 'GALLERY (SIGNED|UNSIGNED): .*|^test result.*|panicked.*' $(GALLERY_OUT).check.log; \
-	  grep -q '^test result: ok' $(GALLERY_OUT).check.log && grep -qE 'GALLERY (SIGNED|UNSIGNED): ' $(GALLERY_OUT).check.log || { cat $(GALLERY_OUT).check.log; exit 1; }
+	@cd $(CORE) && GALLERY_OUT=$(GALLERY_OUT) RUSTUP_TOOLCHAIN=stable cargo test -q --features gallery-sig,connect-formula-add --lib gallery_sig::set -- --nocapture > $(GALLERY_OUT).check.log 2>&1; \
+	  grep -oE 'GALLERY (SIGNED|UNSIGNED|FITS): .*|^test result.*|panicked.*' $(GALLERY_OUT).check.log; \
+	  grep -q '^test result: ok' $(GALLERY_OUT).check.log && grep -qE 'GALLERY (SIGNED|UNSIGNED): ' $(GALLERY_OUT).check.log && grep -q 'GALLERY FITS: ' $(GALLERY_OUT).check.log || { cat $(GALLERY_OUT).check.log; exit 1; }
 	@echo "==> The gallery's signatures again, in Python (tools/gallery-sign.py verify)"
 	uv run --locked --quiet tools/gallery-sign.py verify --formulas $(GALLERY_OUT)
 

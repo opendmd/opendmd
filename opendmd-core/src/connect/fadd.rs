@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use super::json::Value;
 use super::keys::KeyId;
-use super::proto::Refusal;
+use super::proto::{Refusal, Why};
+use std::ops::Range;
 pub use crate::gallery_sig::Signed;
 
 /// A stem an add may name: the web app's save rule (`[a-z0-9-]`, 1 to 40,
@@ -40,15 +41,18 @@ pub const MAX_PSB: u32 = 8 * 1024;
 pub const MAX_PART: usize = 384;
 /// Adds one key may start in a day of uptime, and all keys together
 /// ([`Adds`], in RAM: a restart starts it again, and nothing remote can
-/// restart a panel). It bounds abandoned adds' part files; what may land is
-/// bounded by the signature.
-pub const DAY_ADDS: usize = 16;
-pub const PANEL_DAY_ADDS: usize = 32;
+/// restart a panel): room for the whole gallery (40 Formulas) in one
+/// sitting, from one controller. What may land is bounded by the
+/// signature and the card's [`MAX_FORMULAS`]; these bound the card writes
+/// (at most 128 adds' part files a day, each at most 40 KB: some 5 MB a
+/// day, the worst case, and each abandoned add's removed) and the passes.
+pub const DAY_ADDS: usize = 64;
+pub const PANEL_DAY_ADDS: usize = 128;
 pub const DAY: Duration = Duration::from_secs(24 * 3600);
 /// "Already there" answers (a directory pass and up to nine source hashes
 /// each) one key may have in a day of uptime, and all keys together.
-pub const THERE_DAY: usize = 16;
-pub const PANEL_THERE_DAY: usize = 32;
+pub const THERE_DAY: usize = 64;
+pub const PANEL_THERE_DAY: usize = 128;
 /// A held add's whole life, from its start, however often it is sent
 /// again: 5 minutes (the largest gallery Formula takes some 10 s; a resume
 /// works within it), so one key cannot hold the panel's one add slot for
@@ -479,15 +483,18 @@ impl Adds {
     /// in all). Nothing is counted here: [`note_read`](Self::note_read)
     /// and [`begin`](Self::begin) do, once the card is read.
     pub fn pre(&mut self, k: KeyId, args: &AddArgs, now: Duration) -> Result<Pre, Refusal> {
-        let rated = self.last_read(&k).is_some_and(|t| now.saturating_sub(t) < ADD_EVERY)
-            || self.panel_read.is_some_and(|t| now.saturating_sub(t) < PANEL_ADD_EVERY);
+        // (`rate` says how long until a card read would go.)
+        let left = |at: Option<Duration>, every: Duration| at.map_or(Duration::ZERO, |t| every.saturating_sub(now.saturating_sub(t)));
+        let wait = left(self.last_read(&k), ADD_EVERY).max(left(self.panel_read, PANEL_ADD_EVERY));
+        let rated = !wait.is_zero();
+        let rate = Refusal::RateFor(wait.as_millis() as u32);
         let live = self.held.as_ref().is_some_and(|h| self.live(h, now));
         if let Some(h) = self.held.as_ref().filter(|h| live && h.k == k && &h.args == args) {
             // (Its checks tried again, with all the bytes in: a card read,
             // rated too. Sent again, it is never made younger.)
             let whole = !h.landed && h.next == h.args.total();
             if whole && rated {
-                return Err(Refusal::Rate);
+                return Err(rate);
             }
             let p = if h.landed { Pre::Landed { stem: h.target.clone() } } else { Pre::Resume { next: h.next } };
             if whole {
@@ -496,7 +503,7 @@ impl Adds {
             return Ok(p);
         }
         if rated {
-            return Err(Refusal::Rate);
+            return Err(rate);
         }
         // (A landed add holds nothing; a live one of another key does.)
         if self.held.as_ref().is_some_and(|h| live && h.k != k && !h.landed) {
@@ -504,8 +511,11 @@ impl Adds {
         }
         self.day_room(k, now)?;
         self.there.retain(|&(_, t)| now.saturating_sub(t) < DAY);
-        if self.there.len() >= PANEL_THERE_DAY || self.there.iter().filter(|(x, _)| *x == k).count() >= THERE_DAY {
-            return Err(Refusal::Quota);
+        if self.there.iter().filter(|(x, _)| *x == k).count() >= THERE_DAY {
+            return Err(Refusal::QuotaOf(Why::Day));
+        }
+        if self.there.len() >= PANEL_THERE_DAY {
+            return Err(Refusal::QuotaOf(Why::PanelDay));
         }
         Ok(Pre::New)
     }
@@ -529,8 +539,11 @@ impl Adds {
 
     fn day_room(&mut self, k: KeyId, now: Duration) -> Result<(), Refusal> {
         self.started.retain(|&(_, t)| now.saturating_sub(t) < DAY);
-        if self.started.len() >= PANEL_DAY_ADDS || self.started.iter().filter(|(x, _)| *x == k).count() >= DAY_ADDS {
-            return Err(Refusal::Quota);
+        if self.started.iter().filter(|(x, _)| *x == k).count() >= DAY_ADDS {
+            return Err(Refusal::QuotaOf(Why::Day));
+        }
+        if self.started.len() >= PANEL_DAY_ADDS {
+            return Err(Refusal::QuotaOf(Why::PanelDay));
         }
         Ok(())
     }
@@ -582,32 +595,16 @@ impl Adds {
     /// A part from `k`: strictly at `next`, inside the stream. With no add
     /// held at all: `NotAllowed` (no add was admitted).
     pub fn part(&mut self, k: KeyId, id: u32, off: u32, data: &[u8], now: Duration) -> Result<Progress, Refusal> {
-        if self.held.is_none() {
-            return Err(Refusal::NotAllowed);
+        let runs = self.part_runs(k, id, off, data.len(), now)?;
+        let Some(h) = self.held.as_mut() else { return Err(Refusal::NotAllowed) };
+        for (which, _, range) in &runs {
+            match which {
+                Part::Source => h.src.update(&data[range.clone()]),
+                Part::Psb => h.psb.update(&data[range.clone()]),
+            }
         }
-        let live = self.held.as_ref().is_some_and(|h| self.live(h, now));
-        let h = self.held.as_mut().filter(|h| live && h.args.id == id && !h.landed).ok_or(Refusal::BadArg)?;
-        if h.k != k {
-            return Err(Refusal::NotAllowed);
-        }
+        let b = off + data.len() as u32;
         let total = h.args.total();
-        if off != h.next || u64::from(off) + data.len() as u64 > u64::from(total) {
-            return Err(Refusal::BadArg);
-        }
-        let src = h.args.src_size;
-        let mut runs = Vec::new();
-        let (a, b) = (off, off + data.len() as u32);
-        if a < src {
-            let end = b.min(src);
-            h.src.update(&data[..(end - a) as usize]);
-            runs.push((Part::Source, a, 0..(end - a) as usize));
-        }
-        if b > src {
-            let start = a.max(src);
-            let from = (start - a) as usize;
-            h.psb.update(&data[from..]);
-            runs.push((Part::Psb, start - src, from..data.len()));
-        }
         h.next = b;
         h.at = now;
         let mut complete = false;
@@ -620,6 +617,35 @@ impl Adds {
             complete = true;
         }
         Ok(Progress { runs, next: b, complete })
+    }
+
+    /// Where a part of `len` bytes at `off` goes (each run: which file, its
+    /// offset in that file, the part's range), if it may: checked as
+    /// [`part`](Self::part) checks it, and nothing changed, so the bytes
+    /// can be written first and the part taken ([`part`](Self::part)) only
+    /// once they are: a write that fails leaves the add where it was.
+    pub fn part_runs(&self, k: KeyId, id: u32, off: u32, len: usize, now: Duration) -> Result<Vec<(Part, u32, Range<usize>)>, Refusal> {
+        let Some(h) = self.held.as_ref() else { return Err(Refusal::NotAllowed) };
+        if !(self.live(h, now) && h.args.id == id && !h.landed) {
+            return Err(Refusal::BadArg);
+        }
+        if h.k != k {
+            return Err(Refusal::NotAllowed);
+        }
+        if off != h.next || u64::from(off) + len as u64 > u64::from(h.args.total()) {
+            return Err(Refusal::BadArg);
+        }
+        let src = h.args.src_size;
+        let mut runs = Vec::new();
+        let (a, b) = (off, off + len as u32);
+        if a < src {
+            runs.push((Part::Source, a, 0..(b.min(src) - a) as usize));
+        }
+        if b > src {
+            let start = a.max(src);
+            runs.push((Part::Psb, start - src, (start - a) as usize..len));
+        }
+        Ok(runs)
     }
 
     /// The held add, if it is `k`'s `id` with all its bytes in, and the
@@ -834,8 +860,8 @@ mod tests {
         assert_eq!(MAX_SOURCE as usize, opendmd_psi::MAX_SOURCE);
     }
 
-    /// "Already there" answers cost a directory pass each: 16 a day per
-    /// key, 32 in all; the read list keeps only reads within the rate.
+    /// "Already there" answers cost a directory pass each: 64 a day per
+    /// key, 128 in all; the read list keeps only reads within the rate.
     #[test]
     fn already_there_answers_are_counted() {
         let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
@@ -846,8 +872,9 @@ mod tests {
             adds.note_read(K, t(10 + 3 * i));
             adds.note_there(K, t(10 + 3 * i));
         }
-        assert_eq!(adds.pre(K, &a, t(200)), Err(Refusal::Quota), "K's 17th already-there");
-        assert_eq!(adds.pre(K2, &a, t(200)), Ok(Pre::New), "K2 has its own");
+        let after = 20 + 3 * THERE_DAY as u64;
+        assert_eq!(adds.pre(K, &a, t(after)), Err(Refusal::QuotaOf(Why::Day)), "K's 65th already-there");
+        assert_eq!(adds.pre(K2, &a, t(after)), Ok(Pre::New), "K2 has its own");
         assert!(adds.reads.len() <= 1, "old reads pruned: {}", adds.reads.len());
         assert_eq!(adds.pre(K, &a, t(10 + 24 * 3600)), Ok(Pre::New), "a day later");
     }
@@ -870,15 +897,15 @@ mod tests {
         for i in 0..DAY_ADDS as u32 {
             assert_eq!(go(&mut adds, K, 1 + i), Ok(Pre::New));
         }
-        assert_eq!(go(&mut adds, K, 99), Err(Refusal::Quota), "K's 17th");
+        assert_eq!(go(&mut adds, K, 999), Err(Refusal::QuotaOf(Why::Day)), "K's 65th");
         for i in 0..DAY_ADDS as u32 {
-            assert_eq!(go(&mut adds, K2, 100 + i), Ok(Pre::New), "K2 has its own 16");
+            assert_eq!(go(&mut adds, K2, 1000 + i), Ok(Pre::New), "K2 has its own 64");
         }
-        assert_eq!(go(&mut adds, [9; 8], 200), Err(Refusal::Quota), "the panel's 32");
+        assert_eq!(go(&mut adds, [9; 8], 2000), Err(Refusal::QuotaOf(Why::PanelDay)), "the panel's 128");
         // A refused begin keeps the held add.
         let held = adds.held.as_ref().map(|h| h.args.id);
         let b = AddArgs { id: 300, ..args(&src, &psb, "x") };
-        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(now + 10)), Err(Refusal::Quota));
+        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(now + 10)), Err(Refusal::QuotaOf(Why::Day)));
         assert_eq!(adds.held.as_ref().map(|h| h.args.id), held);
         // `pre` alone reads nothing: no rate spent.
         let mut r = Adds::default();
@@ -886,7 +913,7 @@ mod tests {
             assert_eq!(r.pre(K, &AddArgs { id: 500 + i, ..args(&src, &psb, "x") }, t(1)), Ok(Pre::New));
         }
         r.note_read(K, t(1));
-        assert_eq!(r.pre(K, &args(&src, &psb, "x"), t(2)), Err(Refusal::Rate));
+        assert_eq!(r.pre(K, &args(&src, &psb, "x"), t(2)), Err(Refusal::RateFor(1000)), "1 s left of the key's 2");
     }
 
     /// An add is held only with a signature over exactly its bytes, and a
@@ -957,8 +984,8 @@ mod tests {
         // key's within 1 s of the panel's last read.
         let mut b = a.clone();
         b.id = 9;
-        assert_eq!(adds.pre(K, &b, t(1)), Err(Refusal::Rate), "the key's 2 s");
-        assert_eq!(adds.pre(K2, &args(&src, &psb, "y"), Duration::from_millis(500)), Err(Refusal::Rate), "the panel's 1 s");
+        assert_eq!(adds.pre(K, &b, t(1)), Err(Refusal::RateFor(1000)), "the key's 2 s");
+        assert_eq!(adds.pre(K2, &args(&src, &psb, "y"), Duration::from_millis(500)), Err(Refusal::RateFor(500)), "the panel's 1 s");
         // Another key while it is held: busy.
         assert_eq!(start(&mut adds, K2, args(&src, &psb, "y"), t(3)), Err(Refusal::Busy));
         // The same key's other add replaces it.
@@ -983,11 +1010,11 @@ mod tests {
         assert_eq!(adds.part(K, 7, 0, &src[..5], t(10 + 600)), Err(Refusal::BadArg), "a stale add takes no part");
     }
 
-    /// 16 adds may start in a day of uptime (in RAM); the 17th is quota,
+    /// 64 adds may start in a day of uptime (in RAM); the 65th is quota,
     /// until the first of them is a day old. Refusals before `begin` (the
     /// rate, the same Formula already there) start nothing.
     #[test]
-    fn sixteen_adds_a_day_of_uptime() {
+    fn a_days_adds_of_uptime() {
         let (src, psb) = (vec![1u8; 100], vec![2u8; 100]);
         let mut adds = Adds::default();
         let go = |adds: &mut Adds, id: u32, now: u64| {
@@ -998,15 +1025,36 @@ mod tests {
         for i in 0..DAY_ADDS as u32 {
             assert_eq!(go(&mut adds, i + 1, 10 + 10 * u64::from(i)), Ok(Pre::New), "{i}");
         }
-        assert_eq!(go(&mut adds, 99, 200), Err(Refusal::Quota), "the 17th of the day");
-        assert_eq!(go(&mut adds, 99, 10 + 24 * 3600 - 3), Err(Refusal::Quota), "just before the first is a day old");
-        assert_eq!(go(&mut adds, 100, 10 + 24 * 3600 + 1), Ok(Pre::New), "the first a day old: room for one");
-        assert_eq!(go(&mut adds, 101, 10 + 24 * 3600 + 4), Err(Refusal::Quota));
+        assert_eq!(go(&mut adds, 999, 20 + 10 * DAY_ADDS as u64), Err(Refusal::QuotaOf(Why::Day)), "the 65th of the day");
+        assert_eq!(go(&mut adds, 999, 10 + 24 * 3600 - 3), Err(Refusal::QuotaOf(Why::Day)), "just before the first is a day old");
+        assert_eq!(go(&mut adds, 1000, 10 + 24 * 3600 + 1), Ok(Pre::New), "the first a day old: room for one");
+        assert_eq!(go(&mut adds, 1001, 10 + 24 * 3600 + 4), Err(Refusal::QuotaOf(Why::Day)));
         // `pre` alone counts nothing (a Formula found already there never begins).
         let mut r = Adds::default();
         for i in 0..40u32 {
             assert_eq!(r.pre(K, &AddArgs { id: 500 + i, ..args(&src, &psb, "x") }, t(1000 + u64::from(i) * 3)), Ok(Pre::New));
         }
+    }
+
+    /// A part's runs are checked with nothing changed: a part whose write
+    /// failed is not taken, and the same part again goes on from there (the
+    /// add kept, its resume no new add).
+    #[test]
+    fn a_part_not_written_is_not_taken() {
+        let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
+        let a = args(&src, &psb, "x");
+        let mut adds = Adds::default();
+        start(&mut adds, K, a.clone(), t(0)).unwrap();
+        let runs = adds.part_runs(K, 7, 0, 15, t(1)).unwrap();
+        assert_eq!(runs, vec![(Part::Source, 0, 0..10), (Part::Psb, 0, 10..15)]);
+        // (The write failed: nothing taken.)
+        assert_eq!(adds.pre(K, &a, t(5)), Ok(Pre::Resume { next: 0 }));
+        let both = [src.clone(), psb.clone()].concat();
+        assert_eq!(adds.part(K, 7, 0, &both[..15], t(5)).map(|p| p.next), Ok(15));
+        assert_eq!(adds.part_runs(K, 7, 0, 5, t(5)), Err(Refusal::BadArg), "not at next");
+        assert_eq!(adds.part_runs(K2, 7, 15, 5, t(5)), Err(Refusal::NotAllowed));
+        assert!(adds.part(K, 7, 15, &both[15..], t(6)).unwrap().complete);
+        assert_eq!(adds.started.len(), 1, "one add started");
     }
 
     /// A whole add's checks tried again: one in 2 s, as a new add.
@@ -1018,7 +1066,7 @@ mod tests {
         start(&mut adds, K, a.clone(), t(0)).unwrap();
         adds.part(K, 7, 0, &[src.clone(), psb.clone()].concat(), t(1)).unwrap();
         assert_eq!(adds.pre(K, &a, t(3)), Ok(Pre::Resume { next: 10 }));
-        assert_eq!(adds.pre(K, &a, t(3)), Err(Refusal::Rate), "again at once");
+        assert_eq!(adds.pre(K, &a, t(3)), Err(Refusal::RateFor(2000)), "again at once");
         assert_eq!(adds.pre(K, &a, t(6)), Ok(Pre::Resume { next: 10 }));
     }
 }

@@ -314,6 +314,38 @@ pub enum Refusal {
     /// Not a command frame at all: dropped, no `ack` (there is no key id
     /// to answer).
     BadFrame,
+    /// `quota`, saying which (a remote Formula add's, 5.7: `"why"` in its
+    /// `ack`).
+    QuotaOf(Why),
+    /// `rate`, with how long until the same command would go (ms: the
+    /// `ack`'s `"retry_ms"`): `formulas`'s first page (5.6), a Formula
+    /// add's card-read rate (5.7).
+    RateFor(u32),
+}
+
+/// Which `quota` a Formula add met (5.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The controller key's adds (or "already there" answers) in the last
+    /// day of uptime.
+    Day,
+    /// The panel's, all keys together.
+    PanelDay,
+    /// The card has its 128 Formulas.
+    CardFull,
+    /// The stem and its `-2` … `-9` are all taken by other Formulas.
+    Names,
+}
+
+impl Why {
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::Day => "day",
+            Why::PanelDay => "panel-day",
+            Why::CardFull => "card-full",
+            Why::Names => "names",
+        }
+    }
 }
 
 impl Refusal {
@@ -332,6 +364,8 @@ impl Refusal {
             Refusal::NoCard => "no-card",
             Refusal::Rate => "rate",
             Refusal::BadFrame => "bad-frame",
+            Refusal::QuotaOf(_) => "quota",
+            Refusal::RateFor(_) => "rate",
         }
     }
 }
@@ -1018,6 +1052,11 @@ impl FormulasRate {
         true
     }
 
+    /// How long until a first page would go (ms; 0: now).
+    pub fn retry_ms(&self, now: Duration) -> u32 {
+        self.last_first.map_or(0, |t| FORMULAS_EVERY.saturating_sub(now.saturating_sub(t)).as_millis() as u32)
+    }
+
     /// The page just answered said `next` (none: the listing is done).
     #[cfg_attr(target_arch = "xtensa", optimize(size))]
     pub fn answered(&mut self, next: Option<&str>, now: Duration) {
@@ -1043,9 +1082,15 @@ pub fn ack_ok(k: &KeyId, n: u64, r: Option<&str>) -> String {
 /// `ack` for a refused one (`n` left out when it could not be read).
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 pub fn ack_err(k: &KeyId, n: Option<u64>, err: Refusal) -> String {
+    // (Additive: a client that knows only `err` reads it as before.)
+    let more = match err {
+        Refusal::QuotaOf(w) => format!(r#","why":"{}""#, w.code()),
+        Refusal::RateFor(ms) => format!(r#","retry_ms":{ms}"#),
+        _ => String::new(),
+    };
     match n {
-        Some(n) => format!(r#"{{"t":"ack","k":"{}","n":{n},"err":"{}"}}"#, hex(k), err.code()),
-        None => format!(r#"{{"t":"ack","k":"{}","err":"{}"}}"#, hex(k), err.code()),
+        Some(n) => format!(r#"{{"t":"ack","k":"{}","n":{n},"err":"{}"{more}}}"#, hex(k), err.code()),
+        None => format!(r#"{{"t":"ack","k":"{}","err":"{}"{more}}}"#, hex(k), err.code()),
     }
 }
 
@@ -1478,6 +1523,9 @@ mod tests {
         let mut r = FormulasRate::default();
         assert!(r.take(None, t(0)));
         assert!(!r.take(None, t(1000)), "a second first page within 5 s");
+        assert_eq!(r.retry_ms(t(1000)), 4000, "its wait");
+        assert_eq!(ack_err(&[1; 8], Some(3), Refusal::RateFor(4000)), r#"{"t":"ack","k":"0101010101010101","n":3,"err":"rate","retry_ms":4000}"#);
+        assert_eq!(ack_err(&[1; 8], None, Refusal::QuotaOf(Why::Names)), r#"{"t":"ack","k":"0101010101010101","err":"quota","why":"names"}"#);
         r.answered(Some("b"), t(1000));
         // The listing's next pages are free, up to 8 in all, but only with
         // the `next` it gave.

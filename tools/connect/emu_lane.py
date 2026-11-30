@@ -1510,7 +1510,7 @@ class Lane:
         during a held add; a LAN save of the target stem mid-add; the held
         add's absolute life; a landing whose dating fails, and the signed
         re-add that puts its .psb back; a flood of garbage signatures from two
-        keys for 60 s; a taken stem (-2); the same Formula twice; the 17th
+        keys for 60 s; a taken stem (-2); the same Formula twice; the 65th
         add of a key's day (quota)."""
         import hashlib
         import nacl.signing
@@ -1731,16 +1731,30 @@ class Lane:
         io1 = await self.card_io()
         self.expect(r and r.get("err") in ("not-allowed", "bad-arg") and io0 == io1, "red: a part for no add under way (the last one landed): refused, no card I/O", f"{json.dumps(r)}, {io0} -> {io1}")
         await self.flood(cmd, pe, psrc, ppsb)
-        # Fill A's day: 16 adds started by one key; its 17th is quota.
-        r, n = None, 0
-        while self.adds_started < 16 and n < len(fill):
-            s2, p2, e2 = self.published(fill[n])
-            r = await self.send_add(cmd, self.add_args(fill[n], s2, p2, e2, 50 + n), s2, p2)
-            self.expect(r and (r.get("r") or {}).get("done"), f"formula-add {fill[n]} (add {self.adds_started} of A's day)", json.dumps(r))
-            n += 1
-        s2, p2, e2 = self.published(fill[n])
-        r = await self.send_add(cmd, self.add_args(fill[n], s2, p2, e2, 99), s2, p2, parts=False)
-        self.expect(self.adds_started == 16 and r and r.get("err") == "quota", f"the 17th add key A started in a day: quota ({fill[n]})", json.dumps(r))
+        # Fill A's day: 64 adds started by one key (odc.ADD_DAY_ADDS); its
+        # 65th is quota, why "day". Past the fill list, the gallery's
+        # smallest others again and again, each removed on the LAN once it
+        # landed, so the next is a new add.
+        early_set = set(early) | set(fill)
+        cyc = sorted((x for x in self.sigs if x not in early_set), key=lambda x: sum(map(len, self.published(x)[:2])))[:4]
+        r, n, k_ = None, 0, 0
+        while self.adds_started < odc.ADD_DAY_ADDS and k_ < 3 * odc.ADD_DAY_ADDS:
+            stem = fill[n] if n < len(fill) else cyc[k_ % len(cyc)]
+            s2, p2, e2 = self.published(stem)
+            r = await self.send_add(cmd, self.add_args(stem, s2, p2, e2, 50 + n + k_), s2, p2)
+            if not (r and (r.get("r") or {}).get("done")):
+                self.expect(False, f"formula-add {stem} (add {self.adds_started} of A's day)", json.dumps(r))
+            if n < len(fill):
+                n += 1
+            else:
+                k_ += 1
+                for e_ in (".psi", ".psb"):
+                    await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{stem}{e_}"))
+        self.expect(self.adds_started == odc.ADD_DAY_ADDS, f"key A's day filled: {self.adds_started} adds started ({n} kept, {k_} added and removed again)", "")
+        stem = cyc[k_ % len(cyc)]
+        s2, p2, e2 = self.published(stem)
+        r = await self.send_add(cmd, self.add_args(stem, s2, p2, e2, 999), s2, p2, parts=False)
+        self.expect(r and r.get("err") == "quota" and r.get("why") == "day", f"the 65th add key A started in a day: quota, why day ({stem})", json.dumps(r))
         self.landed_small = fill[:n]
         su = ((await self.status()).get("connect") or {}).get("stack_unused")
         self.report["stack_unused_after_add"] = su
@@ -1890,6 +1904,17 @@ class Lane:
                     f"last part {json.dumps(r1)}, upload {result.get('answer')!r}, {json.dumps(r)}, changed {bool(saw)}, psi {len(got_i or b'')} B, psb {b_code}, parts {parts}")
         for path in (f"/formulas/{x_}.psi", f"/formulas/{x_}.psb", f"/formulas/{y_}.psi"):
             await self.http("DELETE", "/api/files" + urllib.parse.quote(path))
+        # 4. The stem and its -2 ... -9 all taken by other Formulas: quota,
+        # why "names" (nothing begun).
+        names = [y_] + [f"{y_}-{i}" for i in range(2, 10)]
+        puts = [await asyncio.to_thread(self._put_bytes, f"/formulas/{st}.psi", f'name "Mine {i}"\ngray(x)\n'.encode()) for i, st in enumerate(names)]
+        before = self.adds_started
+        r = await self.send_add(cmd, self.add_args(y_, ys, yp, ye, 34), ys, yp, parts=False)
+        self.expect(all(c == 200 for c in puts) and r and r.get("err") == "quota" and r.get("why") == "names" and self.adds_started == before,
+                    "the stem and its -2 ... -9 taken by the owner's Formulas: quota, why names, no add begun", f"{puts}, {json.dumps(r)}")
+        for st in names:
+            for e_ in (".psi", ".psb"):
+                await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{st}{e_}"))
 
     async def flood(self, cmd, pe, psrc, ppsb):
         """Two keys (B and C) at their full command rate
@@ -2079,7 +2104,7 @@ class Lane:
             # Its own rate: a second listing at once is `rate`; a page after a
             # stem lists only the stems after it; unknown arguments are bad-arg.
             r = await cmd("formulas")
-            self.expect(r and r.get("err") == "rate", "formulas: a second listing within 5 s: rate", json.dumps(r))
+            self.expect(r and r.get("err") == "rate" and 0 < (r.get("retry_ms") or 0) <= 5000, "formulas: a second listing within 5 s: rate, with its wait (retry_ms)", json.dumps(r))
             await asyncio.sleep(5.5)
             r = await cmd("formulas", {"after": "lane-ramp"})
             pg = (r or {}).get("r") or {}

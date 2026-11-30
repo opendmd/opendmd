@@ -306,7 +306,7 @@ async def main():
         r2 = await a.command("formulas")
         nxt = ((r1 or {}).get("r") or {}).get("next")
         r3 = await a.command("formulas", {"after": nxt})
-        ok(r1.get("ok") and r2.get("err") == "rate" and r3 and r3.get("ok"), "formulas' rate: a second listing within 5 s is rate; the first's next page is free")
+        ok(r1.get("ok") and r2.get("err") == "rate" and 0 < (r2.get("retry_ms") or 0) <= 5000 and r3 and r3.get("ok"), f"formulas' rate: a second listing within 5 s is rate, with its wait ({r2.get('retry_ms')} ms); the first's next page is free")
         panel.formulas_every = 0
         # --- Formulas added by remote (5.7): the gallery's own signed Formulas --------
         import hashlib
@@ -375,10 +375,14 @@ async def main():
         await asyncio.sleep(0.3)
         r2 = await a.command("formula-part", {"id": 17, "off": 0, "data": odc.b64url(rsrc[:odc.ADD_MAX_PART])})
         ok(r and r.get("ok") and r1.get("ok") and r2.get("err") == "bad-arg", f"red: a part again (a replay past the counter): not at next, bad-arg ({r1}, {r2})")
-        panel.add_started = [time.monotonic()] * odc.ADD_DAY_ADDS
+        panel.add_started = [(a.k, time.monotonic())] * odc.ADD_DAY_ADDS
         wsrc, wpsb, we = published("rain")
         r = await add(fargs("rain", wsrc, wpsb, we, 18), wsrc + wpsb, parts=False)
-        ok(r and r.get("err") == "quota", "the 17th add started in a day: quota")
+        ok(r and r.get("err") == "quota" and r.get("why") == "day", f"the key's 65th add started in a day: quota, why day ({r})")
+        panel.add_started = [(bytes(8), time.monotonic())] * odc.ADD_PANEL_DAY_ADDS
+        await asyncio.sleep(2.2)
+        r = await add(fargs("rain", wsrc, wpsb, we, 19), wsrc + wpsb, parts=False)
+        ok(r and r.get("err") == "quota" and r.get("why") == "panel-day", f"the panel's 129th: quota, why panel-day ({r})")
         panel.add_started = []
         panel.card_formulas = [("my-road", "My road"), ("den-clock", "Den clock")]
         panel.formulas_cmd = False
