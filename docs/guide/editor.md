@@ -192,7 +192,12 @@ preview.
 In your web app, the buttons under the code are these.
 
 - **Save** (Ctrl+S) keeps it under its name, on your panel when it has a
-  card and in this browser otherwise.
+  card and in this browser otherwise. If you changed the name of one you
+  had saved, it asks: **Save as new** makes a new Formula and leaves the
+  old one as it was; **Rename** keeps the same one under the new name, so
+  playlists, the look and start-up still use it.
+- **Save a copy** saves one of yours again as a new Formula, numbered
+  ("Dusk 2"), and goes on with the copy.
 - **Show on panel** (Ctrl+Enter) plays it on the panel and keeps it there
   until you change it. It is there when the web app is your display's own.
 - **Add to playlist…** puts it in one of your playlists.

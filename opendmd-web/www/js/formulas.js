@@ -425,6 +425,9 @@ async function arrived(f) {
   for (const k of 'abc') if (f[k] != null) vals[k] = f[k];
   const had = mine().find((x) => x.src === src || x.src === f.src);
   if (had) { toast(`“${name}” is already under Your formulas`, 'ok'); return { ...had, ...vals }; }
+  // (Another text with a name one of yours has: numbered, its name line to match, never two of one name.)
+  const nm = freeName(name, namesBut(null)), ns = nm !== name && T(() => P.declare(src, 'name', 0, `name "${declText(nm, MAX_NAME)}"`), '');
+  if (ns && ctlOf({ src: ns })?.name === declText(nm, MAX_NAME)) return arrived({ ...f, name: nm, src: ns });
   const rec = await S.put({ name, src, ...vals });
   toast(`“${name}” is saved ${S.onCard() ? 'on your panel' : 'in this browser'}, under Your formulas`, 'ok');
   return rec;
@@ -460,6 +463,45 @@ function ask(text, [y, yes], [n, no], at, cls = '.danger') {
   popup(h('div.menu', { id: 'psi-ask', role: 'alertdialog', 'aria-label': text }, h('p', { style: 'margin:4px 8px' }, text), b(y, yes, cls), b(n, no)), r.left, r.bottom + 4);
 }
 const unsaved = () => { const d = B.draft || stored(); return dirty(d) && d; };
+// A choice asked by `at` (a small prompt, announced; its first button focused): the button's index, or -1 when
+// it closes with none (Escape, a tap elsewhere).
+function choose(text, opts, at) {
+  return new Promise((res) => {
+    const r = at?.getBoundingClientRect?.() || { left: innerWidth / 2 - 125, bottom: 120 };
+    let k = -1;
+    const bs = opts.map((t, i) => h('button.mi' + (i ? '' : '.pri'), { id: 'psi-choose-' + i, onclick: () => { k = i; closeMenu(); } }, t));
+    // (Tab stays in it; the last button is Cancel where there is one.)
+    const el = h('div.menu', { id: 'psi-choose', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': text,
+      onkeydown: (e) => { if (e.key !== 'Tab') return; const i = bs.indexOf(document.activeElement), n = e.shiftKey ? (i <= 0 ? bs.length - 1 : i - 1) : (i + 1) % bs.length; e.preventDefault(); bs[n].focus(); } },
+    h('p', { style: 'margin:4px 8px' }, text), bs);
+    // (A "Saved ✓" from before is not news beside the question.)
+    for (const t of document.querySelectorAll('#psi-ed .tick')) t.textContent = '';
+    el.onclose = () => res(k);
+    popup(el, r.left, r.bottom + 4);
+    bs[0].focus({ preventScroll: true });
+  });
+}
+// Your Formulas' names, as compared (case aside), but `self`'s (its id).
+const namesBut = (self) => new Set(mine().filter((x) => self == null || x.id !== self).map((x) => (x.name || '').trim().toLowerCase()));
+// `name`, numbered to be free of `taken` (lower-cased names): `Dusk` -> `Dusk 2`, `Dusk 2` -> `Dusk 3`.
+function freeName(name, taken, always) {
+  if (!always && !taken.has(name.trim().toLowerCase())) return name;
+  const m = /^(.*?)(?:\s+(\d+))?\s*$/.exec(name), stem = m[1] || 'My formula';
+  for (let n = m[2] ? +m[2] + 1 : 2; ; n++) {
+    const t = `${Array.from(stem).slice(0, MAX_NAME - String(n).length - 1).join('')} ${n}`;
+    if (!taken.has(t.toLowerCase())) return t;
+  }
+}
+// One of yours as a copy, saved beside it (js/fstore.js: a name of its own on the panel, its `name` line to
+// match): what referred to the original keeps to it. The copy's record.
+async function duplicate(f, name) {
+  const src = T(() => P.declare(f.src, 'name', 0, `name "${declText(name, MAX_NAME)}"`), '');
+  // (Never a copy that still says the original's name.)
+  if (!src || ctlOf({ src })?.name !== declText(name, MAX_NAME)) throw new Error('its name couldn’t be written into the copy');
+  const rec = await S.put({ name, src, a: f.a, b: f.b, c: f.c });
+  hist((m) => m.keep(hkey(rec), rec, 's'));
+  return rec;
+}
 
 function build(root) {
   const gal = h('div', { id: 'psi-gal' });
@@ -471,6 +513,7 @@ function build(root) {
   const sl = h('div.psi-sls', { id: 'psi-sl' });
   const main = h('button.pri', { id: 'psi-edit' }), gifBtn = h('button', { id: 'psi-gif' }, 'Save as GIF…');
   const codeBtn = h('button', { id: 'psi-code-btn' }, 'Copy code'), del = h('button.danger', { id: 'psi-del' }, 'Delete…');
+  const dup = h('button', { id: 'psi-dup', title: 'Make a copy of it under Your formulas, with a name of its own' }, 'Duplicate');
   let cur = null;
   const show = showBtn('psi-show', () => cur);
   const look = LOOK() && h('button', { id: 'psi-look', onclick: () => setLook({ ...cur, name: nameOf(cur) }) }, 'Set as the panel’s look');
@@ -481,7 +524,7 @@ function build(root) {
   const side = h('div.side', { id: 'psi-side' }, h('div.card', { id: 'psi-detail' },
     h('button.sm.close', { 'aria-label': 'Close', onclick: () => side.classList.remove('open') }, '✕'),
     h('div.psi-pic', canvas, dgoes), cap, under, h('div.dhead', h('div.grow', title, desc)), sl,
-    h('div.row.acts', show, main, gifBtn),
+    h('div.row.acts', show, main, dup, gifBtn),
     h('div.row.acts', pl, look, boot, sets, codeBtn, del), h('p.cap', NOTE())));
   const ed = editor();
   root.append(h('h1.ptitle', 'Formulas'), h('div.libgrid', gal, side), ed.el);
@@ -514,6 +557,16 @@ function build(root) {
     gifBtn.onclick = (e) => toGif(f, e.currentTarget);
     codeBtn.onclick = () => copyCode(f);
     del.hidden = !mineToo;
+    dup.hidden = !mineToo || !i.length;
+    dup.onclick = async () => {
+      const n = freeName(nameOf(f), namesBut(null), true);
+      try {
+        const rec = await duplicate(f, n);
+        toast(`“${n}” is a copy of “${nameOf(f)}”, under Your formulas`, 'ok');
+        tiles();
+        pick(mine().find((x) => x.id === rec.id) || rec, true);
+      } catch (e) { toast(`Couldn’t make a copy: ${e.message || e}`, 'bad'); }
+    };
     // The panel's look, and its start-up show: they go with their Formula (the panel clears them).
     del.onclick = (e) => {
       const is = (k) => !!f.file && (app.config?.[k] || '').split('?')[0].toLowerCase() == f.file.toLowerCase(), lk = is('look_formula'), bk = is('boot_formula');
@@ -626,6 +679,7 @@ function editor() {
   // (The site's page: no way back to a gallery, nothing saved there.)
   const head = h('div.card.psi-edhead', !PAGE && h('button', { id: 'psi-back', onclick: () => close(true) }, '‹ Formulas'), name, setBtn,
     !PAGE && h('button.pri', { id: 'psi-save', onclick: () => save().catch(() => {}) }, 'Save'));
+  const saveB = head.querySelector('#psi-save');
   const said = saver(head);
   const ta = h('textarea', { id: 'psi-src', ...CODE, wrap: 'off', 'aria-label': 'Formula', 'aria-describedby': 'psi-err' });
   const hl = h('pre.psi-hl', { 'aria-hidden': 'true' }), gut = h('div.psi-gut', { 'aria-hidden': 'true' });
@@ -665,6 +719,8 @@ function editor() {
   const under = overRow('psi-ed-under');
   const look = LOOK() && h('button', { id: 'psi-ed-look', hidden: true, onclick: () => { if (ready()) setLook({ ...live }, () => keep()); } }, 'Set as the panel’s look');
   const boot = BOOT() && h('button', { id: 'psi-ed-boot', hidden: true, onclick: () => { if (ready()) setBoot({ ...live }, () => keep()); } }, 'Use at start-up');
+  // Save a copy (one of yours): a new Formula beside it, the editor on the copy.
+  const copyB = !PAGE && h('button', { id: 'psi-ed-copy', hidden: true, onclick: () => save('new').catch(() => {}) }, 'Save a copy');
   const touch = matchMedia('(pointer:coarse)').matches;
   // Colours (#rgb, #rrggbb): with the caret in one, a swatch at its line's
   // end opens the browser's colour picker; the colour picked goes in its
@@ -737,7 +793,7 @@ function editor() {
   const edb = h('div.card.psi-edb', band, cond, err,
     h('div.psi-code', h('div.psi-src', { translate: 'no' }, gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
-    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
+    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, copyB, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),
       h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE())]));
   const el = h('div', { id: 'psi-ed' }, head, edb);
@@ -1220,20 +1276,88 @@ function editor() {
     }, btn);
   }
 
-  // Saved where yours live (js/fstore.js): on the panel, a file it plays.
-  function save() {
-    if (!ready()) return Promise.reject(new Error('it doesn’t work yet'));
-    const f = B.draft;
+  // Saved where yours live (js/fstore.js): on the panel, a file it plays. One of yours whose name was changed
+  // asks first: a new Formula (the original left as it was) or the same one renamed (what refers to it follows).
+  // `how`: 'new' (Save a copy, or Save as new: a new one, the editor on it), 'rename', else as it comes.
+  // A name another of yours has is never taken silently: a numbered one is offered.
+  // (One save at a time: Save, Save a copy and the saves before a playlist line, the look or the start-up show
+  // are off while one runs and a moment after (a double tap is one tap), and one asked for meanwhile is dropped.)
+  let saving = false;
+  async function save(how) {
+    if (saving) throw new Error('not saved');
+    if (!ready()) throw new Error('it doesn’t work yet');
+    saving = true;
+    for (const b of [saveB, copyB]) if (b) b.disabled = true;
+    try { return await saving1(how); } finally {
+      setTimeout(() => {
+        saving = false;
+        for (const b of [saveB, copyB]) if (b) b.disabled = false;
+      }, 600);
+    }
+  }
+  // The prompt by what the user pressed: that button if it is on screen (an implicit save: a playlist line, the
+  // look, the start-up show), else Save, brought into view.
+  function anchor() {
+    const a = document.activeElement?.closest?.('button');
+    if (a && a !== saveB && a.isConnected && a.offsetParent && el.contains(a)) return a;
+    saveB.scrollIntoView({ block: 'nearest' });
+    return saveB;
+  }
+  async function saving1(how) {
+    const f = B.draft, n0 = name.value, src0 = ta.value;
     f.name = name.value.trim() || `My formula ${mine().length + 1}`;
+    const was = f.id != null ? (f.was ?? f.name) : null;
+    if (!how && was != null && f.name !== was) {
+      const k = await choose(`Save as a new Formula, or rename “${was}”?`, ['Save as new', `Rename “${was}”`, 'Cancel'], anchor());
+      if (k < 0 || k > 1) { f.name = n0.trim() || f.name; throw new Error('not saved'); }
+      how = k ? 'rename' : 'new';
+    }
+    const fresh = how === 'new' || f.id == null;
+    // (A copy with the name it had: the next free number. Another of yours with this name: asked.)
+    let nm = how === 'new' && f.name === was ? freeName(f.name, namesBut(null), true) : f.name;
+    const n2 = freeName(nm, namesBut(fresh ? null : f.id));
+    if (n2 !== nm) {
+      const k = await choose(`Another of your Formulas is called “${nm}”.`, [`Save it as “${n2}”`, 'Cancel'], anchor());
+      if (k !== 0) throw new Error('not saved');
+      nm = n2;
+    }
+    f.name = nm;
     name.value = f.name;
     // The name is its `name` line (written on the field's change: here too, in case none came).
     nameIn();
     const src = ta.value, k0 = hkey(f);
+    // The text as it was opened (or last saved), kept first, so what is replaced can be had back.
+    const opened = f.id != null && !fresh && f.base ? f.base.slice(0, f.base.lastIndexOf('\n\0')) : null;
     let r;
     const done = said(async () => {
-      const rec = await S.put({ id: f.id, file: f.file, name: f.name, src, a: f.a, b: f.b, c: f.c });
-      f.id = rec.id;
-      hist((m) => { m.move(k0, hkey(f)); m.keep(hkey(f), { ...f, src }, 's'); });
+      let rec;
+      try {
+        rec = await S.put(fresh ? { name: f.name, src, a: f.a, b: f.b, c: f.c } : { id: f.id, file: f.file, name: f.name, src, a: f.a, b: f.b, c: f.c });
+      } catch (e) {
+        // Nothing half made (js/fstore.js takes a new one's source away again): the name and text as they were,
+        // so trying again asks the same and numbers the same.
+        f.name = n0.trim();
+        name.value = n0;
+        if (ta.value !== src0) edit(src0);
+        throw e;
+      }
+      if (fresh && f.id != null) {
+        // A new one from one of yours: its own Earlier versions from here (the original keeps its own).
+        f.id = rec.id;
+        delete f.file;
+        delete f.hk;
+        toast(`“${f.name}” is saved as a new Formula; “${was}” is as it was`, 'ok');
+        hist((m) => m.keep(hkey(f), { ...f, src }, 's'));
+      } else {
+        f.id = rec.id;
+        hist((m) => {
+          m.move(k0, hkey(f));
+          if (opened != null && opened !== src) m.keep(hkey(f), { ...f, name: was ?? f.name, src: opened }, 'o');
+          m.keep(hkey(f), { ...f, src }, 's');
+        });
+      }
+      f.was = f.name;
+      if (copyB) copyB.hidden = false;
       if (rec.file) f.file = rec.file;
       f.src = src;
       f.base = sig({ src, name: f.name });
@@ -1246,12 +1370,16 @@ function editor() {
   // the look: saved first when it changed or never was.
   const keep = () => (B.draft.file && !dirty(B.draft) && B.draft.src === good ? Promise.resolve({ ...live, file: B.draft.file }) : save());
 
+
   return {
     el,
     open(f) {
       PS?.drop(live);
       B.draft = f;
       f.base ??= sig(f);
+      // (One of yours: the name it was saved with, to tell a rename; a draft kept before there was one, its record's.)
+      if (f.id != null) f.was ??= mine().find((x) => x.id === f.id)?.name ?? f.name;
+      if (copyB) copyB.hidden = f.id == null;
       name.value = f.name || '';
       ta.value = f.src;
       bad = null;

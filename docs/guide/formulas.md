@@ -23,6 +23,7 @@ From a Formula's details:
 - **Remix** (a bundled one) or **Edit** (one of yours) opens it in the editor.
 - **Save as GIF…** makes a GIF of it to add to your card ([Saving as a GIF](#saving-as-a-gif)).
 - **Settings…** opens it in the editor with its settings: its name, its controls and whether it can be the panel's look.
+- **Duplicate** makes a copy of one of yours beside it, numbered ("Dusk 2").
 - **Delete…** takes away one of yours.
 
 **+ New formula** starts a fresh one. If you leave the editor without saving, the Formulas view offers **Continue editing** at the top.
