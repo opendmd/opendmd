@@ -116,7 +116,8 @@ def snap(s):
 
 
 def delta(a, b):
-    return {k: (b[k] - a[k]) % (1 << 32) for k in a if isinstance(a[k], int) and not isinstance(a[k], bool)}
+    num = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    return {k: (b[k] - a[k]) % (1 << 32) for k in a if num(a[k]) and num(b.get(k))}
 
 
 def phase(dev, path, split_on, jit, seconds, settle, dwell):
