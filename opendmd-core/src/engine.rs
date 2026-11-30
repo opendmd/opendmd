@@ -2236,6 +2236,9 @@ impl Engine {
 }
 
 #[cfg(test)]
+mod timing_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::canvas::Rgb;
