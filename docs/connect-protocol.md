@@ -426,7 +426,9 @@ one forever.
    signature (`not-allowed`). Then, before the card is read: the card-read
    rate (one directory pass for an add per key in 2 s and per panel in 1 s:
    `rate`, with `"retry_ms"`, the wait until a read would go; a pass that
-   finds the Formula already there counts too), the same add again (below),
+   finds the Formula already there counts too; a pass refused, `quota` or
+   `busy`, counts as an "already there" answer and that key waits 30 s
+   for its next: `rate` with `retry_ms`), the same add again (below),
    another key's add under way (`busy`), and the day's counts, in the last
    day of the panel's uptime: adds started, 64 per controller key and 128
    in all, and "already there" answers (below), 64 per controller key and
@@ -472,8 +474,11 @@ one forever.
    LAN transfer or update on the card).
 2. `formula-part {id, off, data}`: `data` base64url (no padding, canonical)
    of 1 to 384 bytes (512 characters: the largest such body stays within
-   700 bytes), strictly at the panel's `next`; the stream is the source then
-   the compiled file. Each part's `ack` is `r {next}`. With no add held:
+   700 bytes), strictly at the panel's `next`, and exactly 384 bytes for
+   every part but the stream's last (else `bad-arg`); the stream is the
+   source then the compiled file, written to part files named by a tag
+   only this add has (its id, its signature's first bytes, a random
+   nonce), removed by those exact names. Each part's `ack` is `r {next}`. With no add held:
    `not-allowed`, before the card. A part out of order is `bad-arg` and
    nothing is written; another key's is `not-allowed`. A part the panel
    cannot write now (a LAN transfer on the card, a card error) is `busy`
@@ -497,14 +502,25 @@ one forever.
    LAN save since) nothing lands and nothing changes: `busy`, the add
    dropped (a new `formula-add` looks again). Then the panel renames the
    compiled file to `<stem>.psb` and the source to `<stem>.psi` (a rename
-   never replaces a file; for a `.psb` put back, the stale `.psb` is
-   removed and only the compiled file renamed in), gives the `.psb` its
-   source's date (so the panel's mount pass takes it as current whatever
-   the clock did), and answers `r {done: true, stem}`. The checks and the
-   landing run on a task of their own; the network worker waits at most 3
-   s for them (else `busy`; the task finishes on its own, still holding the
-   Formula, and the add's next try takes its result). It plays at once, on
-   the JIT where the JIT takes it, like a Formula the panel compiled itself.
+   never replaces a file; for a `.psb` put back, the stale `.psb` is moved
+   aside, the compiled file renamed in, then the stale one removed, or put
+   back if the rename failed), gives the `.psb` its source's date (so the
+   panel's mount pass takes it as current whatever the clock did), and
+   answers `r {done: true, stem}`. It plays at once, on the JIT where the
+   JIT takes it, like a Formula the panel compiled itself.
+
+   **Strictly serial.** From the last part to the landing's end the add is
+   *landing*: every `formula-add` and `formula-part`, from any key, the
+   same add's included, is `busy` with `"retry_ms"` (1,000), nothing
+   begins and nothing touches the part files. The checks and the renames
+   run on a task of their own; the network worker waits at most 3 s for
+   them (else `busy` with `retry_ms`: the task finishes on its own, still
+   holding the Formula). The outcome is applied to the add itself: landed
+   (the same add sent again gets its `done`), kept (`busy`: the same add
+   again tries the landing again), or dropped (its part files removed; the
+   same add again starts fresh). Anything else starts fresh after it. The
+   states and what each command gets in each are a table at the top of
+   `opendmd-core/src/connect/fadd.rs`, held by its tests.
 
 **What a page sends** (Add to panel): for the gallery Formula `slug`, the
 published source (the gallery file without its two or three header lines,

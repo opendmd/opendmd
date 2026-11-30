@@ -416,7 +416,8 @@ class Sender:
                 if err in ("rate", "busy") and tries < self.retries:
                     tries += 1
                     res["retries"] += 1
-                    await asyncio.sleep(rate_wait(r, SPACE_S) if err == "rate" else 1.5 * tries)
+                    # (A `busy` with `retry_ms`: a landing under way.)
+                    await asyncio.sleep(rate_wait(r, SPACE_S if err == "rate" else 1.5 * tries))
                     continue
                 if err:
                     res.update(status="err", err=err)

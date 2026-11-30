@@ -163,7 +163,8 @@ def main():
     if fa is not None:
         for name, mine in [("max_stem", odc.ADD_MAX_STEM), ("max_source", odc.ADD_MAX_SOURCE), ("min_psb", odc.ADD_MIN_PSB), ("max_psb", odc.ADD_MAX_PSB), ("max_part", odc.ADD_MAX_PART),
                            ("day_adds", odc.ADD_DAY_ADDS), ("panel_day_adds", odc.ADD_PANEL_DAY_ADDS), ("there_day", odc.ADD_THERE_DAY), ("panel_there_day", odc.ADD_PANEL_THERE_DAY),
-                           ("max_formulas", odc.ADD_MAX_FORMULAS), ("life_s", odc.ADD_LIFE_S)]:
+                           ("max_formulas", odc.ADD_MAX_FORMULAS), ("life_s", odc.ADD_LIFE_S),
+                           ("landing_retry_ms", odc.ADD_LANDING_RETRY_MS), ("refused_pass_backoff_s", odc.ADD_REFUSED_PASS_BACKOFF_S)]:
             check(fa[name] == mine, f"formula-add limit {name}: {fa[name]} vs {mine}")
         check(tuple(fa["why"]) == odc.ADD_WHY, "formula-add quota reasons")
         print("formula-add: limits and quota reasons agree")

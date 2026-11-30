@@ -1434,6 +1434,16 @@ class Lane:
         except urllib.error.HTTPError as e:
             return e.code
 
+    async def parts_of(self, id_):
+        """The status codes of add `id_`'s two part files ([psi, psb]), named
+        by the tag the panel logged when it began (the last add of that id):
+        None if it never began."""
+        got = self.emu.find(re.compile(rf"formula-add: add {id_} begun, its part files /formulas/\.add-(\S+)\.\*\.part"))
+        if not got:
+            return None
+        tag = got[-1][1].group(1)
+        return [await self._status_code(f"/formulas/.add-{tag}.{x}.part") for x in ("psi", "psb")]
+
     async def _status_code(self, path):
         code, _ = await asyncio.to_thread(self._get_bytes, path)
         return code
@@ -1458,11 +1468,14 @@ class Lane:
         flipped in its part; `between`: awaited once the source's parts are
         in, before the compiled file's (the clock step)."""
         r = None
+        wait = 2.2  # (one formula-add in 2 s per panel)
         for _ in range(8):
-            await asyncio.sleep(2.2)  # (one formula-add in 2 s per panel)
+            await asyncio.sleep(wait)
             r = await cmd("formula-add", args)
             if not (r and r.get("err") in ("rate", "busy")):
                 break
+            # (A `retry_ms`, emulated time: a wall wait of it at most.)
+            wait = max(2.2, min(30.0, (r.get("retry_ms") or 0) / 1000))
         if r and (r.get("r") or {}).get("next") == 0:
             self.adds_started += 1
         if not parts:
@@ -1689,7 +1702,7 @@ class Lane:
             off += odc.ADD_MAX_PART
         code2, got = await asyncio.to_thread(self._get_bytes, "/formulas/rain.psi")
         b_code = await self._status_code("/formulas/rain.psb")
-        parts = [await self._status_code(f"/formulas/.add-26.{x}.part") for x in ("psi", "psb")]
+        parts = await self.parts_of(26)
         self.expect(code == 200 and r and r.get("err") == "busy" and got == user and b_code == 404 and parts == [404, 404],
                     "a LAN save of the add's stem mid-add: the user's rain.psi intact, the add refused cleanly (busy, no .psb, no part file)", f"{json.dumps(r)}, psb {b_code}, parts {parts}")
         await self.http("DELETE", "/api/files" + urllib.parse.quote("/formulas/rain.psi"))
@@ -1711,7 +1724,7 @@ class Lane:
                 x = await cmd("formula-add", args)
                 resend.append((up, ((x or {}).get("r") or {}).get("next", (x or {}).get("err"))))
         r2 = await cmd("formula-part", {"id": 27, "off": odc.ADD_MAX_PART, "data": odc.b64url((gsrc + gpsb)[odc.ADD_MAX_PART: 2 * odc.ADD_MAX_PART] or b"x")})
-        parts = [await self._status_code(f"/formulas/.add-27.{x}.part") for x in ("psi", "psb")]
+        parts = await self.parts_of(27)
         first = len((gsrc + gpsb)[:odc.ADD_MAX_PART])
         self.expect(r1 and r1.get("ok") and len(resend) >= 3 and all(v == first for _, v in resend) and r2 and r2.get("err") in ("not-allowed", "bad-arg") and parts == [404, 404],
                     "a held add's absolute life: resent every ~60 s it resumes, never made younger; past 300 s its part is refused and its part files are gone",
@@ -1846,8 +1859,8 @@ class Lane:
         # (Each in three parts or more: the source's alone past one, so the
         # clock steps back between the source and the compiled file.)
         spare = [x for x in sorted(x for x in self.sigs if x not in early)[16:]
-                 if len(self.published(x)[0]) > odc.ADD_MAX_PART and sum(map(len, self.published(x)[:2])) > 2 * odc.ADD_MAX_PART]
-        self.expect(len(spare) >= 3, "three spare gallery Formulas of three parts or more for the landing's races", f"{spare}")
+                 if x != "tunnel" and len(self.published(x)[0]) > odc.ADD_MAX_PART and sum(map(len, self.published(x)[:2])) > 2 * odc.ADD_MAX_PART]
+        self.expect(len(spare) >= 5, "five spare gallery Formulas of three parts or more for the landing's races", f"{spare}")
         z, x_, y_ = spare[0], spare[1], spare[2]
         changed = re.compile(r"formula-add: /formulas/(\S+) changed on the card since the add began")
         # 1. A stale .psb (landed with its dating failed and the clock
@@ -1877,7 +1890,7 @@ class Lane:
         saw = await self.seen(changed, mark)
         _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{z}.psi")
         landed = self.emu.find(re.compile(rf"formula-add: landed as /formulas/{re.escape(z)}\.psi"), mark)
-        parts = [await self._status_code(f"/formulas/.add-31.{e}.part") for e in ("psi", "psb")]
+        parts = await self.parts_of(31)
         self.expect(bool(refill) and put == 200 and r and r.get("err") == "busy" and bool(saw) and got_i == user and not landed and parts == [404, 404],
                     "M1: a .psb put back on a check minutes old: the owner's LAN save before the last part, then the last part: nothing lands, nothing changes (busy, the add dropped, the owner's .psi kept, no part file)",
                     f"refill {bool(refill)}, PUT {put}, {json.dumps(r)}, changed {bool(saw)}, landed {bool(landed)}, parts {parts}")
@@ -1930,13 +1943,51 @@ class Lane:
         saw = await self.seen(changed, mark)
         _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{y_}.psi")
         b_code = await self._status_code(f"/formulas/{y_}.psb")
-        parts = [await self._status_code(f"/formulas/.add-33.{e}.part") for e in ("psi", "psb")]
+        parts = await self.parts_of(33)
         self.expect(r1 and r1.get("err") == "busy" and "200" in (result.get("answer") or "") and r and r.get("err") == "busy" and bool(saw)
                     and got_i is not None and len(got_i) == 64 and b_code == 404 and parts == [404, 404],
                     "S1: a LAN save racing the landing, the LAN first: the last part busy while it writes, then the add finds its stem taken: nothing lands, the upload kept, no .psb, no part file",
                     f"last part {json.dumps(r1)}, upload {result.get('answer')!r}, {json.dumps(r)}, changed {bool(saw)}, psi {len(got_i or b'')} B, psb {b_code}, parts {parts}")
         for path in (f"/formulas/{x_}.psi", f"/formulas/{x_}.psb", f"/formulas/{y_}.psi"):
             await self.http("DELETE", "/api/files" + urllib.parse.quote(path))
+        # 6. An 8.3 alias under /formulas never reaches a Formula's write
+        # (it could name any: the claim keys by the long name): refused.
+        code = await asyncio.to_thread(self._put_bytes, "/formulas/ROTOZO~1.PSI", b'name "x"\ngray(x)\n')
+        self.expect(code == 400, "a LAN write by an 8.3 alias under /formulas: 400 (use the long name)", f"{code}")
+        # 5. Strictly serial: a landing held AFTER its checks (10 emulated
+        # s, before its renames: the window a second add would need); the
+        # same key's other signed add under the SAME id, and its part: both
+        # busy with retry_ms (nothing begun, no part file touched); the first
+        # add lands its own signed bytes; nothing else on the card.
+        a1, a2 = spare[3], spare[4]
+        s1, p1, e1 = self.published(a1)
+        s2_, p2_, e2_ = self.published(a2)
+        args1 = self.add_args(a1, s1, p1, e1, 35)
+        r, last = await self._all_but_last(cmd, args1, s1, p1)
+        tag_lines = len(self.emu.find(re.compile(r"formula-add: add 35 begun")))
+        mark = self.emu.mark()
+        await self.http("POST", "/api/test/clock?land_hold=10000")
+        part = asyncio.create_task(cmd("formula-part", last))
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        other = await cmd("formula-add", self.add_args(a2, s2_, p2_, e2_, 35))
+        other_part = await cmd("formula-part", {"id": 35, "off": 0, "data": odc.b64url((s2_ + p2_)[:odc.ADD_MAX_PART])})
+        r = await part
+        for _ in range(10):
+            if (r or {}).get("r", {}).get("done"):
+                break
+            await asyncio.sleep(4)
+            r = await cmd("formula-add", args1)
+        _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{a1}.psi")
+        _, got_b = await asyncio.to_thread(self._get_bytes, f"/formulas/{a1}.psb")
+        theirs = await self._files(a2)
+        begun = len(self.emu.find(re.compile(r"formula-add: add 35 begun"))) - tag_lines
+        parts = await self.parts_of(35)
+        busy_ok = all(x and x.get("err") == "busy" and isinstance(x.get("retry_ms"), int) for x in (other, other_part))
+        self.expect(bool(held) and busy_ok and (r or {}).get("r") == {"done": True, "stem": a1} and got_i == s1 and got_b == p1 and theirs == [404, 404] and begun == 0 and parts == [404, 404],
+                    "M1: a landing held after its checks; the same id's other signed add and its part: busy with retry_ms; the first lands its own signed bytes, nothing else on the card",
+                    f"held {bool(held)}, other {json.dumps(other)}, its part {json.dumps(other_part)}, {json.dumps(r)}, psi ok {got_i == s1}, psb ok {got_b == p1}, {a2} {theirs}, begun {begun}, parts {parts}")
+        for e_ in (".psi", ".psb"):
+            await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{a1}{e_}"))
         # 4. The stem and its -2 ... -9 all taken by other Formulas: quota,
         # why "names" (nothing begun).
         names = [y_] + [f"{y_}-{i}" for i in range(2, 10)]
@@ -2054,7 +2105,7 @@ class Lane:
                 break
             await asyncio.sleep(3)
         r1 = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, n_ + 1)
-        part = await self._status_code("/formulas/.add-80.psi.part")
+        part = ((await self.parts_of(80)) or [None])[0]
         self.expect(r and (r.get("r") or {}).get("next") == 0 and r1 and r1.get("ok") and part == 200, "an add begun just before the restart (a part in)", f"{json.dumps(r)} {json.dumps(r1)} part {part}")
 
     async def added_after_restart(self):
@@ -2079,7 +2130,7 @@ class Lane:
         # add is held across a restart), its part files gone.
         s_, p_ = self._restart_add
         r = await self.as_d("formula-part", {"id": 80, "off": odc.ADD_MAX_PART, "data": odc.b64url((s_ + p_)[odc.ADD_MAX_PART: 2 * odc.ADD_MAX_PART])}, 1)
-        parts = [await self._status_code(f"/formulas/.add-80.{x}.part") for x in ("psi", "psb")]
+        parts = await self.parts_of(80)
         self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404], "a restart mid-add: the next part not-allowed, the part files gone", f"{json.dumps(r)}, parts {parts}")
         code, _ = await self.http("DELETE", f"/api/connect/controllers/{odc.key_id(bytes(self.key_d.verify_key)).hex()}")
         self.expect(code == 200, "key D removed on the LAN", f"{code}")

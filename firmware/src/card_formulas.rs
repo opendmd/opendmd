@@ -554,7 +554,10 @@ pub fn note_late() {
 /// False: still writing.
 pub fn wait_not_writing(fs_path: &str) -> bool {
     let card = fs_path.strip_prefix(config::SD_MOUNT).unwrap_or(fs_path).trim_end_matches('/');
-    let any = card.is_empty() || card.eq_ignore_ascii_case("/formulas");
+    // (An 8.3 alias under `/formulas` (`NEON-C~1.PSI`) may name any
+    // Formula: it waits on every write, as the folder itself does.)
+    let alias = card.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("/formulas/")) && !opendmd_core::fatread::is_canonical(card);
+    let any = card.is_empty() || card.eq_ignore_ascii_case("/formulas") || alias;
     let mine = if any { None } else { formula_key(card) };
     if !any && mine.is_none() {
         return true;
@@ -1073,8 +1076,13 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         }
     }
     // A remote add's part files left by a restart mid-add (the boot's pass
-    // only: a retry's must not take an add under way).
+    // only: a retry's must not take an add under way; and none while an
+    // add is held or landing now, asked again just before each removal:
+    // the listing may be minutes old).
     for e in entries.iter().filter(|e| opts.wait && e.name.starts_with(".add-") && e.name.ends_with(".part")) {
+        if add_under_way() {
+            break;
+        }
         let _ = fs::remove_file(format!("{dir}/{}", e.name));
     }
     // A compiled file with no source beside it (a restart between a remote
@@ -1087,7 +1095,9 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         for e in &entries {
             if let Some(st) = stem(&e.name, ".psb") {
                 if !entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st)))
+                    && !add_under_way()
                     && fs::metadata(format!("{dir}/{st}.psi")).is_err()
+                    && fs::metadata(format!("{dir}/{}", e.name)).is_ok()
                 {
                     log::info!("formulas: /formulas/{} has no source beside it: removed", e.name);
                     let _ = fs::remove_file(format!("{dir}/{}", e.name));
@@ -1096,6 +1106,15 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         }
     }
     (c, left)
+}
+
+/// A remote add is held or landing now (`connect::fadd`): the boot pass
+/// leaves the add's files alone. (Never, in a build without adds.)
+fn add_under_way() -> bool {
+    #[cfg(feature = "connect-formula-add")]
+    return crate::connect::fadd_under_way();
+    #[cfg(not(feature = "connect-formula-add"))]
+    false
 }
 
 /// How one source's compile ended.

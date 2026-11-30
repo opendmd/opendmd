@@ -321,6 +321,9 @@ pub enum Refusal {
     /// `ack`'s `"retry_ms"`): `formulas`'s first page (5.6), a Formula
     /// add's card-read rate (5.7).
     RateFor(u32),
+    /// `busy`, with when to try again (ms, `"retry_ms"`): a Formula add's
+    /// landing under way (5.7).
+    BusyFor(u32),
 }
 
 /// Which `quota` a Formula add met (5.7).
@@ -366,6 +369,7 @@ impl Refusal {
             Refusal::BadFrame => "bad-frame",
             Refusal::QuotaOf(_) => "quota",
             Refusal::RateFor(_) => "rate",
+            Refusal::BusyFor(_) => "busy",
         }
     }
 }
@@ -1085,7 +1089,7 @@ pub fn ack_err(k: &KeyId, n: Option<u64>, err: Refusal) -> String {
     // (Additive: a client that knows only `err` reads it as before.)
     let more = match err {
         Refusal::QuotaOf(w) => format!(r#","why":"{}""#, w.code()),
-        Refusal::RateFor(ms) => format!(r#","retry_ms":{ms}"#),
+        Refusal::RateFor(ms) | Refusal::BusyFor(ms) => format!(r#","retry_ms":{ms}"#),
         _ => String::new(),
     };
     match n {

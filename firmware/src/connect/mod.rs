@@ -62,6 +62,12 @@ pub fn gallery_verifies() -> u32 {
     fadd::verifies()
 }
 
+/// A remote Formula add is held or landing now (`card_formulas`' boot pass).
+#[cfg(feature = "connect-formula-add")]
+pub fn fadd_under_way() -> bool {
+    fadd::add_held()
+}
+
 /// The emulator's Connect image: the next Formula landing's dating fails on
 /// purpose (`POST /api/test/clock?date_fail=1`).
 #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]

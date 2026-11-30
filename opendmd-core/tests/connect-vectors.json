@@ -929,6 +929,7 @@
   },
   "formula_add": {
     "day_adds": 64,
+    "landing_retry_ms": 1000,
     "life_s": 300,
     "max_formulas": 128,
     "max_part": 384,
@@ -938,6 +939,7 @@
     "min_psb": 6,
     "panel_day_adds": 128,
     "panel_there_day": 128,
+    "refused_pass_backoff_s": 30,
     "there_day": 64,
     "why": [
       "day",

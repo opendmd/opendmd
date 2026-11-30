@@ -658,6 +658,9 @@ ADD_DAY_ADDS, ADD_PANEL_DAY_ADDS, ADD_DAY = 64, 128, 24 * 3600
 ADD_THERE_DAY, ADD_PANEL_THERE_DAY = 64, 128
 ADD_MAX_FORMULAS = 128
 ADD_LIFE_S = 300
+# A landing under way: every add command `busy` with this retry_ms; a key
+# whose card pass was refused (quota, busy) waits this long for its next.
+ADD_LANDING_RETRY_MS, ADD_REFUSED_PASS_BACKOFF_S = 1000, 30
 # A Formula add's `quota` says which (5.7).
 ADD_WHY = ("day", "panel-day", "card-full", "names")
 # The gallery's signature (opendmd_core::gallery_sig): its domain, the keys

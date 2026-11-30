@@ -172,6 +172,9 @@ class Panel:
         total = h["a"]["src_size"] + h["a"]["psb_size"]
         if a["off"] != h["next"] or a["off"] + len(a["data"]) > total:
             raise odc.Bad("bad-arg")
+        # (Every part a whole 384 B but the stream's last.)
+        if len(a["data"]) != odc.ADD_MAX_PART and a["off"] + len(a["data"]) != total:
+            raise odc.Bad("bad-arg")
         h["buf"] += a["data"]
         h["next"] += len(a["data"])
         h["at"] = time.monotonic()

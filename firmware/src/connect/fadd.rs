@@ -11,17 +11,19 @@
 //!
 //! - **Before any card read:** the add's own rate, the same add signed
 //!   again (no card read at all), another key's add under way, the adds
-//!   started in the last day of uptime (16, in RAM), a LAN transfer or
-//!   update under way (`busy`).
+//!   started in the last day of uptime (64 per key, 128 in all, in RAM), a LAN transfer or
+//!   update under way (`busy`). A landing under way: every add command
+//!   is `busy` with `retry_ms` (the core's state table, strictly serial).
 //! - **One directory pass** (no lookup per name): the Formulas on the card
 //!   (at most [`fadd::MAX_FORMULAS`] sources, else `quota`) and the taken
 //!   stems (a `.psi` or `.psb`); where it lands is the stem or the
 //!   next free `-2` … `-9`. A taken stem whose `.psi` has the signed
 //!   source's length is hashed, and if it is the signed source it is the
 //!   same Formula: `done`, nothing written.
-//! - **The bytes** go to `/formulas/.add-<id>.psi.part` and `.psb.part`
-//!   (dot names: never listed or played; gone when the add is dropped or
-//!   stale, and at boot).
+//! - **The bytes** go to `/formulas/.add-<tag>.psi.part` and `.psb.part`,
+//!   the tag the add's own (its id, its signature's first bytes, a random
+//!   nonce): dot names, never listed or played; removed by exact name when
+//!   the add is dropped or stale, and at boot (not while an add is held).
 //! - **The last part:** both hashes (the core's), the source UTF-8 with no
 //!   NUL, the program `PSB` + this ABI and every program in it loaded and
 //!   checked (`psb::verify`), behind a heap gate (the bytes, one program, 20
@@ -49,13 +51,16 @@ fn dir() -> String {
     format!("{}/formulas", config::SD_MOUNT)
 }
 
-fn part_path(id: u32, p: Part) -> String {
-    format!("{}/.add-{id}.{}.part", dir(), if p == Part::Source { "psi" } else { "psb" })
+/// An add's part file: named by its tag (`fadd::Held::tag`: its id, its
+/// signature's first bytes, a random nonce), so no other add can name it.
+fn part_path(tag: &str, p: Part) -> String {
+    format!("{}/.add-{tag}.{}.part", dir(), if p == Part::Source { "psi" } else { "psb" })
 }
 
-fn remove_parts(id: u32) {
-    let _ = std::fs::remove_file(part_path(id, Part::Source));
-    let _ = std::fs::remove_file(part_path(id, Part::Psb));
+/// An add's part files, by their exact names.
+fn remove_parts(tag: &str) {
+    let _ = std::fs::remove_file(part_path(tag, Part::Source));
+    let _ = std::fs::remove_file(part_path(tag, Part::Psb));
 }
 
 /// A LAN transfer (an upload, a stream, an update's) shares the card.
@@ -487,40 +492,73 @@ pub(super) enum Landing {
 /// renames and the date).
 const CHECK_STACK: usize = 8 * 1024;
 /// How long the network worker waits for the checks and the landing (some
-/// 100 ms on the board): past it `busy`, and the task finishes on its own;
-/// the add's next try takes its result ([`Client::land_run`]).
+/// 100 ms on the board): past it `busy` (with `retry_ms`), the task
+/// finishes on its own, and every add command is `busy` until it has.
 const LAND_WAIT_MS: u32 = 3000;
 
-/// A landing that ran past [`LAND_WAIT_MS`]: its add's id and its task.
-pub(super) type LandRun = (u32, std::sync::Arc<Owned<Landing>>);
+/// A landing that ran past [`LAND_WAIT_MS`]: its task, whose outcome is
+/// applied to the held add when it ends ([`Client::formula_tick`]). It
+/// lives only while that task does: no expiry of its own.
+pub(super) type LandRun = std::sync::Arc<Owned<Landing>>;
+
+/// An add is held (not yet landed) or landing: the boot pass leaves the
+/// part files and `.psb`s alone meanwhile (`card_formulas`).
+static ADD_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `card_formulas`' boot pass: an add is under way now.
+pub fn add_held() -> bool {
+    ADD_HELD.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A random nonce for an add's part files' names.
+fn nonce() -> u64 {
+    // SAFETY: the hardware RNG (WiFi is up: Connect runs over it).
+    unsafe { (u64::from(esp_idf_sys::esp_random()) << 32) | u64::from(esp_idf_sys::esp_random()) }
+}
 
 impl Client {
-    /// A turn's housekeeping: a stale add's part files go now.
+    /// The held add's state for the boot pass ([`add_held`]).
+    fn sync_held(&self) {
+        let held = self.adds.landing() || self.adds.held.as_ref().is_some_and(|h| !h.landed);
+        ADD_HELD.store(held, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A turn's housekeeping: a landing that ran past its wait, once it has
+    /// ended, applied to its add; a stale add's part files go (never while
+    /// a landing is under way).
     pub(super) fn formula_tick(&mut self) {
-        if let Some(id) = self.adds.expire(core_now()) {
-            log::info!("formula-add: an add dropped (10 minutes without a part, or past its whole life)");
-            remove_parts(id);
+        if let Some(r) = self.land_run.as_ref().and_then(|run| run.take()) {
+            self.land_run = None;
+            let _ = self.land_finish(r);
         }
+        if let Some(tag) = self.adds.expire(core_now()) {
+            log::info!("formula-add: an add dropped (10 minutes without a part, or past its whole life)");
+            remove_parts(&tag);
+        }
+        self.sync_held();
     }
 
     #[optimize(size)]
     #[inline(never)]
     pub(super) fn formula_add(&mut self, k: KeyId, args: AddArgs, signed: Signed) -> Done {
+        self.formula_tick();
+        // (A landing under way: everything waits for it, before anything else.)
+        if self.adds.landing() {
+            return Err(Refusal::BusyFor(fadd::LANDING_RETRY_MS));
+        }
         if !self.link.status.lock().unwrap().sd_usable() {
             return Err(Refusal::NoCard);
         }
         if lan_busy() {
             return Err(Refusal::Busy);
         }
-        self.formula_tick();
         let now = core_now();
         let id = args.id;
         match self.adds.pre(k, &args, now)? {
             Pre::Landed { stem } => return Ok(done(&stem)),
             Pre::Resume { next } => {
-                if let Some((_, w)) = self.adds.whole(&k, id) {
-                    let w = w.clone();
-                    return self.formula_land(k, id, &w);
+                if self.adds.whole(&k, id).is_some() {
+                    return self.formula_land(k, id);
                 }
                 return Ok(Some(format!(r#"{{"next":{next}}}"#)));
             }
@@ -529,36 +567,50 @@ impl Client {
         // The card is read now: counted against the card-read rate (an add
         // found already there too).
         self.adds.note_read(k, now);
-        let (stem, refill) = match target(&args)? {
-            Target::There(stem) => {
+        let (stem, refill) = match target(&args) {
+            Ok(Target::There(stem)) => {
                 self.adds.note_there(k, now);
                 return Ok(done(&stem));
             }
-            Target::New(stem) => (stem, false),
-            Target::Refill(stem) => {
+            Ok(Target::New(stem)) => (stem, false),
+            Ok(Target::Refill(stem)) => {
                 log::info!("formula-add: /formulas/{stem}.psi is the signed source but its .psb is not current: putting the .psb back");
                 (stem, true)
+            }
+            Err(e) => {
+                // (A pass refused, `quota` or `busy`: counted, and this key
+                // waits before its next.)
+                self.adds.note_refused_pass(k, now);
+                return Err(e);
             }
         };
         // (Held only with a signature over exactly these bytes, and only
         // within the day's count, per key and in all.)
-        if let Some(old) = self.adds.begin_as(k, args, signed, stem, refill, now)? {
-            remove_parts(old);
+        if let Some(old) = self.adds.begin_as(k, args, signed, stem, refill, nonce(), now)? {
+            remove_parts(&old);
         }
+        let tag = self.adds.held.as_ref().map(|h| h.tag.clone()).unwrap_or_default();
+        log::info!("formula-add: add {id} begun, its part files /formulas/.add-{tag}.*.part");
         let _busy = crate::cache_builder::busy();
         for p in [Part::Source, Part::Psb] {
-            if std::fs::File::create(part_path(id, p)).is_err() {
+            if std::fs::File::create(part_path(&tag, p)).is_err() {
                 self.adds.drop_held();
-                remove_parts(id);
+                remove_parts(&tag);
+                self.sync_held();
                 return Err(Refusal::Busy);
             }
         }
+        self.sync_held();
         Ok(Some(r#"{"next":0}"#.into()))
     }
 
     #[optimize(size)]
     #[inline(never)]
     pub(super) fn formula_part(&mut self, k: KeyId, id: u32, off: u32, data: Vec<u8>) -> Done {
+        self.formula_tick();
+        if self.adds.landing() {
+            return Err(Refusal::BusyFor(fadd::LANDING_RETRY_MS));
+        }
         // No add admitted (none signed): refused before the card.
         if self.adds.held.is_none() {
             return Err(Refusal::NotAllowed);
@@ -570,17 +622,17 @@ impl Client {
         if lan_busy() {
             return Err(Refusal::Busy);
         }
-        self.formula_tick();
         // The bytes written first, the part taken only once they are: a
         // write that fails (a transient card error) leaves the add where it
         // was, `busy`, and the same part again goes on from there. Each run
         // goes at its own offset (the file cut back to it first), so a
         // partial write before is overwritten, never appended to.
         let runs = self.adds.part_runs(k, id, off, data.len(), core_now())?;
+        let tag = self.adds.held.as_ref().map(|h| h.tag.clone()).unwrap_or_default();
         {
             let _busy = crate::cache_builder::busy();
             for (which, at, range) in &runs {
-                let w = std::fs::OpenOptions::new().write(true).open(part_path(id, *which)).and_then(|mut f| {
+                let w = std::fs::OpenOptions::new().write(true).open(part_path(&tag, *which)).and_then(|mut f| {
                     f.set_len(u64::from(*at))?;
                     f.seek(std::io::SeekFrom::Start(u64::from(*at)))?;
                     f.write_all(&data[range.clone()])
@@ -594,101 +646,93 @@ impl Client {
         let p = match self.adds.part(k, id, off, &data, core_now()) {
             Ok(p) => p,
             Err(Refusal::BadArg) if self.adds.held.is_none() => {
-                remove_parts(id);
+                remove_parts(&tag);
+                self.sync_held();
                 return Err(Refusal::BadArg);
             }
             Err(e) => return Err(e),
         };
         if p.complete {
-            let Some((_, w)) = self.adds.whole(&k, id) else {
-                return Err(Refusal::BadArg);
-            };
-            let w = w.clone();
-            return self.formula_land(k, id, &w);
+            return self.formula_land(k, id);
         }
         Ok(Some(format!(r#"{{"next":{}}}"#, p.next)))
     }
 
     /// The bytes are in and their hashes match: check, then land. Only with
-    /// the gallery's signature over exactly these bytes.
+    /// the gallery's signature over exactly these bytes (the held add's
+    /// witness). Strictly serial: from here to the landing's end the add is
+    /// Landing and every add command is `busy` (the module's state table,
+    /// `opendmd_core::connect::fadd`).
     #[optimize(size)]
     #[inline(never)]
-    fn formula_land(&mut self, k: KeyId, id: u32, signed: &Signed) -> Done {
-        let Some((h, _)) = self.adds.whole(&k, id) else {
+    fn formula_land(&mut self, k: KeyId, id: u32) -> Done {
+        let Some((h, signed)) = self.adds.whole(&k, id) else {
             return Err(Refusal::BadArg);
         };
         if !h.args.signed_by(signed) {
             return Err(Refusal::NotAllowed);
         }
-        let (stem, psb_size, refill) = (h.target.clone(), h.args.psb_size as usize, h.refill);
-        // A landing that ran past its wait: its result, once in.
-        let (landing, left) = match self.land_run.take() {
-            Some((rid, run)) if rid == id => match run.take() {
-                Some(r) => r,
-                None => {
-                    self.land_run = Some((rid, run));
-                    return Err(Refusal::Busy);
-                }
-            },
-            // (Another add's, finished or not: its task owns all it
-            // touches; this add starts its own.)
-            _ => self.land_start(id, &stem, psb_size, refill, signed)?,
-        };
+        let signed = signed.clone();
+        let (stem, psb_size, refill, tag) = (h.target.clone(), h.args.psb_size as usize, h.refill, h.tag.clone());
+        let r = self.land_start(&tag, &stem, psb_size, refill, &signed)?;
+        self.land_finish(r)
+    }
+
+    /// A landing's outcome, applied to the held add (Landed, kept, or
+    /// dropped: [`fadd::Adds::landing_done`]), and its answer.
+    fn land_finish(&mut self, (landing, left): (Landing, u32)) -> Done {
         log::info!("formula-add: checked and landed on a task of its own ({left} B of its stack left)");
-        match landing {
-            Landing::Busy => return Err(Refusal::Busy),
+        let h = self.adds.held.as_ref();
+        let (stem, kid, rev) = (h.map(|h| h.target.clone()).unwrap_or_default(), h.map_or(0, |h| h.signed().kid()), h.map_or(0, |h| h.signed().rev()));
+        let now = core_now();
+        let (out, answer) = match landing {
+            Landing::Busy => (fadd::LandOutcome::Kept, Err(Refusal::Busy)),
             Landing::Refused => {
                 log::warn!("formula-add: refused: not a Formula this panel can play");
-                self.adds.drop_held();
-                remove_parts(id);
-                return Err(Refusal::BadArg);
+                (fadd::LandOutcome::Dropped, Err(Refusal::BadArg))
             }
             Landing::CardFault => {
                 log::warn!("formula-add: a card fault: the bytes read back from the card are not the signed ones; nothing landed");
-                self.adds.drop_held();
-                remove_parts(id);
-                return Err(Refusal::BadArg);
+                (fadd::LandOutcome::Dropped, Err(Refusal::BadArg))
             }
             Landing::Changed => {
                 log::warn!("formula-add: /formulas/{stem} changed on the card since the add began (a LAN save): nothing landed, nothing changed");
-                self.adds.drop_held();
-                remove_parts(id);
-                return Err(Refusal::Busy);
+                (fadd::LandOutcome::Dropped, Err(Refusal::Busy))
             }
-            Landing::Failed => {
-                self.adds.drop_held();
-                remove_parts(id);
-                return Err(Refusal::Busy);
-            }
+            Landing::Failed => (fadd::LandOutcome::Dropped, Err(Refusal::Busy)),
             Landing::Landed { dated } => {
                 if !dated {
                     log::warn!("formula-add: /formulas/{stem}.psb could not be given its source's date: the next start may prepare it again (a signed add of the same Formula puts it back)");
                 }
+                crate::fatidx::note_written(&format!("{}/{stem}.psi", dir()));
+                // (A board measurement: the network worker's stack never
+                // used yet, with the add's checks and landing on it.)
+                // SAFETY: a read of the calling task's own high-water mark.
+                let unused = unsafe { esp_idf_sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+                log::info!("formula-add: landed as /formulas/{stem}.psi and its .psb (signed by gallery key {kid}, rev {rev}; the network worker's stack {unused} B never used)");
+                (fadd::LandOutcome::Landed { stem: stem.clone() }, Ok(done(&stem)))
             }
+        };
+        if let Some(tag) = self.adds.landing_done(out, now) {
+            remove_parts(&tag);
         }
-        crate::fatidx::note_written(&format!("{}/{stem}.psi", dir()));
-        // (A board measurement: the network worker's stack never used yet,
-        // with the add's checks and landing on it.)
-        // SAFETY: a read of the calling task's own high-water mark.
-        let unused = unsafe { esp_idf_sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
-        log::info!(
-            "formula-add: landed as /formulas/{stem}.psi and its .psb (signed by gallery key {}, rev {}; the network worker's stack {unused} B never used)",
-            signed.kid(),
-            signed.rev()
-        );
-        self.adds.landed(&stem, core_now());
-        Ok(done(&stem))
+        self.sync_held();
+        answer
     }
 
     /// The checks and the landing started on a task of their own, the
     /// Formula `stem` claimed from the card's other writers for it:
     /// `card_formulas::claim_formula` (an HTTP write to its `.psi` or `.psb`
     /// waits, then `503`; one under way, or a compile, and the add is
-    /// `busy`, tried again). The task owns the claim, the bytes and the
-    /// paths: the worker's wait is bounded ([`LAND_WAIT_MS`]) and the claim
-    /// lasts until the task ends, whenever that is.
+    /// `busy`, tried again). The add is Landing from the task's start to the
+    /// outcome's being applied: nothing moves it and nothing writes its
+    /// part files (they are named by its own tag), so the bytes checked are
+    /// the bytes renamed. The task owns the claim, the bytes and the paths:
+    /// the worker's wait is bounded ([`LAND_WAIT_MS`]), the claim lasts until
+    /// the task ends, and an outcome past the wait is applied by the turn's
+    /// housekeeping ([`formula_tick`](Self::formula_tick)).
     #[inline(never)]
-    fn land_start(&mut self, id: u32, stem: &str, psb_size: usize, refill: bool, signed: &Signed) -> Result<(Landing, u32), Refusal> {
+    fn land_start(&mut self, tag: &str, stem: &str, psb_size: usize, refill: bool, signed: &Signed) -> Result<(Landing, u32), Refusal> {
         if lan_busy() || !room(psb_size) {
             // Kept: the same formula-add signed again tries again.
             return Err(Refusal::Busy);
@@ -701,18 +745,17 @@ impl Client {
         let claim = crate::card_formulas::claim_formula(stem).ok_or(Refusal::Busy)?;
         let mut psb = Vec::new();
         let read = psb.try_reserve_exact(psb_size).is_ok()
-            && std::fs::File::open(part_path(id, Part::Psb)).and_then(|f| f.take(psb_size as u64 + 1).read_to_end(&mut psb)).is_ok();
+            && std::fs::File::open(part_path(tag, Part::Psb)).and_then(|f| f.take(psb_size as u64 + 1).read_to_end(&mut psb)).is_ok();
         if !read {
             return Err(Refusal::Busy);
         }
         let d = dir();
         let (to_b, to_i) = (format!("{d}/{stem}.psb"), format!("{d}/{stem}.psi"));
-        let (src_part, psb_part) = (part_path(id, Part::Source), part_path(id, Part::Psb));
+        let (src_part, psb_part, old) = (part_path(tag, Part::Source), part_path(tag, Part::Psb), format!("{d}/.add-{tag}.old.part"));
         let stem = stem.to_string();
         let ((src_len, src_sha), (psb_len, psb_sha)) = ((signed.src().0, *signed.src().1), (signed.psb().0, *signed.psb().1));
         let job = move || {
             let _claim = claim;
-            land_held_on_purpose();
             // The bytes as the card holds them, against the signature.
             let Some(src) = source_read(&src_part) else { return Landing::CardFault };
             let psb_back = (psb.len() as u32, fadd::sha256_of(&psb[..]).unwrap_or_default());
@@ -724,19 +767,33 @@ impl Client {
                 Ok(false) => return Landing::Refused,
                 Ok(true) => {}
             }
+            // (The lane's hold, after the checks and before the renames: the
+            // window a second add would have to use.)
+            land_held_on_purpose();
             // The card as the add's pass found it, looked at again now that
-            // the Formula is claimed (the pass may be minutes old).
+            // the Formula is claimed (the pass may be minutes old). From
+            // here to the renames nothing can write the part files (the
+            // add is Landing: every add command is `busy`; their names are
+            // this add's own) or the Formula (claimed).
             if refill {
                 // The card's source still the signed one, its `.psb` still
                 // not current: else nothing changes.
                 if source_read(&to_i) != Some((src_len, src_sha)) || psb_current(&stem) {
                     return Landing::Changed;
                 }
-                // Only the `.psb`: the stale one goes, the new one in its place.
+                // Only the `.psb`: the stale one moved aside, the new one
+                // renamed in, then the stale one removed; a failed rename
+                // puts the stale one back (FAT's rename never replaces).
                 let _ = std::fs::remove_file(&src_part);
-                let _ = std::fs::remove_file(&to_b);
+                let aside = std::fs::metadata(&to_b).is_ok() && std::fs::rename(&to_b, &old).is_ok();
                 if std::fs::rename(&psb_part, &to_b).is_err() {
+                    if aside {
+                        let _ = std::fs::rename(&old, &to_b);
+                    }
                     return Landing::Failed;
+                }
+                if aside {
+                    let _ = std::fs::remove_file(&old);
                 }
             } else {
                 // A free stem still free.
@@ -746,7 +803,7 @@ impl Client {
                 // The program first, then its source; a rename never
                 // replaces a file. A restart between the two leaves a `.psb`
                 // with no source: never listed or played (both go by the
-                // `.psi`), and removed by the next mount pass; the other
+                // `.psi`), and removed by the next boot's pass; the other
                 // order could leave a source with no program, which a mount
                 // pass would try to compile (the classic cannot, for the
                 // largest). Either failing leaves nothing of this add (the
@@ -762,23 +819,32 @@ impl Client {
             // The program as current as its source (the mount pass keeps it).
             Landing::Landed { dated: !date_fails_on_purpose() && date_like(&to_b, &to_i) }
         };
-        // (Below the cache builder's and httpd's priority: an HTTP write
-        // to this Formula waits on the claim, not on the CPU.)
+        // (At priority 1, the cache builder's, below httpd's 5: an HTTP
+        // write to this Formula waits on the claim, not on the CPU.)
+        self.adds.landing_start();
+        self.sync_held();
         match run_owned(c"formula-land", CHECK_STACK, 1, LAND_WAIT_MS, Box::new(job)) {
             Ok(r) => Ok(r),
-            Err(None) => Err(Refusal::Busy),
-            Err(Some(run)) => {
-                log::warn!("formula-add: the landing runs past {LAND_WAIT_MS} ms: its result goes to the add's next try");
-                self.land_run = Some((id, run));
+            Err(None) => {
+                // (No task: the heap. Kept, tried again.)
+                let _ = self.adds.landing_done(fadd::LandOutcome::Kept, core_now());
+                self.sync_held();
                 Err(Refusal::Busy)
+            }
+            Err(Some(run)) => {
+                log::warn!("formula-add: the landing runs past {LAND_WAIT_MS} ms: every add waits for it; its outcome is applied to its add when it ends");
+                self.land_run = Some(run);
+                Err(Refusal::BusyFor(fadd::LANDING_RETRY_MS))
             }
         }
     }
 
-    /// `k` was removed (remotely or on the LAN): its add goes, part files too.
+    /// `k` was removed (remotely or on the LAN): its add goes, part files
+    /// too (at its landing's end, if one is under way).
     pub(super) fn formula_forget(&mut self, k: &KeyId) {
-        if let Some(id) = self.adds.forget_key(k) {
-            remove_parts(id);
+        if let Some(tag) = self.adds.forget_key(k) {
+            remove_parts(&tag);
         }
+        self.sync_held();
     }
 }
