@@ -6036,6 +6036,7 @@ def mock_pass(browser) -> None:
         formulas_remix_checks(browser, base, overlay, errors)
         import_checks(browser, base, overlay, errors)
         formulas_store_checks(browser, base, overlay, errors)
+        formulas_copy_checks(browser, base, errors)
         formulas_over_checks(browser, base, errors)
         looks_checks(browser, base, errors)
         startup_checks(browser, base, overlay, errors)
@@ -8552,6 +8553,250 @@ def formulas_store_checks(browser, base: str, overlay: Path, errors: list[str]) 
         expected.remove("/api/files?dir=%2Fformulas")
         for p in d.glob("kept-rings*"):
             p.unlink()
+
+
+def formulas_copy_checks(browser, base: str, errors: list[str]) -> None:
+    """One of yours, its name changed: Save asks (announced, Save as new
+    focused; Escape saves nothing). Save as new leaves the original byte for
+    byte and makes a new one, the editor on it, with Earlier versions of its
+    own; Rename is as before (the same Formula, its Earlier versions keeping
+    the old text). Duplicate in Details makes "<name> 2" beside it; Save a copy
+    in the editor too. A name another of yours has is never taken: a
+    numbered one is offered. The same with no card (this browser's list)."""
+    # (No card: a mock of its own, `--sd none`.)
+    ov = Path(tempfile.mkdtemp(prefix="web-smoke-copy-"))
+    proc, base2 = start_mock(["--root", str(CARD), "--overlay", str(ov), "--sd", "none"])
+    try:
+        for card in (True, False):
+            formulas_copy_pass(browser, base if card else base2, card, errors)
+        formulas_copy_phone(browser, base, errors)
+    finally:
+        proc.terminate()
+        shutil.rmtree(ov, ignore_errors=True)
+
+
+def formulas_copy_phone(browser, base: str, errors: list[str]) -> None:
+    """At 390 px, the preview pinned: the question is a sheet along the bottom, Save as new focused, Cancel
+    there; Cancel saves nothing."""
+    page = new_page(browser, "phone", errors)
+    page.goto(base + "/")
+    open_formulas(page)
+    page.click("#psi-new")
+    page.wait_for_selector("#psi-ed #psi-src", timeout=10000)
+    page.fill("#psi-src", 'name "Copy phone"\ngray(x)')
+    page.wait_for_timeout(400)
+    page.click("#psi-save")
+    page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+    page.fill("#psi-name", "Copy phone 9")
+    page.dispatch_event("#psi-name", "change")
+    page.wait_for_function("document.querySelector('#psi-src').value.startsWith('name \"Copy phone 9\"')", timeout=5000)
+    page.click("#psi-save")
+    page.wait_for_selector("#psi-choose", timeout=5000)
+    st = page.evaluate("""() => { const c = document.querySelector('#psi-choose'), r = c.getBoundingClientRect();
+        return [c.classList.contains('sheet'), Math.round(innerHeight - r.bottom) < 2, document.activeElement.id, [...c.querySelectorAll('button')].map(b => b.textContent)]; }""")
+    shot(page, "formulas-copy-ask", "phone")
+    page.click("#psi-choose-2")
+    page.wait_for_timeout(300)
+    left = page.evaluate("() => import('./js/fstore.js').then((S) => S.list().filter(f => /^Copy phone/.test(f.name)).map(f => f.name))")
+    check(st == [True, True, "psi-choose-0", ["Save as new", "Rename “Copy phone”", "Cancel"]] and left == ["Copy phone"],
+          f"copy (phone): the question a sheet at the bottom, Save as new focused, Cancel saves nothing ({st}, {left})")
+    page.evaluate("() => import('./js/fstore.js').then(async (S) => { for (const f of S.list().filter(f => /^Copy phone/.test(f.name))) await S.drop(f); })")
+    page.context.close()
+
+
+def formulas_copy_pass(browser, base: str, card: bool, errors: list[str]) -> None:
+    if True:
+        what = "card" if card else "no card"
+        page = new_page(browser, "laptop", errors)
+        page.goto(base + "/")
+        files = lambda: page.evaluate("""() => import('./js/state.js').then(async ({ app }) => {
+            const l = await app.src.list('/formulas').catch(() => []), o = {};
+            for (const r of l) if (/\\.psi$/.test(r.name)) o[r.name] = await app.src.readText('/formulas/' + r.name);
+            return o; })""") if card else page.evaluate("""() => Object.fromEntries(JSON.parse(localStorage.getItem('odmd.psi.mine') || '[]').map(r => [String(r.id), r.src]))""")
+        mine = lambda: page.eval_on_selector_all("#psi-mine .psi-tile", "els => els.map(e => e.dataset.name)")
+        open_formulas(page)
+        before = files()
+        page.click("#psi-new")
+        page.wait_for_selector("#psi-ed #psi-src", timeout=10000)
+        page.fill("#psi-src", 'name "Copy dusk"\ngray(x)')
+        page.wait_for_timeout(400)
+        page.click("#psi-save")
+        page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+        orig = {k: v for k, v in files().items() if k not in before}
+        check(len(orig) == 1 and list(orig.values())[0] == 'name "Copy dusk"\ngray(x)', f"copy ({what}): saved once ({list(orig)})")
+        ok = list(orig)[0]
+        # Its name changed and Save: asked, Save as new focused; Escape saves nothing.
+        page.fill("#psi-name", "Copy dawn")
+        page.dispatch_event("#psi-name", "change")
+        # (The name goes into its `name` line just after the change: the text read after that.)
+        page.wait_for_function("document.querySelector('#psi-src').value.startsWith('name \"Copy dawn\"')", timeout=5000)
+        page.fill("#psi-src", page.input_value("#psi-src").replace("gray(x)", "gray(y)"))
+        page.wait_for_timeout(400)
+        page.click("#psi-save")
+        page.wait_for_selector("#psi-choose", timeout=5000)
+        q = (page.get_attribute("#psi-choose", "role"), page.get_attribute("#psi-choose", "aria-label"), page.evaluate("document.activeElement.textContent"),
+             page.eval_on_selector_all("#psi-choose button", "els => els.map(e => e.textContent)"))
+        check(q == ("alertdialog", "Save as a new Formula, or rename “Copy dusk”?", "Save as new", ["Save as new", "Rename “Copy dusk”", "Cancel"])
+              and page.get_attribute("#psi-choose", "aria-modal") == "true" and page.inner_text("#psi-ed .tick") == "",
+              f"copy ({what}): a changed name asks, Save as new focused ({q})")
+        if card:
+            shot(page, "formulas-copy-ask", "laptop")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        check(files()[ok] == 'name "Copy dusk"\ngray(x)' and page.locator("#psi-choose").count() == 0, f"copy ({what}): Escape saves nothing")
+        # Save as new: the original as it was, byte for byte (and its compiled file); a new one; the editor on it.
+        psb = (lambda: page.evaluate("""(f) => import('./js/state.js').then(({ app }) => app.src.readBytes('/formulas/' + f.replace(/\\.psi$/, '.psb')).then((b) => Array.from(b)))""", ok)) if card else (lambda: None)
+        psb0 = psb()
+        page.click("#psi-save")
+        page.wait_for_selector("#psi-choose", timeout=5000)
+        page.click("#psi-choose-0")
+        page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+        page.wait_for_timeout(300)
+        now = files()
+        new = {k: v for k, v in now.items() if k not in before and k != ok}
+        hk = page.evaluate("import('./js/util.js').then(m => m.store.get('psi.draft'))")
+        vers = page.evaluate("(k) => JSON.parse(localStorage.getItem('odmd.psi.v.m' + k) || '[]').length", hk.get("id"))
+        check(now[ok] == 'name "Copy dusk"\ngray(x)' and psb() == psb0 and list(new.values()) == ['name "Copy dawn"\ngray(y)'] and str(hk.get("id")).endswith(list(new)[0]) and vers == 1,
+              f"copy ({what}): Save as new leaves the original byte for byte, makes {list(new)}, the editor on it, one version of its own ({vers})")
+        nk = list(new)[0]
+        # Rename (the copy): the same one, its versions keeping the old text.
+        page.fill("#psi-name", "Copy noon")
+        page.dispatch_event("#psi-name", "change")
+        page.wait_for_timeout(300)
+        page.click("#psi-save")
+        page.wait_for_selector("#psi-choose", timeout=5000)
+        page.click("#psi-choose-1")
+        page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+        page.wait_for_timeout(300)
+        now = files()
+        olds = page.evaluate("(k) => JSON.parse(localStorage.getItem('odmd.psi.v.m' + k) || '[]').map(v => v.src)", hk.get("id"))
+        check(now[nk] == 'name "Copy noon"\ngray(y)' and len(now) == len(before) + 2 and any("Copy dawn" in (v or "") for v in olds),
+              f"copy ({what}): Rename keeps it the same one, renamed; Earlier versions has the text before ({len(olds)} versions)")
+        # Only the code changed: Save just saves.
+        page.fill("#psi-src", page.input_value("#psi-src").replace("gray(y)", "gray(x*y)"))
+        page.wait_for_timeout(300)
+        page.click("#psi-save")
+        page.wait_for_timeout(600)
+        check(page.locator("#psi-choose").count() == 0 and files()[nk].endswith("gray(x*y)"), f"copy ({what}): only the code changed, Save just saves")
+        # A name another of yours has: a numbered one offered.
+        page.fill("#psi-name", "Copy dusk")
+        page.dispatch_event("#psi-name", "change")
+        page.wait_for_timeout(300)
+        page.click("#psi-save")
+        page.wait_for_selector("#psi-choose", timeout=5000)
+        page.click("#psi-choose-1")  # Rename (the copy: what it was opened as kept first in its versions)
+        page.wait_for_selector("#psi-choose >> text=Another of your Formulas", timeout=5000)
+        q2 = page.eval_on_selector_all("#psi-choose button", "els => els.map(e => e.textContent)")
+        if card:
+            shot(page, "formulas-copy-taken", "laptop")
+        page.click("#psi-choose-0")
+        page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+        page.wait_for_timeout(300)
+        now = files()
+        check(q2 == ["Save it as “Copy dusk 2”", "Cancel"] and now[ok] == 'name "Copy dusk"\ngray(x)' and now[nk].startswith('name "Copy dusk 2"'),
+              f"copy ({what}): a name another has is offered numbered ({q2}), the other untouched")
+        # Save a copy, tapped twice: "<name> 3", once; the editor on it.
+        page.dblclick("#psi-ed-copy")
+        page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+        page.wait_for_timeout(300)
+        now2 = files()
+        made = [v for k, v in now2.items() if k not in now]
+        check(len(made) == 1 and made[0].startswith('name "Copy dusk 3"') and page.input_value("#psi-name") == "Copy dusk 3",
+              f"copy ({what}): Save a copy makes “Copy dusk 3”, the editor on it ({[m[:22] for m in made]})")
+        if card:
+            # The compiled file's write failing: no half-made Formula, the name as it was, said; again, the same name.
+            fails = []
+            def once(route):
+                if route.request.method == "PUT" and not fails:
+                    fails.append(1)
+                    route.fulfill(status=500, body="card error", headers={"content-type": "text/plain"})
+                else:
+                    route.fallback()
+            page.route("**/api/files/formulas/*.psb*", once)
+            expected.append("/api/files/formulas/")
+            n0, f0 = page.input_value("#psi-name"), files()
+            page.click("#psi-ed-copy")
+            page.wait_for_selector("#psi-ed .tick.bad", timeout=5000)
+            bad = (page.inner_text("#psi-ed .tick"), page.input_value("#psi-name"), sorted(files()) == sorted(f0))
+            page.unroute("**/api/files/formulas/*.psb*", once)
+            expected.remove("/api/files/formulas/")
+            page.click("#psi-ed-copy")
+            page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+            page.wait_for_timeout(300)
+            again = [v for k, v in files().items() if k not in f0]
+            check(fails and bad[0].startswith("Couldn’t save") and bad[1] == n0 and bad[2] and len(again) == 1 and again[0].startswith('name "Copy dusk 4"'),
+                  f"copy (card): a failed save leaves no half, the name as it was ({bad}); again, “Copy dusk 4” ({[a[:20] for a in again]})")
+            # A list from before another writer's new one: never written over.
+            got = page.evaluate("""() => Promise.all([import('./js/state.js'), import('./js/fstore.js')]).then(async ([{ app }, S]) => {
+                await app.src.writeFile('/formulas/copy-zed.psi', 'name "Other zed"\\ngray(x)');
+                const r = await S.put({ name: 'Copy zed', src: 'name "Copy zed"\\ngray(y)' });
+                const o = await app.src.readText('/formulas/copy-zed.psi');
+                await app.src.deleteFile('/formulas/copy-zed.psi');
+                await S.drop(r);
+                return [r.file, o]; })""")
+            check(got == ["/formulas/copy-zed-2.psi", 'name "Other zed"\ngray(x)'], f"copy (card): a new one never replaces one the page hadn't seen ({got})")
+        # Duplicate in Details.
+        page.click("#psi-back")
+        page.wait_for_selector("#psi-mine .psi-tile", timeout=5000)
+        page.click("#psi-mine .psi-tile[data-name='Copy dusk']")
+        page.wait_for_selector("#psi-dup:visible", timeout=5000)
+        if card:
+            shot(page, "formulas-duplicate", "laptop")
+        n0 = files()
+        page.click("#psi-dup")
+        page.wait_for_timeout(800)
+        dup = [v for k, v in files().items() if k not in n0]
+        dn = "Copy dusk 5" if card else "Copy dusk 4"
+        check(dup == [f'name "{dn}"\ngray(x)'] and dn in mine() and files()[ok] == 'name "Copy dusk"\ngray(x)'
+              and page.inner_text("#psi-d-title") == dn, f"copy ({what}): Duplicate makes “{dn}” beside it ({dup}, {mine()})")
+        page.click("#psi-ex .psi-tile >> nth=0")
+        page.wait_for_timeout(300)
+        check(page.inner_text("#psi-edit") == "Remix" and page.is_hidden("#psi-dup"), f"copy ({what}): a bundled one has Remix, no Duplicate")
+        if card:
+            # A new one never lands on a name already on the card: FAT's any-case match, and a gallery add's
+            # compiled half with no source.
+            got = page.evaluate("""() => Promise.all([import('./js/state.js'), import('./js/fstore.js')]).then(async ([{ app }, S]) => {
+                await app.src.writeFile('/formulas/Copy-Eve.PSI', 'name "Other eve"\\ngray(x)');
+                await app.src.writeFile('/formulas/copy-ann.psb', new Blob([new Uint8Array(4)]));
+                await S.load();
+                const a = await S.put({ name: 'Copy eve', src: 'name "Copy eve"\\ngray(x)' }), b = await S.put({ name: 'Copy ann', src: 'name "Copy ann"\\ngray(x)' });
+                await app.src.deleteFile('/formulas/copy-ann.psb');
+                await app.src.deleteFile('/formulas/Copy-Eve.PSI');
+                for (const f of S.list().filter(f => /^(Copy eve|Copy ann)$/.test(f.name))) await S.drop(f);
+                await S.load();
+                return [a.file, b.file]; })""")
+            check(got == ["/formulas/copy-eve-2.psi", "/formulas/copy-ann-2.psi"], f"copy (card): a new one takes the next free name on the card ({got})")
+        if card:
+            # One this browser never saved (put on the card elsewhere), changed and saved: what it was opened as is
+            # in its Earlier versions, so it can be had back.
+            page.evaluate("() => import('./js/state.js').then(({ app }) => app.src.writeFile('/formulas/copy-old.psi', 'name \"Copy old\"\\ngray(0.5)'))")
+            page.reload()
+            open_formulas(page)
+            page.click("#psi-mine .psi-tile[data-name='Copy old']")
+            page.click("#psi-edit")
+            page.wait_for_selector("#psi-ed #psi-src", timeout=10000)
+            page.wait_for_timeout(400)
+            page.fill("#psi-src", 'name "Copy old"\ngray(0.7)')
+            page.wait_for_timeout(400)
+            page.click("#psi-save")
+            page.wait_for_selector("#psi-ed .tick.ok", timeout=5000)
+            page.wait_for_timeout(300)
+            vs = page.evaluate("() => JSON.parse(localStorage.getItem('odmd.psi.v.m/formulas/copy-old.psi') || '[]').map(v => v.src)")
+            check('name "Copy old"\ngray(0.5)' in vs and 'name "Copy old"\ngray(0.7)' in vs, f"copy (card): a save over one never saved here keeps what it was opened as ({vs})")
+            page.evaluate("() => import('./js/fstore.js').then(async (S) => { for (const f of S.list().filter(f => f.name == 'Copy old')) await S.drop(f); })")
+            page.click("#psi-back")
+            page.wait_for_selector("#psi-mine .psi-tile", timeout=5000)
+            # From the site with a name one of yours has, another text: numbered, never two of one name.
+            opener = new_page(browser, "laptop", errors)
+            opener.goto(base + "/version.txt")
+            other = remix_open(opener, base, errors, 'name "Copy dusk"\nloop 4\ngray(1 - x)', "Copy dusk")
+            nm = other.input_value("#psi-name")
+            check(re.fullmatch(r"Copy dusk \d+", nm) is not None and other.input_value("#psi-src").startswith(f'name "{nm}"')
+                  and files()[ok] == 'name "Copy dusk"\ngray(x)', f"copy (card): one from the site with a name one of yours has is numbered ({nm!r})")
+            opener.context.close()
+        # Tidy: the copies go.
+        page.evaluate("""() => import('./js/fstore.js').then(async (S) => { for (const f of S.list().filter(f => /^Copy (dusk|dawn|noon)/.test(f.name))) await S.drop(f); })""")
+        page.context.close()
 
 
 def clear_toasts(page: Page) -> None:
@@ -12399,7 +12644,7 @@ def www_update_pass(browser) -> None:
 # A section that takes a page gets a fresh one on Now. WEB_SMOKE_MOCK_ARGS adds
 # mock options (e.g. WEB_SMOKE_ONLY=smart WEB_SMOKE_MOCK_ARGS="--read-delay 300
 # --write-delay 100": requests answered out of the order they were sent).
-ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_code": formulas_code_field_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
+ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_copy": formulas_copy_checks, "formulas_code": formulas_code_field_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
 ONLY_PAGE = {"now_sync": now_sync_checks, "follow": follow_checks, "events": events_checks}
 # (A sprite from a picture, on its own: WEB_SMOKE_ONLY=psi_import.)
 ONLY_BROWSER["psi_import"] = psi_import_checks
