@@ -1641,6 +1641,13 @@ impl Prog {
             * TURN_US;
         // The tweens: 32 entries' (or 16's) mixes once a frame.
         let tweens = self.tweens().len() as u32 * TWEEN_US;
+        // The frame steps (`ops[..frame_end]` before the tweens): once a
+        // frame each, on the VM with or without the JIT ([`frame_ns`]).
+        let frame_steps = (self.ops[..self.tweens().start]
+            .iter()
+            .map(|o| u64::from(frame_ns(o.code)))
+            .sum::<u64>()
+            / 1000) as u32;
         // The loop itself (a pixel's colour is counted above: `gray(x)` is
         // 45 + 120, as measured); then what the real paths add to the VM's
         // own frame — the effect's copy into the canvas, the look's rows
@@ -1667,6 +1674,7 @@ impl Prog {
             + row * 10
             + turns
             + tweens
+            + frame_steps
             + scenes
             + self.draw_cost_with(lanes, usize::MAX, frame.map(|f| (f.known, f.taken)))
             + self.overlay_us()
@@ -2775,8 +2783,11 @@ pub(crate) const LANE_STEP_NS: u64 = 800;
 pub(crate) const LANE_CHUNK_NS: u64 = 1_000;
 /// (s2probe-a, 2026-10-28: a loop of 1,024 off-panel dots 722 ns a turn
 /// over the base as lanes, the dot ~420 of it; +70 for a dot reading a
-/// lane: `LANE_READ_NS` a line's or dot's operand from a lane.)
-pub(crate) const LANE_TURN_NS: u64 = 300;
+/// lane: `LANE_READ_NS` a line's or dot's operand from a lane. psi-refresh
+/// probe4, 2026-11-30, `DRAW_LANES` again: 641 a turn, and the dot loops
+/// 80-130 ns a turn under s2probe-a's all through, their lines' the same:
+/// 300 -> 210.)
+pub(crate) const LANE_TURN_NS: u64 = 210;
 pub(crate) const LANE_READ_NS: u64 = 70;
 /// A draw lane step without a lane loop of its own (`vm::lane_draw`'s
 /// other steps, worked out turn by turn by the scalar functions): the
@@ -2905,6 +2916,23 @@ pub(crate) const NOISE_FLAT_NS: u32 = 565;
 /// A value step's cost, ns a pixel at 128 lanes on the ESP32, from
 /// `psi-probe` (2026-10-26): what [`Program::esp32_us`] adds up, and what the
 /// compiler weighs when it chooses values for the still cache.
+/// A frame step's cost, ns (once a frame, a scalar on the VM): psi-refresh
+/// probe4 on a test board (2026-11-30, `CAL_FRAME`: chains of 128 adds,
+/// hashes and sines and 64 noises against one add, the VM's frame
+/// directly): an add 425, a hash 535, a noise 1,160, a sine 944. The
+/// dispatch and the operands' slots ~360 over the step's own work
+/// ([`value_ns`], a lane's per element: add 410, hash 580, noise 1,215
+/// by it); the scalar sine and cosine their own (the lanes' table walk is
+/// not theirs). Before, frame steps cost nothing in the estimate: Neon
+/// city (263 of them) and p0 big (351) read 13-20 % under.
+pub(crate) fn frame_ns(c: u8) -> u32 {
+    use code::*;
+    match c {
+        SIN | COS => 944,
+        c => 360 + value_ns(c),
+    }
+}
+
 pub(crate) fn value_ns(c: u8) -> u32 {
     use code::*;
     match c {

@@ -120,48 +120,51 @@ pub const EFFECTS: &[(&str, &str, u32)] = &[
 // s2probe-b's before it): the draw rows with their loops run as lanes, VM
 // p50 µs a frame, compared over the one-dot base (`DRAW_LANES_BASE`); the
 // last two rows: steps laned since psi-speed3, and steps still worked out
-// turn by turn (`LANE_EVAL_NS`).
-pub const DRAW_LANES_BASE: u32 = 633;
+// turn by turn (`LANE_EVAL_NS`). The base and every row again by
+// psi-refresh (1.1.0-beta.4.probe4, 2026-11-30, the spare test board),
+// their sources as written here: the dot loops 80-130 ns a turn faster
+// than s3probe-a's, the line loops the same (`LANE_TURN_NS` 300 -> 210).
+pub const DRAW_LANES_BASE: u32 = 674;
 pub const DRAW_LANES: &[(&str, &str, u32)] = &[
     (
         "lanes: 1024 dots off",
         "draw { for k < 1024 { dot(-1, -1, t) } }\ngray(ink)",
-        1371,
+        1330,
     ),
     (
         "lanes: +add",
         "draw { for k < 1024 { dot(-1, -1, k + t) } }\ngray(ink)",
-        1516,
+        1456,
     ),
     (
         "lanes: +hash",
         "draw { for k < 1024 { dot(-1, -1, hash(k, t)) } }\ngray(ink)",
-        1597,
+        1536,
     ),
     (
         "lanes: dot on panel x1024",
         "draw { for k < 1024 { dot(k % 128, 5 + t) } }\ngray(ink)",
-        2044,
+        1953,
     ),
     (
         "lanes: line 12 x256",
         "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)",
-        1882,
+        1922,
     ),
     (
         "lanes: line 100 x64",
         "draw { for k < 64 { line(10, 5, 109, 5 + t) } }\ngray(ink)",
-        2395,
+        2484,
     ),
     (
         "lanes: laned mod cmp sin",
         "draw { for k < 1024 { dot(-1, -1, sin(k*0.01 + t) + (k % 7 >= 3) + (k % 5 != 1)) } }\ngray(ink)",
-        2236,
+        2186,
     ),
     (
         "lanes: eval noise digit sqrt step",
         "draw { for k < 1024 { dot(-1, -1, noise(k*0.1, t, 0.5) + digit(k % 10, 1, 2) + sqrt(k + t) + step(0.5, frac(k*0.3))) } }\ngray(ink)",
-        5903,
+        5781,
     ),
 ];
 // The examples' VM frames (`speed2` rows, as compiled with the runs and
@@ -377,11 +380,12 @@ pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
     // (Lightning 0.5, Rain 0), by psi-refresh, 2026-11-30,
     // 1.1.0-beta.4.probe3 (built from 8e959f4): the real path, JIT off and
     // on. The other rows here stay at their own runs'. Against the
-    // per-frame estimate at those controls, VM -13 %, JIT -20 %, the
-    // band's edge: the estimate costs no frame steps (`ops[..frame_end]`;
-    // Neon city has 263 of them), and guesses its ink lines at 12 px;
-    // psi-refresh's CAL_FRAME, CAL_SCENES and CAL_INK rows measure what
-    // a model for them needs, and "Neon city (rain 1)" the rain.)
+    // per-frame estimate at those controls: VM -13 %, JIT -20 % while the
+    // estimate costed no frame steps (Neon city has 263); VM -10 %, JIT
+    // -17 % with them (`frame_ns`, from probe4's CAL_FRAME rows). Its
+    // scenes and its lines are within 0-8 % on probe4's CAL_SCENES and
+    // CAL_INK rows (the VM's); what is left is on the JIT's side, and the
+    // rain's cost is "Neon city (rain 1)", probe5's.)
     ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4647, 4116),
 ];
 

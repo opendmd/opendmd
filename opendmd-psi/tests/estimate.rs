@@ -108,11 +108,14 @@ fn the_estimate_is_within_15_percent_of_the_device() {
     // The examples as compiled now (VM frames, s2probe-a's speed2 rows).
     // (Not held, said: Starfield's direct frame, 192 lines of ~3 px in a
     // lane loop, fell 15 % (2,078 -> 1,762 µs) between s2probe-b and
-    // psi-refresh with its estimate the same (2,393), while its real-path
-    // frame, `EFFECTS`, is within 11 % of it. The draw stage's lane rows,
-    // `DRAW_LANES` (2026-10-28), are not measured again yet: until they
-    // are, which of the lane costs moved is not known, so the model is not
-    // retuned to this one row.)
+    // psi-refresh with its estimate the same, while its real-path frame,
+    // `EFFECTS`, is within 10 % of it. `DRAW_LANES` measured again
+    // (probe4, 2026-11-30: within 6 % now, `LANE_TURN_NS` refitted) and
+    // psi-refresh's `CAL_INK` lines (3, 12, 25 px, and 3 px with ends the
+    // estimate can't see: within 0-8 %) leave what is over in Starfield
+    // itself: its lines' ends are worked out per star (6 px counted where
+    // ~3.4 are drawn) and ~15 % of its heads are off the panel, their
+    // lines skipped: what the estimate cannot see.)
     const NOT_HELD: &[&str] = &["Starfield"];
     for &(name, src, us) in measured::SPEED2 {
         let est = est_of(src) as u32;
@@ -121,7 +124,7 @@ fn the_estimate_is_within_15_percent_of_the_device() {
         rows.push(format!(
             "{name:<30} measured {us:>5} est {est:>5} ({:+.0} %){}",
             (r - 1.0) * 100.0,
-            if held { "" } else { " (not held: the draw stage's lane rows not measured again)" }
+            if held { "" } else { " (not held: its lines' lengths and skips are the data's)" }
         ));
         if held && !(0.85..=1.15).contains(&r) {
             bad.push(name.to_string());
