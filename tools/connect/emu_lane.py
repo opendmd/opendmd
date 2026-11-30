@@ -406,6 +406,7 @@ class Lane:
 
         async with aiohttp.ClientSession() as http:
             a = Controller(self.ctl_base, dev, "emulator")
+            self._a = a
             a.sk, a.pub, a.k = key, bytes(key.verify_key), tk
             at = await a.attach(http)
             self.expect(at and at.get("online") is True and a.sess and bytes.fromhex(sess) == a.sess, "a controller attaches: online, the panel's sess", json.dumps(at))
@@ -1969,9 +1970,17 @@ class Lane:
         await self.http("POST", "/api/test/clock?land_hold=10000")
         part = asyncio.create_task(cmd("formula-part", last))
         held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
-        other = await cmd("formula-add", self.add_args(a2, s2_, p2_, e2_, 35))
-        other_part = await cmd("formula-part", {"id": 35, "off": 0, "data": odc.b64url((s2_ + p2_)[:odc.ADD_MAX_PART])})
+        # (Sent while the last part's ack is awaited: their acks collected
+        # after it, by their n.)
+        ctl = self._a
+        fo = ctl.frame("formula-add", self.add_args(a2, s2_, p2_, e2_, 35))
+        await ctl.send(fo)
+        fp = ctl.frame("formula-part", {"id": 35, "off": 0, "data": odc.b64url((s2_ + p2_)[:odc.ADD_MAX_PART])})
+        await ctl.send(fp)
         r = await part
+        n_of = lambda f: odc.loads(f[odc.COMMAND_HEAD:])["n"]  # noqa: E731
+        other = await ctl.until("ack", lambda m: m.get("n") == n_of(fo), timeout=60)
+        other_part = await ctl.until("ack", lambda m: m.get("n") == n_of(fp), timeout=60)
         for _ in range(10):
             if (r or {}).get("r", {}).get("done"):
                 break
