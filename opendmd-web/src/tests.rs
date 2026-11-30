@@ -18,6 +18,16 @@ const LOOK: Look = Look {
     flat: false,
 };
 
+/// `fx::set_frame_floor` is one value for the process (the page has one
+/// glow), and `Player::set_display` sets it: a virtual file's frame delay
+/// (`boot::frame_delay`) is 10 ms or 20 ms by whichever test set it last.
+/// The tests that set it or depend on it hold this, so tests on other
+/// threads don't change it under them.
+fn fx_floor() -> std::sync::MutexGuard<'static, ()> {
+    static FLOOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FLOOR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A 128x32 GIF of `frames` frames, each a single white pixel at (4, 2)
 /// shown for 50 ms.
 fn white_pixel_gif(frames: usize) -> Vec<u8> {
@@ -289,6 +299,7 @@ fn show_rgb_replaces_the_file() {
 
 #[test]
 fn raw_is_the_leds_before_the_look() {
+    let _floor = fx_floor();
     // The desk scene's frame: one pixel an LED, tinted, whatever the LED
     // look draws at its scale; nothing kept until asked for.
     let mut player = Player::new(4, LOOK);
@@ -478,6 +489,7 @@ mod js {
 
 #[test]
 fn a_virtual_file_plays_with_no_bytes_and_the_panel_look_applies() {
+    let _floor = fx_floor();
     // Flat at scale 1: the RGBA is the canvas as the panel shows it.
     let mut p = Player::new(1, Look { flat: true, ..LOOK });
     p.set_transition(Transition::new(
@@ -648,7 +660,11 @@ fn only_a_gif_catches_up_its_frames() {
     // A virtual file (the boot animation, drawn live like a Formula) at
     // 30 Hz, with a 90 ms hitch: one engine frame a tick, never a run of
     // them — its position moves a frame at most from one tick to the next.
+    // (No glow: 10 ms frames, held so no other test changes them meanwhile.)
+    let _floor = fx_floor();
+    opendmd_core::fx::set_frame_floor(0);
     let delay = opendmd_core::boot::frame_delay().as_secs_f64() * 1000.0;
+    assert_eq!(delay, 10.0);
     let mut p = Player::new(1, Look { flat: true, ..LOOK });
     p.load("@boot?v=1", Vec::new(), ms(0));
     let (mut t, mut last, mut most) = (0.0, 0.0, 0.0f64);
