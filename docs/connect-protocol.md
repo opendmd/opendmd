@@ -426,10 +426,18 @@ one forever.
    signature (`not-allowed`). Then, before the card is read: the card-read
    rate (one directory pass for an add per key in 2 s and per panel in 1 s:
    `rate`, with `"retry_ms"`, the wait until a read would go; a pass that
-   finds the Formula already there counts too; a pass refused, `quota` or
-   `busy`, counts as an "already there" answer and that key waits 30 s
-   for its next: `rate` with `retry_ms`), the same add again (below),
-   another key's add under way (`busy`), and the day's counts, in the last
+   finds the Formula already there counts too; a pass refused `quota`
+   counts as an "already there" answer and that key waits 30 s for its
+   next; one refused `busy` (short of heap, the card) counts nothing and
+   that key waits 5 s: `rate` with `retry_ms`), the same add again
+   (below), another key's add under way (`busy` with `"retry_ms"`, the time
+   until it gives way or its life ends, at most 60 s: an add whose key has
+   sent it nothing for 60 s (no part, no resume, no landing tried again)
+   gives way to another key's new add, so one key cannot keep the panel's
+   one add for its whole 5 minutes by never sending; its key's next part
+   is then `not-allowed` with `"why":"gave-way"`, and a client sends the
+   same `formula-add` again, which starts it afresh from offset 0), and
+   the day's counts, in the last
    day of the panel's uptime: adds started, 64 per controller key and 128
    in all, and "already there" answers (below), 64 per controller key and
    128 in all (`quota`; counted in RAM; a restart starts them again, and
@@ -440,8 +448,10 @@ one forever.
    removed.
 
    **The same add again (a resume).** A controller resumes an add by
-   sending the same `formula-add` again: the same `id` and the same
-   arguments (the panel compares them all), signed in a new command (a
+   sending the same `formula-add` again: the same `id`, the same
+   arguments and the same gallery signature (`kid`, `abi`, `rev`, `sig`:
+   the panel compares them all; the same arguments signed otherwise are
+   another add), signed in a new command (a
    new `n`, any session). It answers `r {next}`: the stream offset (source
    then compiled file) of the first byte it does not have, where the next
    `formula-part` goes; `done` again if it landed. With all its bytes in,
@@ -479,8 +489,12 @@ one forever.
    source then the compiled file, written to part files named by a tag
    only this add has (its id, its signature's first bytes, a random
    nonce), removed by those exact names. Each part's `ack` is `r {next}`. With no add held:
-   `not-allowed`, before the card. A part out of order is `bad-arg` and
-   nothing is written; another key's is `not-allowed`. A part the panel
+   `not-allowed`, before the card; if the add it belongs to gave way to
+   another key's (step 1), `not-allowed` with `"why":"gave-way"`: the
+   client sends its `formula-add` again (`busy` with `retry_ms` while the
+   other add is held), which starts it afresh from offset 0. A part out of
+   order is `bad-arg` and nothing is written; another key's is
+   `not-allowed`. A part the panel
    cannot write now (a LAN transfer on the card, a card error) is `busy`
    and not taken: the add is kept where it was, and the same part again
    (or a resume, for its `next`) goes on from there.
@@ -521,6 +535,19 @@ one forever.
    same add again starts fresh). Anything else starts fresh after it. The
    states and what each command gets in each are a table at the top of
    `opendmd-core/src/connect/fadd.rs`, held by its tests.
+
+   **Waits and margins.** The network worker answers a landing within 3 s
+   and a gallery verify within 1 s; meanwhile it reads nothing, so an ack
+   (and the server's frames) wait at most that long. The panel's own
+   keepalive is a ping every 90 s with two unanswered allowed (180 s); the
+   relay has no idle timer on the panel's socket; a controller waits
+   seconds for an ack (`tools/connect/fadd-send.py`: 10 s, 15 s for a
+   part). A card that hangs inside a landing's own card I/O keeps that
+   landing, and so every add, `busy` until a restart (a FatFs call cannot
+   be stopped safely midway); the panel says so in its log once a minute.
+   A power cut between a new Formula's two renames leaves its `.psb`
+   without its `.psi`: never listed or played; the next boot's pass
+   removes it and the part files, and the same add again lands it whole.
 
 **What a page sends** (Add to panel): for the gallery Formula `slug`, the
 published source (the gallery file without its two or three header lines,

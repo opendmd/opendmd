@@ -57,10 +57,17 @@ fn part_path(tag: &str, p: Part) -> String {
     format!("{}/.add-{tag}.{}.part", dir(), if p == Part::Source { "psi" } else { "psb" })
 }
 
-/// An add's part files, by their exact names.
+/// Where a refill moves the stale `.psb` aside while the new one goes in.
+fn old_path(tag: &str) -> String {
+    format!("{}/.add-{tag}.old.part", dir())
+}
+
+/// An add's part files, by their exact names (the refill's stale `.psb`
+/// moved aside too, if a restart left it).
 fn remove_parts(tag: &str) {
     let _ = std::fs::remove_file(part_path(tag, Part::Source));
     let _ = std::fs::remove_file(part_path(tag, Part::Psb));
+    let _ = std::fs::remove_file(old_path(tag));
 }
 
 /// A LAN transfer (an upload, a stream, an update's) shares the card.
@@ -287,6 +294,30 @@ static LAST_VERIFY_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 static LAST_VERIFY_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static VERIFIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static GAVE_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The last landing task's stack left unused, and the largest free block
+/// as it began (B).
+static LAST_LAND_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_LAND_LARGEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The largest free block as the last verify began (B).
+static LAST_VERIFY_LARGEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `,"fadd":{…}` for Connect's status: the gallery verify's time and its
+/// task's stack left, the landing task's stack left, the largest free block
+/// as each began, the verifies run and those given up (the heap gate, or
+/// no answer in time).
+pub fn status_fields() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    format!(
+        r#","fadd":{{"verify_us":{},"verify_stack_left":{},"verify_largest":{},"land_stack_left":{},"land_largest":{},"verifies":{},"gave_up":{}}}"#,
+        LAST_VERIFY_US.load(Relaxed),
+        LAST_VERIFY_LEFT.load(Relaxed),
+        LAST_VERIFY_LARGEST.load(Relaxed),
+        LAST_LAND_LEFT.load(Relaxed),
+        LAST_LAND_LARGEST.load(Relaxed),
+        VERIFIES.load(Relaxed),
+        GAVE_UP.load(Relaxed),
+    )
+}
 
 /// Gallery verifies run since boot (the emulator lane's flood count).
 #[cfg(feature = "connect-test")]
@@ -418,6 +449,7 @@ fn run_verify(job: Box<fadd::VerifyJob>) -> Option<Result<Signed, Refusal>> {
         GAVE_UP.fetch_add(1, Relaxed);
         return None;
     }
+    LAST_VERIFY_LARGEST.store(crate::state::largest_free_block() as u32, Relaxed);
     let t = std::time::Instant::now();
     // SAFETY: a query about the calling task (the network worker).
     let prio = unsafe { esp_idf_sys::uxTaskPriorityGet(core::ptr::null_mut()) };
@@ -443,20 +475,75 @@ pub(super) fn install() {
 pub static DATE_FAIL_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The emulator's Connect image only: the next landing waits this long
-/// (ms) with its Formula claimed, before its checks (`POST
-/// /api/test/clock?land_hold=N`), so the lane can race a LAN save with it.
+/// (ms) with its Formula claimed (`POST /api/test/clock?land_hold=N`), at
+/// [`LAND_HOLD_AT`]: after its checks (0), or between its two renames (1,
+/// `&at=between`: a restart there is a power cut between them).
 #[cfg(feature = "connect-test")]
 pub static LAND_HOLD_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "connect-test")]
+pub static LAND_HOLD_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-fn land_held_on_purpose() {
+/// Where a landing may be held or made to fail on purpose (the lane's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum At {
+    /// After the checks, before the renames.
+    Checked = 0,
+    /// Between a new Formula's two renames.
+    Between = 1,
+    /// The task's creation.
+    Task = 2,
+    /// The card read back (a card pulled mid-landing).
+    Card = 3,
+    /// A new Formula's first rename (the `.psb`).
+    Rename1 = 4,
+    /// Its second (the `.psi`).
+    Rename2 = 5,
+    /// A refill's moving the stale `.psb` aside.
+    Aside = 6,
+    /// A refill's renaming the new `.psb` in.
+    RenameIn = 7,
+}
+
+/// The emulator's Connect image only: the next landing fails at this point
+/// once (`POST /api/test/clock?land_fail=<name>`; 0xff: none).
+#[cfg(feature = "connect-test")]
+pub static LAND_FAIL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xff);
+
+fn land_held_on_purpose(at: At) {
     #[cfg(feature = "connect-test")]
     {
-        let ms = LAND_HOLD_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
-        if ms > 0 {
-            log::warn!("clock-test: this landing holds its Formula {ms} ms on purpose (connect-test)");
-            std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+        use std::sync::atomic::Ordering::Relaxed;
+        if LAND_HOLD_AT.load(Relaxed) == at as u8 {
+            let ms = LAND_HOLD_MS.swap(0, Relaxed);
+            if ms > 0 {
+                log::warn!("clock-test: this landing holds its Formula {ms} ms on purpose (connect-test)");
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+            }
         }
     }
+    #[cfg(not(feature = "connect-test"))]
+    let _ = at;
+}
+
+/// The lane's failure at `at`, once.
+fn fails_on_purpose(at: At) -> bool {
+    #[cfg(feature = "connect-test")]
+    if LAND_FAIL.compare_exchange(at as u8, 0xff, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+        log::warn!("clock-test: this landing fails at step {} on purpose (connect-test)", at as u8);
+        return true;
+    }
+    #[cfg(not(feature = "connect-test"))]
+    let _ = at;
+    false
+}
+
+/// A landing's rename, or the lane's failure at `at`.
+fn rename(at: At, from: &str, to: &str) -> std::io::Result<()> {
+    if fails_on_purpose(at) {
+        return Err(std::io::Error::other("failed on purpose"));
+    }
+    std::fs::rename(from, to)
 }
 
 fn date_fails_on_purpose() -> bool {
@@ -501,6 +588,16 @@ const LAND_WAIT_MS: u32 = 3000;
 /// lives only while that task does: no expiry of its own.
 pub(super) type LandRun = std::sync::Arc<Owned<Landing>>;
 
+/// When the landing under way began (ms since boot), and how long before a
+/// landing that has not ended is said to be stuck.
+static LANDING_SINCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const LANDING_STUCK_MS: u32 = 60_000;
+
+fn now_ms() -> u32 {
+    // SAFETY: reads the system timer.
+    (unsafe { esp_idf_sys::esp_timer_get_time() } / 1000) as u32
+}
+
 /// An add is held (not yet landed) or landing: the boot pass leaves the
 /// part files and `.psb`s alone meanwhile (`card_formulas`).
 static ADD_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -530,6 +627,12 @@ impl Client {
         if let Some(r) = self.land_run.as_ref().and_then(|run| run.take()) {
             self.land_run = None;
             let _ = self.land_finish(r);
+        } else if self.land_run.is_some() && now_ms().wrapping_sub(LANDING_SINCE.load(std::sync::atomic::Ordering::Relaxed)) > LANDING_STUCK_MS {
+            // (A card that hangs inside the landing's card I/O: the task
+            // never ends, it cannot be stopped safely mid-FatFs call, and
+            // every add stays `busy` until a restart. Said once a minute.)
+            LANDING_SINCE.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            log::warn!("formula-add: a landing has not ended in {} s (the card?): every add waits for it; a restart clears it", LANDING_STUCK_MS / 1000);
         }
         if let Some(tag) = self.adds.expire(core_now()) {
             log::info!("formula-add: an add dropped (10 minutes without a part, or past its whole life)");
@@ -554,7 +657,7 @@ impl Client {
         }
         let now = core_now();
         let id = args.id;
-        match self.adds.pre(k, &args, now)? {
+        match self.adds.pre_with(k, &args, Some(&signed), now)? {
             Pre::Landed { stem } => return Ok(done(&stem)),
             Pre::Resume { next } => {
                 if self.adds.whole(&k, id).is_some() {
@@ -578,9 +681,9 @@ impl Client {
                 (stem, true)
             }
             Err(e) => {
-                // (A pass refused, `quota` or `busy`: counted, and this key
-                // waits before its next.)
-                self.adds.note_refused_pass(k, now);
+                // (A pass refused: `quota` counted toward the day, and a
+                // long wait; `busy`, short of heap or the card, a short one.)
+                self.adds.note_refused_pass(k, matches!(e, Refusal::Quota | Refusal::QuotaOf(_)), now);
                 return Err(e);
             }
         };
@@ -591,6 +694,8 @@ impl Client {
         }
         let tag = self.adds.held.as_ref().map(|h| h.tag.clone()).unwrap_or_default();
         log::info!("formula-add: add {id} begun, its part files /formulas/.add-{tag}.*.part");
+        // (Held before its files exist: the boot pass leaves them alone.)
+        self.sync_held();
         let _busy = crate::cache_builder::busy();
         for p in [Part::Source, Part::Psb] {
             if std::fs::File::create(part_path(&tag, p)).is_err() {
@@ -681,8 +786,16 @@ impl Client {
     /// A landing's outcome, applied to the held add (Landed, kept, or
     /// dropped: [`fadd::Adds::landing_done`]), and its answer.
     fn land_finish(&mut self, (landing, left): (Landing, u32)) -> Done {
+        // (The lane's hooks, armed and never met, go with this landing.)
+        #[cfg(feature = "connect-test")]
+        {
+            LAND_FAIL.store(0xff, std::sync::atomic::Ordering::Relaxed);
+            LAND_HOLD_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         log::info!("formula-add: checked and landed on a task of its own ({left} B of its stack left)");
+        LAST_LAND_LEFT.store(left, std::sync::atomic::Ordering::Relaxed);
         let h = self.adds.held.as_ref();
+        let refill = h.is_some_and(|h| h.refill);
         let (stem, kid, rev) = (h.map(|h| h.target.clone()).unwrap_or_default(), h.map_or(0, |h| h.signed().kid()), h.map_or(0, |h| h.signed().rev()));
         let now = core_now();
         let (out, answer) = match landing {
@@ -705,6 +818,7 @@ impl Client {
                     log::warn!("formula-add: /formulas/{stem}.psb could not be given its source's date: the next start may prepare it again (a signed add of the same Formula puts it back)");
                 }
                 crate::fatidx::note_written(&format!("{}/{stem}.psi", dir()));
+                crate::card_formulas::note_added(refill);
                 // (A board measurement: the network worker's stack never
                 // used yet, with the add's checks and landing on it.)
                 // SAFETY: a read of the calling task's own high-water mark.
@@ -751,13 +865,14 @@ impl Client {
         }
         let d = dir();
         let (to_b, to_i) = (format!("{d}/{stem}.psb"), format!("{d}/{stem}.psi"));
-        let (src_part, psb_part, old) = (part_path(tag, Part::Source), part_path(tag, Part::Psb), format!("{d}/.add-{tag}.old.part"));
+        let (src_part, psb_part, old) = (part_path(tag, Part::Source), part_path(tag, Part::Psb), old_path(tag));
         let stem = stem.to_string();
         let ((src_len, src_sha), (psb_len, psb_sha)) = ((signed.src().0, *signed.src().1), (signed.psb().0, *signed.psb().1));
         let job = move || {
             let _claim = claim;
+            LAST_LAND_LARGEST.store(crate::state::largest_free_block() as u32, std::sync::atomic::Ordering::Relaxed);
             // The bytes as the card holds them, against the signature.
-            let Some(src) = source_read(&src_part) else { return Landing::CardFault };
+            let Some(src) = source_read(&src_part).filter(|_| !fails_on_purpose(At::Card)) else { return Landing::CardFault };
             let psb_back = (psb.len() as u32, fadd::sha256_of(&psb[..]).unwrap_or_default());
             if src != (src_len, src_sha) || psb_back != (psb_len, psb_sha) || psb.len() != psb_size {
                 return Landing::CardFault;
@@ -769,7 +884,7 @@ impl Client {
             }
             // (The lane's hold, after the checks and before the renames: the
             // window a second add would have to use.)
-            land_held_on_purpose();
+            land_held_on_purpose(At::Checked);
             // The card as the add's pass found it, looked at again now that
             // the Formula is claimed (the pass may be minutes old). From
             // here to the renames nothing can write the part files (the
@@ -785,8 +900,8 @@ impl Client {
                 // renamed in, then the stale one removed; a failed rename
                 // puts the stale one back (FAT's rename never replaces).
                 let _ = std::fs::remove_file(&src_part);
-                let aside = std::fs::metadata(&to_b).is_ok() && std::fs::rename(&to_b, &old).is_ok();
-                if std::fs::rename(&psb_part, &to_b).is_err() {
+                let aside = std::fs::metadata(&to_b).is_ok() && rename(At::Aside, &to_b, &old).is_ok();
+                if rename(At::RenameIn, &psb_part, &to_b).is_err() {
                     if aside {
                         let _ = std::fs::rename(&old, &to_b);
                     }
@@ -808,10 +923,11 @@ impl Client {
                 // pass would try to compile (the classic cannot, for the
                 // largest). Either failing leaves nothing of this add (the
                 // `.psb` removed is this add's: the Formula is claimed).
-                if std::fs::rename(&psb_part, &to_b).is_err() {
+                if rename(At::Rename1, &psb_part, &to_b).is_err() {
                     return Landing::Failed;
                 }
-                if std::fs::rename(&src_part, &to_i).is_err() {
+                land_held_on_purpose(At::Between);
+                if rename(At::Rename2, &src_part, &to_i).is_err() {
                     let _ = std::fs::remove_file(&to_b);
                     return Landing::Failed;
                 }
@@ -823,10 +939,14 @@ impl Client {
         // write to this Formula waits on the claim, not on the CPU.)
         self.adds.landing_start();
         self.sync_held();
-        match run_owned(c"formula-land", CHECK_STACK, 1, LAND_WAIT_MS, Box::new(job)) {
+        LANDING_SINCE.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        let run = if fails_on_purpose(At::Task) { Err(None) } else { run_owned(c"formula-land", CHECK_STACK, 1, LAND_WAIT_MS, Box::new(job)) };
+        match run {
             Ok(r) => Ok(r),
             Err(None) => {
                 // (No task: the heap. Kept, tried again.)
+                #[cfg(feature = "connect-test")]
+                LAND_FAIL.store(0xff, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.adds.landing_done(fadd::LandOutcome::Kept, core_now());
                 self.sync_held();
                 Err(Refusal::Busy)

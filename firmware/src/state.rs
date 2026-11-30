@@ -520,6 +520,11 @@ pub struct Applied {
     pub index_ms: u64,
     /// Overrides resolved into the playlist (its `.meta`), when rebuilt.
     pub overrides: usize,
+    /// A `Command::ApplyConfig`'s application by the main task, in order
+    /// ([`next_apply_seq`]; 0 for anything else): its handler's
+    /// `http::commit_config` takes its brightness and playlist only if
+    /// nothing applied later already went into the shared copy.
+    pub seq: u32,
 }
 
 impl Applied {
@@ -530,7 +535,89 @@ impl Applied {
             index: None,
             index_ms: 0,
             overrides: 0,
+            seq: 0,
         }
+    }
+}
+
+/// The main task's settings applications that may change the brightness or
+/// the playlist (`ApplyConfig`, `RemoteConfig`, a playlist healed), counted
+/// in the order it applies them.
+static APPLY_SEQ: AtomicU32 = AtomicU32::new(0);
+/// The application whose brightness, and whose playlist, the shared copy
+/// holds (written under the shared settings' lock).
+static SHARED_SEQ_BRIGHTNESS: AtomicU32 = AtomicU32::new(0);
+static SHARED_SEQ_SET: AtomicU32 = AtomicU32::new(0);
+/// A value [`share_applied`] put in the shared copy and the card's copy not
+/// scheduled for it yet: 1 a brightness (saved once commands stop), 2 a
+/// playlist (saved at once). Taken by Remote control's turn
+/// ([`take_card_due`]), so the card's copy never depends on a command's
+/// answer reaching its handler (withdrawn, waited out, or an error after
+/// the settings were applied).
+static SHARED_CARD_DUE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Remote control's turn: how soon the card's copy is due for values
+/// [`share_applied`] put in the shared copy since the last call, if any.
+#[cfg(feature = "connect")]
+pub fn take_card_due() -> Option<Duration> {
+    match SHARED_CARD_DUE.swap(0, Ordering::Relaxed) {
+        0 => None,
+        1 => Some(crate::config::REMOTE_SAVE_AFTER),
+        _ => Some(Duration::ZERO),
+    }
+}
+
+/// The emulator's Connect image only: the main task's next loop holds its
+/// commands this long (ms) before taking them (`POST
+/// /api/test/clock?main_hold=N`): a command waiting past its answer window.
+#[cfg(feature = "connect-test")]
+pub static MAIN_HOLD_MS: AtomicU32 = AtomicU32::new(0);
+
+/// The main task: the next application's number.
+pub fn next_apply_seq() -> u32 {
+    APPLY_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+/// The main task: a brightness or playlist it has just applied by itself
+/// (Remote control's, or the saved playlist healed), into the shared copy
+/// at once, so `GET /api/config`, Remote control's status and a LAN `PUT`
+/// copied from it see the value in force, and only that: a remote value
+/// the player refused (or has not taken yet) is never in the shared copy,
+/// so never saved to the card. (One short lock, on Remote control's
+/// commands and a heal only: a LAN `PUT` takes none on the display core.)
+pub fn share_applied(shared: &std::sync::Mutex<crate::nvs_config::Settings>, seq: u32, brightness: Option<u8>, set: Option<&str>) {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(v) = brightness {
+        s.brightness = v;
+        SHARED_SEQ_BRIGHTNESS.store(seq, Ordering::Relaxed);
+        SHARED_CARD_DUE.fetch_max(1, Ordering::Relaxed);
+    }
+    if let Some(x) = set {
+        if s.set != x {
+            s.set.clear();
+            s.set.push_str(x);
+        }
+        SHARED_SEQ_SET.store(seq, Ordering::Relaxed);
+        SHARED_CARD_DUE.fetch_max(2, Ordering::Relaxed);
+    }
+}
+
+/// `http::commit_config`, under the shared settings' lock (`live`): the
+/// request's brightness and playlist (`next`, applied as `seq`) go in only
+/// if it named them and nothing applied after it is in the shared copy
+/// already; otherwise the shared copy's, which are the ones in force.
+pub fn commit_applied(next: &mut crate::nvs_config::Settings, live: &crate::nvs_config::Settings, named: Named, seq: u32) {
+    // (Sequence order, wrapping: `seq` is newer if it is ahead.)
+    let newer = |have: u32| (seq.wrapping_sub(have) as i32) > 0;
+    if named.has(Named::BRIGHTNESS) && newer(SHARED_SEQ_BRIGHTNESS.load(Ordering::Relaxed)) {
+        SHARED_SEQ_BRIGHTNESS.store(seq, Ordering::Relaxed);
+    } else {
+        next.brightness = live.brightness.min(next.max_brightness);
+    }
+    if named.has(Named::SET) && newer(SHARED_SEQ_SET.load(Ordering::Relaxed)) {
+        SHARED_SEQ_SET.store(seq, Ordering::Relaxed);
+    } else if next.set != live.set {
+        next.set.clone_from(&live.set);
     }
 }
 
@@ -658,14 +745,10 @@ pub enum Command {
     ApplyConfig {
         settings: Box<crate::nvs_config::Settings>,
         panel: Option<opendmd_core::panel_timing::PanelOp>,
-        /// The request named `look_formula`. If not, `settings` carries the
-        /// look its sender copied, which may be stale (the look's Formula
-        /// deleted since: `formula_look::file_changed`): the main task's own
-        /// stays.
-        look_named: bool,
-        /// The request named `boot_formula` (the same, for the start-up
-        /// show's Formula).
-        boot_named: bool,
+        /// The fields the request named ([`Named`]). Each one it did not
+        /// name is the main task's own ([`keep_unnamed`]): `settings` is
+        /// its sender's copy, which may be stale.
+        named: Named,
         /// Only `settings.set` is asked (Remote control's playlist): the
         /// rest is this task's own settings as they are when it is taken,
         /// so nothing queued before it is overwritten.
@@ -743,4 +826,56 @@ pub enum Command {
     /// playing while it is up; `None` takes it down. No reply.
     #[cfg(feature = "connect")]
     ConnectScreen(Option<Box<crate::connect::Screen>>),
+}
+
+/// The settings fields a configuration request named (`Command::ApplyConfig`,
+/// `http::commit_config`). A field it did not name keeps the value in force
+/// when it is applied ([`keep_unnamed`]): the request's copy of it may be
+/// stale. The look's and the start-up show's Formula (deleted since the copy
+/// was taken: `formula_look::file_changed`); Remote control's brightness and
+/// playlist (applied by the main task after the request's copy was taken: a
+/// LAN change of another field must not undo them; and a named one is
+/// committed only if nothing applied after it is in the shared copy,
+/// [`commit_applied`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Named(u8);
+
+impl Named {
+    pub const NONE: Named = Named(0);
+    pub const LOOK: Named = Named(1);
+    pub const BOOT: Named = Named(2);
+    /// The brightness itself (a new ceiling alone keeps the brightness in
+    /// force, under it).
+    pub const BRIGHTNESS: Named = Named(4);
+    pub const SET: Named = Named(8);
+
+    pub fn has(self, f: Named) -> bool {
+        self.0 & f.0 != 0
+    }
+
+    #[must_use]
+    pub fn with(self, f: Named, on: bool) -> Named {
+        if on {
+            Named(self.0 | f.0)
+        } else {
+            self
+        }
+    }
+}
+
+/// `next`'s fields `named` does not name, taken from `own` (the settings in
+/// force).
+pub fn keep_unnamed(next: &mut crate::nvs_config::Settings, own: &crate::nvs_config::Settings, named: Named) {
+    if !named.has(Named::LOOK) && next.look_formula != own.look_formula {
+        next.look_formula.clone_from(&own.look_formula);
+    }
+    if !named.has(Named::BOOT) && next.boot_formula != own.boot_formula {
+        next.boot_formula.clone_from(&own.boot_formula);
+    }
+    if !named.has(Named::BRIGHTNESS) {
+        next.brightness = own.brightness.min(next.max_brightness);
+    }
+    if !named.has(Named::SET) && next.set != own.set {
+        next.set.clone_from(&own.set);
+    }
 }

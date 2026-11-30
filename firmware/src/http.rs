@@ -1074,10 +1074,13 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
         // copy holds no lock by then, so never both locks at once. With
         // the heap map's short form, as `"heapmap"`, in every status.
         let looks = || {
+            // (Three small values copied under the lock, formatted after it:
+            // the display core takes this lock for Remote control's settings.)
             let looks = {
                 let set = c.settings.lock().unwrap();
-                looks_json(&set)
+                (set.look, set.glow, set.max_brightness)
             };
+            let looks = looks_json(looks.0, looks.1, looks.2);
             match crate::heapmap::status_brief() {
                 Some(h) => format!(r#""heapmap":{h},{looks}"#),
                 None => looks,
@@ -1243,8 +1246,10 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
             req.header("Retry-After", "1")?;
             return req.error(503, "503 Service Unavailable", admit::BUSY);
         }
+        // (A copy under the lock, on the heap, formatted after it: the
+        // display core takes this lock for Remote control's settings.)
         let mut json = {
-            let s = c.settings.lock().unwrap();
+            let s = Box::new(c.settings.lock().unwrap().clone());
             settings_json(&s)
         };
         json.pop(); // the closing brace: the panel keys go in too
@@ -1776,6 +1781,20 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
     // set the panel's clock, for the lane's add with the clock stepped back.
     #[cfg(feature = "connect-test")]
     server.route("/api/test/clock", Method::Post, |req| {
+        if let Some(ms) = query_param(req.query(), "remote_delay").and_then(|v| v.parse::<u32>().ok()) {
+            crate::connect::remote_delay(ms);
+            log::warn!("clock-test: the next remote setting's answer waits {ms} ms on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
+        if let Some(ms) = query_param(req.query(), "main_hold").and_then(|v| v.parse::<u32>().ok()) {
+            crate::state::MAIN_HOLD_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
+            return req.json(r#"{"ok":true}"#);
+        }
+        if let Some(ms) = query_param(req.query(), "commit_delay").and_then(|v| v.parse::<u32>().ok()) {
+            COMMIT_DELAY_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
+            log::warn!("clock-test: the next settings change waits {ms} ms before its commit on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
         #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
         if query_param(req.query(), "date_fail").is_some() {
             crate::connect::fadd_date_fail_once();
@@ -1784,8 +1803,17 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
         }
         #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
         if let Some(ms) = query_param(req.query(), "land_hold").and_then(|v| v.parse::<u32>().ok()) {
-            crate::connect::fadd_land_hold(ms);
+            let between = query_param(req.query(), "at").is_some_and(|v| v == "between");
+            crate::connect::fadd_land_hold(ms, between);
             log::warn!("clock-test: the next Formula landing holds its Formula {ms} ms on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
+        #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
+        if let Some(name) = query_param(req.query(), "land_fail") {
+            if !crate::connect::fadd_land_fail(&name) {
+                return req.bad_request("land_fail=task|card|rename1|rename2|aside|rename_in");
+            }
+            log::warn!("clock-test: the next Formula landing fails at {name} on purpose (connect-test)");
             return req.json(r#"{"ok":true}"#);
         }
         let Some(t) = query_param(req.query(), "unix").and_then(|v| v.parse::<i64>().ok()) else {
@@ -3326,12 +3354,12 @@ fn boot_formula_json() -> String {
 /// The end of the status object: `"look","glow","glow_held","formula_look",
 /// "boot_formula","max_brightness","brightness_safe_max","safe_start_until","scan"`
 /// (see the API table), from the settings and the main loop's flags.
-fn looks_json(set: &Settings) -> String {
+fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLevel, max_brightness: u8) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
         r#""look":"{}","glow":"{}","glow_held":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
-        set.look.name(),
-        set.glow.name(),
+        look.name(),
+        glow.name(),
         if crate::state::GLOW_HELD.load(Relaxed) {
             opendmd_core::look::GLOW_BYTES
         } else {
@@ -3339,7 +3367,7 @@ fn looks_json(set: &Settings) -> String {
         },
         formula_look_json(),
         boot_formula_json(),
-        set.max_brightness,
+        max_brightness,
         crate::config::BRIGHTNESS_SAFE_MAX,
         match crate::state::SAFE_START_UNTIL.load(Relaxed) {
             0 => "null".to_string(),
@@ -3744,7 +3772,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 return req.respond_json("409 Conflict", &body);
             }
         }
-        let (saved_brightness, saved_max) = (next.brightness, next.max_brightness);
+        let saved_max = next.max_brightness;
         let card_speed = next.card_speed;
         // The sky's inputs depend on the location and the zone.
         let sky_changed = (next.location, next.tz.clone()) != sky_before;
@@ -3756,16 +3784,19 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         let panel_asked = panel_op.is_some();
         let api_key = patch.api_key.take();
         let speed_asked = patch.card_speed.is_some();
-        let look_named = patch.look_formula.is_some();
-        let boot_named = patch.boot_formula.is_some();
+        use crate::state::Named;
+        let named = Named::NONE
+            .with(Named::LOOK, patch.look_formula.is_some())
+            .with(Named::BOOT, patch.boot_formula.is_some())
+            .with(Named::BRIGHTNESS, patch.brightness.is_some())
+            .with(Named::SET, patch.set.is_some());
 
         let (tx, rx) = mpsc::channel();
         if c.cmd
             .send(Command::ApplyConfig {
                 settings: next,
                 panel: panel_op,
-                look_named,
-                boot_named,
+                named,
                 only_set: false,
                 reply: tx,
             })
@@ -3786,6 +3817,21 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 let Some(shared) = shared.take() else {
                     return req.error(500, "500 Internal Server Error", "answered twice");
                 };
+                // The fields this request did not name, as in force (Remote
+                // control's brightness or playlist meanwhile): what the log,
+                // the answer and the shared copy say.
+                // (The emulator's lane: something applied after this
+                // request, before its commit.)
+                #[cfg(feature = "connect-test")]
+                {
+                    let ms = COMMIT_DELAY_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    if ms > 0 {
+                        log::warn!("clock-test: this settings change waits {ms} ms before its commit on purpose (connect-test)");
+                        std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+                    }
+                }
+                let shared = commit_config(&c.settings, shared, named, applied.seq);
+                let saved_brightness = shared.brightness;
                 info!(
                     "config applied: brightness={}, look={}, glow={}, dwell={}..{}s, shuffle={}, platforms='{}', set='{}', transition={}, attract='{}', panel_sync={} (split {})",
                     shared.brightness,
@@ -3801,7 +3847,6 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                     shared.panel_sync,
                     shared.panel_split
                 );
-                commit_config(&c.settings, shared, look_named, boot_named);
                 // In effect at once: the sky's inputs for the new location
                 // (or zone), here on CPU0 (the zone is already set).
                 if sky_changed {
@@ -3858,27 +3903,34 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         }))
     }
 
+/// The emulator's Connect image only: the next `PUT /api/config` waits
+/// this long (ms) between the player's answer and its commit (`POST
+/// /api/test/clock?commit_delay=N`).
+#[cfg(feature = "connect-test")]
+static COMMIT_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The settings the main task applied become the shared ones (what
 /// `GET /api/config` reads), then the card's copy (`settings_card`): after
-/// `PUT /api/config` and Remote control's brightness and playlist alike,
-/// on CPU0. `look_named`, `boot_named`: the request named that Formula;
-/// if not, the look as it is now is kept (its Formula may have been
-/// deleted since the copy was taken: `formula_look::file_changed`).
+/// `PUT /api/config`, on CPU0 (Remote control's brightness and playlist go
+/// in from the main task itself: `state::share_applied`). The Formulas the
+/// request did not name (`named`) are the shared copy's as they are now
+/// ([`crate::state::keep_unnamed`]); its brightness
+/// and playlist go in only if it named them and nothing the main task
+/// applied after it (`seq`: Remote control's) is there already
+/// ([`crate::state::commit_applied`]). The settings in force come back
+/// (what the request's log line and answer say).
 #[optimize(size)]
-pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, look_named: bool, boot_named: bool) {
+pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, named: crate::state::Named, seq: u32) -> Box<Settings> {
+    use crate::state::Named;
     {
         let mut live = settings.lock().unwrap();
-        if !look_named {
-            std::mem::swap(&mut shared.look_formula, &mut live.look_formula);
-        }
-        // The start-up show's Formula likewise.
-        if !boot_named {
-            std::mem::swap(&mut shared.boot_formula, &mut live.boot_formula);
-        }
-        *live = *shared;
+        crate::state::keep_unnamed(&mut shared, &live, named.with(Named::BRIGHTNESS, true).with(Named::SET, true));
+        crate::state::commit_applied(&mut shared, &live, named, seq);
+        live.clone_from(&shared);
     }
     // Durable at once on the card (CPU0; `settings_card`).
     crate::settings_card::save_shared(settings);
+    shared
 }
 
 /// Remote control's `status` message (P1-PLAN 2.7, ~250-400 B): what plays

@@ -173,6 +173,19 @@ pub fn forget_crashes() {
     guard(1).store(crashes_word(0), Relaxed);
 }
 
+/// A remote add landed a Formula (`connect::fadd`): a new source with a
+/// current `.psb`, or (`refill`) a source's `.psb` made current: the
+/// status's counts follow, as the mount pass would count them.
+#[cfg(feature = "connect-formula-add")]
+pub fn note_added(refill: bool) {
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let c = last.get_or_insert_with(Counts::default);
+    if !refill {
+        c.sources += 1;
+    }
+    c.current = (c.current + 1).min(c.sources);
+}
+
 /// `,"card_formulas":{…}` for `/api/status` (null before a card mounted).
 pub fn status_json() -> String {
     match *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
@@ -1094,11 +1107,13 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     if opts.wait && entries.len() < 4 * MAX_FILES {
         for e in &entries {
             if let Some(st) = stem(&e.name, ".psb") {
-                if !entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st)))
-                    && !add_under_way()
-                    && fs::metadata(format!("{dir}/{st}.psi")).is_err()
-                    && fs::metadata(format!("{dir}/{}", e.name)).is_ok()
-                {
+                if entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st))) {
+                    continue;
+                }
+                // (The check and the removal under the Formula's claim, as
+                // an add's landing takes it: neither can come between.)
+                let Some(_w) = claim(key(&format!("/formulas/{st}"))) else { continue };
+                if !add_under_way() && fs::metadata(format!("{dir}/{st}.psi")).is_err() && fs::metadata(format!("{dir}/{}", e.name)).is_ok() {
                     log::info!("formulas: /formulas/{} has no source beside it: removed", e.name);
                     let _ = fs::remove_file(format!("{dir}/{}", e.name));
                 }

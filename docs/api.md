@@ -352,9 +352,14 @@ Only in the emulator's Connect image (the `connect-test` feature; a release,
 a beta and every other build have no such route): `?unix=N` sets the
 panel's clock to N seconds since 1970, so the lane can step it back in the
 middle of a Formula's add (protocol 5.7); `?date_fail=1` instead makes the
-next landing's dating fail, and `?land_hold=N` makes the next landing hold
-its Formula claimed N ms (at most 10,000) before its checks, so the lane can
-race a LAN save with it. `200 {"ok":true}`; none of them: `400`. It logs `clock-test: …`, which `tools/release-test-features-check.sh`
+next landing's dating fail, `?land_hold=N` makes the next landing hold
+its Formula claimed N ms (at most 10,000) after its checks (with
+`&at=between`: between its two renames, where a restart is a power cut), so
+the lane can race other writers and adds with it, and
+`?land_fail=task|card|rename1|rename2|aside|rename_in` makes the next landing
+fail once at that step (its task not made, the card read back, a new
+Formula's first or second rename, a refill's moving the stale `.psb` aside
+or renaming the new one in). `200 {"ok":true}`; none of them: `400`. It logs `clock-test: …`, which `tools/release-test-features-check.sh`
 refuses in a release image.
 
 ### GET /api/test/card-io
@@ -1000,6 +1005,17 @@ and wording may change). It starts with one of `internal heap`
 it) or `PSRAM largest block` (an ESP32-S3 whose TLS lives in PSRAM),
 then what there is and what a handshake needs, e.g. `internal largest
 block 6 KB < 8 KB`.
+
+Builds that take Formulas added by remote (`connect-formula-add`, test
+images only) add `fadd` `{verify_us, verify_stack_left, verify_largest,
+land_stack_left, land_largest, verifies, gave_up}`: the last gallery
+verify's time and its task's stack left unused, the last landing task's
+stack left, the internal heap's largest free block as each began (B), the
+verifies run and those given up (the heap gate, or no answer within a
+second). A measuring build (`connect-measure`) adds to `commands`
+`last` `{waited_ms, check_us, run_us, ack_us}` (the worker's sleep before
+the turn that read the command, its check, its run, its ack's send) and
+`run_max_us`, `ack_max_us`.
 
 ### PUT /api/connect
 

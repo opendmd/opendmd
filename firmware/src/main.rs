@@ -1053,6 +1053,16 @@ fn main() -> Result<()> {
         // (The µs clock, IRAM: this runs every loop, each frame.)
         let cmd_t0 = uclock::now_us();
         let mut handled = false;
+        // (The emulator's lane: commands left waiting past their answer
+        // window, as behind a long build.)
+        #[cfg(feature = "connect-test")]
+        {
+            let ms = state::MAIN_HOLD_MS.swap(0, Ordering::Relaxed);
+            if ms > 0 {
+                log::warn!("clock-test: the main task holds its commands {ms} ms on purpose (connect-test)");
+                std::thread::sleep(Duration::from_millis(u64::from(ms)));
+            }
+        }
         while let Ok(command) = cmd_rx.try_recv() {
             handled = true;
             match command {
@@ -1264,11 +1274,18 @@ fn main() -> Result<()> {
                 Command::ApplyConfig {
                     settings: mut next,
                     panel: panel_op,
-                    look_named,
-                    boot_named,
+                    named,
                     only_set,
                     reply,
                 } => {
+                    // Remote control's playlist withdrawn (the controller
+                    // was told busy: this task was held past the answer
+                    // window): not applied at all.
+                    if only_set && !reply.claim() {
+                        continue;
+                    }
+                    // This application's place in order (`Applied::seq`).
+                    let seq = state::next_apply_seq();
                     // Only the playlist asked (Remote control): this task's
                     // own settings now, with it (a copy, on the display
                     // core: a playlist change is rare and rebuilds anyway).
@@ -1277,15 +1294,10 @@ fn main() -> Result<()> {
                         *next = settings.clone();
                         next.set = set;
                     }
-                    // A look the request did not name is this task's own
-                    // (the sender's copy may predate its Formula's delete).
-                    if !look_named && next.look_formula != settings.look_formula {
-                        next.look_formula.clone_from(&settings.look_formula);
-                    }
-                    // The start-up show's Formula likewise.
-                    if !boot_named && next.boot_formula != settings.boot_formula {
-                        next.boot_formula.clone_from(&settings.boot_formula);
-                    }
+                    // The fields the request did not name are this task's
+                    // own (the sender's copy may predate a Formula's delete,
+                    // or Remote control's brightness or playlist).
+                    state::keep_unnamed(&mut next, &settings, named);
                     // Values the loop only picks up (brightness, dwell,
                     // tint, glow, sync, …): taken in one small step, the
                     // replaced settings freed by the handler on CPU0.
@@ -1307,7 +1319,7 @@ fn main() -> Result<()> {
                             },
                         );
                         state::spend(next);
-                        let _ = reply.send(outcome);
+                        let _ = reply.send(outcome.map(|a| Applied { seq, ..a }));
                         continue;
                     }
                     let next = *next;
@@ -1452,6 +1464,13 @@ fn main() -> Result<()> {
                         Ok(()) => {
                             let look_changed = next.look_formula != settings.look_formula;
                             settings = next;
+                            // Remote control's playlist, in force now: into
+                            // the shared copy at once (its handler writes
+                            // nothing; a refused one never gets there).
+                            #[cfg(feature = "connect")]
+                            if only_set {
+                                state::share_applied(&shared_settings, seq, None, Some(&settings.set));
+                            }
                             // (The handler puts its copy in the shared
                             // settings once this replies: no clone and no
                             // lock here, on the display core.)
@@ -1561,7 +1580,7 @@ fn main() -> Result<()> {
                                     engine.as_ref().map_or(0, |e| e.catalog_len()),
                                 ))
                             };
-                            let _ = reply.send(outcome);
+                            let _ = reply.send(outcome.map(|a| Applied { seq, ..a }));
                         }
                     }
                 }
@@ -1749,6 +1768,10 @@ fn main() -> Result<()> {
                     if !sched.off() && ptest.is_none() {
                         panel.set_brightness(sched.brightness(&settings));
                     }
+                    // In force now: into the shared copy at once (a u8,
+                    // one short lock), stamped so an earlier LAN change
+                    // committed after it does not put the old one back.
+                    state::share_applied(&shared_settings, state::next_apply_seq(), Some(v), None);
                     remote_dirty = Some(Instant::now());
                     // A planned restart meanwhile writes them first.
                     SETTINGS_UNSAVED.store(true, Ordering::Relaxed);
@@ -2166,7 +2189,9 @@ fn main() -> Result<()> {
                 if let Err(e) = nvs_config.save(&settings) {
                     log::error!("clearing the set in NVS failed ({e:#}); the default plays for this boot only");
                 }
-                *shared_settings.lock().unwrap() = settings.clone();
+                // (The shared copy's playlist only: whatever else a LAN
+                // change put there stays.)
+                state::share_applied(&shared_settings, state::next_apply_seq(), None, Some(""));
                 settings_card::save_soon(shared_settings.clone());
             }
             // Still what should play? A schedule rule, Follow RePlayOS or
@@ -2292,7 +2317,7 @@ fn main() -> Result<()> {
                         // at once rather than retrying a manifest that is not
                         // there.
                         if heal_missing_set(&mut settings, &mut nvs_config) {
-                            *shared_settings.lock().unwrap() = settings.clone();
+                            state::share_applied(&shared_settings, state::next_apply_seq(), None, Some(&settings.set));
                             settings_card::save_soon(shared_settings.clone());
                             last_build_try = None;
                             continue;
@@ -3052,6 +3077,7 @@ fn rebuild_context(
                 index: Some(IndexSource::Loaded),
                 index_ms: started.elapsed().as_millis() as u64,
                 overrides: ov.len(),
+                seq: 0,
             })
         }
         Ok(_) => Err(format!("{} is empty", ctx.index)),
@@ -3967,6 +3993,7 @@ fn finish_build(
                     index: Some(source),
                     index_ms: ms,
                     overrides: ov.len(),
+                    seq: 0,
                 })
             }
         }

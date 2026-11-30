@@ -31,15 +31,17 @@ pub struct Link {
 }
 
 /// A configuration change the player took and has not answered: its
-/// answer, the settings to share once it is applied, and how long it is
-/// waited for.
+/// answer, and how long it is waited for.
 pub struct Pending {
     pub rx: mpsc::Receiver<Result<Applied, String>>,
-    /// The one field asked (a playlist: brightness is answered at once).
-    pub brightness: Option<u8>,
-    pub set: Option<String>,
     pub until: Instant,
 }
+
+/// The emulator's Connect image only: the next remote setting's answer
+/// waits this long (ms) here, the player having answered (`POST
+/// /api/test/clock?remote_delay=N`): a LAN change made in that window.
+#[cfg(feature = "connect-test")]
+pub static REMOTE_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// An `ack`'s result for a command taken and still under way.
 const PENDING: &str = r#"{"pending":true}"#;
@@ -151,29 +153,31 @@ impl Client {
         if set.as_deref().is_some_and(|s| !crate::nvs_config::valid_set_name(s)) {
             return Err(Refusal::BadArg);
         }
+        // (Nothing goes into the shared copy here: the main task puts the
+        // value there itself once it is in force, `state::share_applied`,
+        // so one it refuses is never shown, kept or saved to the card.)
         let (tx, rx) = mpsc::channel();
-        let cmd = match (brightness, &set) {
+        let cmd = match (brightness, set) {
             (Some(v), _) => Command::RemoteConfig { brightness: v, reply: tx },
             // Only the playlist: the main task takes the rest from its own
             // settings when it gets to it (`only_set`).
             (None, s) => Command::ApplyConfig {
-                settings: Box::new(Settings { set: s.clone().unwrap_or_default(), ..Settings::default() }),
+                settings: Box::new(Settings { set: s.unwrap_or_default(), ..Settings::default() }),
                 panel: None,
-                look_named: false,
-                boot_named: false,
+                named: crate::state::Named::SET,
                 only_set: true,
                 reply: tx,
             },
         };
-        self.link.cmd.send(cmd).map_err(|_| Refusal::Busy)?;
+        let p = Pending { rx, until: Instant::now() + CONFIG_WAIT };
+        if self.link.cmd.send(cmd).is_err() {
+            return Err(Refusal::Busy);
+        }
         crate::wake::kick();
-        let p = Pending { rx, brightness, set, until: Instant::now() + CONFIG_WAIT };
         match p.rx.answer_within(http::TAKE_WAIT, http::PLAY_ANSWER) {
             mpsc::Handoff::Answered(answer) => {
                 let refused = answer.as_ref().err().map(|e| refusal_of(e));
-                if let Some(after) = settle(&self.link, p, answer) {
-                    self.save_card_after(after);
-                }
+                settle(answer);
                 refused.map_or(Ok(None), Err)
             }
             mpsc::Handoff::Taken => {
@@ -316,33 +320,27 @@ fn refusal_of(e: &str) -> Refusal {
     }
 }
 
-/// The player answered a configuration change: once applied, the shared
-/// settings follow it (as `PUT /api/config`'s handler does), on CPU0.
+/// The player answered a configuration change, on CPU0. The main task
+/// has already put an applied value into the shared settings itself
+/// (`state::share_applied`, stamped in the order it applied it, so a LAN
+/// change before or after it lands as it should); a refused one was never
+/// there. The card's copy follows from the shared copy itself
+/// (`state::take_card_due`, at the client's turn), not from here.
 #[optimize(size)]
 #[inline(never)]
-/// Only the field asked changes in the shared settings (a LAN change made
-/// meanwhile stays); `Some(after)`: changed, the card's copy is due that
-/// long from now. A brightness once commands stop; a playlist at once (the
-/// card's copy wins at boot, and a playlist change is rare).
-pub fn settle(link: &Link, p: Pending, answer: Result<Applied, String>) -> Option<Duration> {
+pub fn settle(answer: Result<Applied, String>) {
     crate::state::drop_spent();
-    match answer {
-        Ok(_) => {
-            let mut s = link.settings.lock().unwrap();
-            let mut after = crate::config::REMOTE_SAVE_AFTER;
-            if let Some(v) = p.brightness {
-                s.brightness = v;
-            }
-            if let Some(set) = p.set {
-                s.set = set;
-                after = Duration::ZERO;
-            }
-            Some(after)
+    // (The emulator's lane: a LAN change made while this answer waits.)
+    #[cfg(feature = "connect-test")]
+    {
+        let ms = REMOTE_DELAY_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if ms > 0 {
+            log::warn!("clock-test: this remote setting's answer waits {ms} ms on purpose (connect-test)");
+            std::thread::sleep(Duration::from_millis(u64::from(ms)));
         }
-        Err(e) => {
-            log::info!("connect: a remote setting refused: {e}");
-            None
-        }
+    }
+    if let Err(e) = answer {
+        log::info!("connect: a remote setting refused: {e}");
     }
 }
 

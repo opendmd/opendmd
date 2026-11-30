@@ -452,6 +452,7 @@ fn build() -> Value {
             "err_without_n": proto::ack_err(&key_id(&a_pub), None, Refusal::BadSig),
             "err_quota_why": proto::ack_err(&key_id(&a_pub), Some(4), Refusal::QuotaOf(proto::Why::CardFull)),
             "err_rate_retry": proto::ack_err(&key_id(&a_pub), Some(5), Refusal::RateFor(1250)),
+            "err_gave_way": proto::ack_err(&key_id(&a_pub), Some(6), Refusal::GaveWay),
         },
         "formula_add": formula_add_limits(),
         "formula_lists": formula_lists(),
@@ -529,6 +530,7 @@ fn formula_add_limits() -> serde_json::Value {
         "day_adds": fadd::DAY_ADDS, "panel_day_adds": fadd::PANEL_DAY_ADDS, "there_day": fadd::THERE_DAY, "panel_there_day": fadd::PANEL_THERE_DAY,
         "max_formulas": fadd::MAX_FORMULAS, "life_s": fadd::LIFETIME.as_secs(),
         "landing_retry_ms": fadd::LANDING_RETRY_MS, "refused_pass_backoff_s": fadd::REFUSED_PASS_BACKOFF.as_secs(),
+        "busy_pass_backoff_s": fadd::BUSY_PASS_BACKOFF.as_secs(), "give_way_s": fadd::GIVE_WAY.as_secs(),
         "why": [Why::Day.code(), Why::PanelDay.code(), Why::CardFull.code(), Why::Names.code()],
     })
 }

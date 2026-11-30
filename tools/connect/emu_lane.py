@@ -484,6 +484,42 @@ class Lane:
             cfg = (await self.http("GET", "/api/config"))[1] or {}
             self.expect(code == 200 and r and r.get("ok") and cfg.get("brightness") == 60 and cfg.get("dwell_max") == dwell,
                         "a LAN config change racing a remote brightness: both kept", f"PUT {code}, ack {r}, brightness {cfg.get('brightness')}, dwell_max {cfg.get('dwell_max')} (want {dwell})")
+            # Both orders of a remote brightness and a LAN one, made certain
+            # by the test hooks: whichever the player applied last is what
+            # the shared copy (GET /api/config, the card's copy) keeps.
+            # (a) The remote one applied first, its answer held
+            # (remote_delay) while the LAN's is applied and committed: the
+            # remote answer's late end must not put its value back.
+            await asyncio.sleep(1.2)
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("brightness", {"v": 50})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"brightness": 52})
+            r = await a.ack(f)
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("brightness") == 52,
+                        "a remote brightness, then a LAN one while the remote's answer is held: the LAN's (applied last) kept",
+                        f"held {bool(held)}, PUT {code}, ack {r}, brightness {cfg.get('brightness')} (want 52)")
+            # (b) The LAN one applied first, its commit held (commit_delay)
+            # while the remote one is applied: the LAN commit must not put
+            # its older value over the one in force, and says the one in force.
+            await asyncio.sleep(1.2)
+            await self.http("POST", "/api/test/clock?commit_delay=3000")
+            mark = self.emu.mark()
+            put = asyncio.create_task(self.http("PUT", "/api/config", {"brightness": 54}))
+            held = await self.seen(re.compile(r"clock-test: this settings change waits"), mark)
+            r = await cmd("brightness", {"v": 56})
+            code, body = await put
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: brightness=(\d+)"), mark)
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("brightness") == 56 and (body or {}).get("brightness") == 56
+                        and logged and logged[-1][1].group(1) == "56",
+                        "a LAN brightness, then a remote one before the LAN's commit: the remote's (applied last) kept, the LAN answer and log say it",
+                        f"held {bool(held)}, PUT {code} {(body or {}).get('brightness')}, ack {r}, brightness {cfg.get('brightness')} (want 56), logged {[m.group(1) for _, m in logged]}")
             path = ((await self.status()).get("now_playing") or {}).get("next") or ((await self.status()).get("now_playing") or {}).get("path")
             if path and path.startswith("/gifs/"):
                 r = await cmd("play", {"path": path})
@@ -532,6 +568,65 @@ class Lane:
             r = await cmd("playlist", {"set": ""})
             await self.wait("back on the main list", lambda: self._manifest("filelist"), 300)
             self.ok("back to the main list", json.dumps(r))
+            # The same race, made certain: the LAN change copied while the
+            # remote playlist is between the shared copy and the player
+            # (`remote_delay`). The LAN request did not name the playlist:
+            # the player keeps the remote one, and the request's own log
+            # line says the playlist in force.
+            await asyncio.sleep(1.5)
+            dwell2 = dwell + 1
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("playlist", {"set": sets[0]})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"dwell_max": dwell2})
+            n_f = odc.loads(f[odc.COMMAND_HEAD:])["n"]
+            r = await a.until("ack", lambda m: m.get("n") == n_f, timeout=60)
+            await self.wait("on the playlist (the remote one, after the LAN change)", lambda: self._manifest(sets[0]), 300)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: .* set='([^']*)'"), mark)
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("set") == sets[0] and cfg.get("dwell_max") == dwell2 and logged and logged[-1][1].group(1) == sets[0],
+                        "a LAN change copied while a remote playlist is under way: both kept, the LAN request's log says the playlist in force",
+                        f"held {bool(held)}, PUT {code}, ack {r}, set {cfg.get('set')!r}, dwell_max {cfg.get('dwell_max')} (want {dwell2}), logged {[m.group(1) for _, m in logged]}")
+            await asyncio.sleep(1.2)
+            r = await cmd("playlist", {"set": ""})
+            await self.wait("back on the main list again", lambda: self._manifest("filelist"), 300)
+            # A remote playlist the player refuses, a LAN change of another
+            # field committed while its answer is held: the refused playlist
+            # is never in the shared copy (so never in the LAN change's
+            # commit, its log line, GET /api/config or the card's copy).
+            await asyncio.sleep(1.2)
+            dwell3 = dwell2 + 1
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("playlist", {"set": "lane-refused-set"})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"dwell_max": dwell3})
+            r = await a.ack(f)
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: .* set='([^']*)'"), mark)
+            self.expect(bool(held) and code == 200 and r and (r.get("err") == "bad-arg" or (r.get("r") or {}).get("pending")) and cfg.get("set") in ("", None) and cfg.get("dwell_max") == dwell3
+                        and logged and logged[-1][1].group(1) == "",
+                        "a refused remote playlist, a LAN change committed while its answer is held: the playlist never in the shared copy or the LAN commit",
+                        f"held {bool(held)}, PUT {code}, ack {r}, set {cfg.get('set')!r}, dwell_max {cfg.get('dwell_max')} (want {dwell3}), logged {[m.group(1) for _, m in logged]}")
+            # A remote playlist left waiting past its answer window (the main
+            # task held): the controller is told busy and the playlist is
+            # not applied at all, later or ever.
+            await asyncio.sleep(1.2)
+            mark = self.emu.mark()
+            await self.http("POST", "/api/test/clock?main_hold=2500")
+            f = a.frame("playlist", {"set": sets[0]})
+            await a.ws.send_bytes(f)
+            r = await a.ack(f)
+            held = await self.seen(re.compile(r"clock-test: the main task holds its commands"), mark)
+            await asyncio.sleep(5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            self.expect(bool(held) and r and r.get("err") == "busy" and cfg.get("set") in ("", None) and not await self._manifest(sets[0]),
+                        "a remote playlist withdrawn past its answer window: busy, and never applied",
+                        f"held {bool(held)}, ack {r}, set {cfg.get('set')!r}")
             await asyncio.sleep(1.2)
             r = await cmd("controllers")
             ctls = (r or {}).get("r") or []
@@ -562,6 +657,31 @@ class Lane:
             self.expect(isinstance(su, int) and su >= 1024, "the network worker's stack after the command set (card present): >= 1 KB left", f"{su} B")
             self.report["stack_unused"] = su
 
+            # --- A controller sending commands continuously: the display holds -------
+            # The worker turns fast (20 ms) only after accepted commands and
+            # runs only Connect's read then (its other chores keep their
+            # second): a minute of commands (3 a second) against a minute of
+            # none, the display's frame-deadline misses and its late wakes.
+            async def display_now():
+                st = await self.status()
+                d = st.get("display") or {}
+                return st.get("deadline_misses") or 0, d.get("wake_late") or 0, d.get("wake_max_us") or 0
+            m0, l0, _ = await display_now()
+            await asyncio.sleep(60)
+            m1, l1, w1 = await display_now()
+            sent = 0
+            t0 = time.time()
+            while time.time() - t0 < 60:
+                r = await cmd("controllers", timeout=10, rate_unnumbered=True)
+                sent += bool(r and r.get("ok"))
+                await asyncio.sleep(0.33)
+            m2, l2, w2 = await display_now()
+            calm = {"misses": m1 - m0, "late_wakes": l1 - l0}
+            busy = {"misses": m2 - m1, "late_wakes": l2 - l1, "commands_ok": sent}
+            self.report["display_under_commands"] = {"calm_60s": calm, "commands_60s": busy, "wake_max_us": w2}
+            self.expect(sent >= 60 and busy["misses"] <= calm["misses"] + 1 and busy["late_wakes"] <= calm["late_wakes"] + 2,
+                        "a minute of a controller's commands (3 a second): the display's misses and late wakes as in a calm minute", json.dumps(self.report["display_under_commands"]))
+
             # --- red: frames straight onto the panel's socket ------------------------
             mark_line = self.emu.mark()
             pz = (await self.status()).get("paused")
@@ -570,6 +690,8 @@ class Lane:
             last = a.frame("pause")
             await a.send(last)
             await a.ack(last)
+            # (Past the status's own cache, so the pause is in what it says.)
+            await asyncio.sleep(1.5)
             pz = (await self.status()).get("paused")
             mark_line = self.emu.mark()
             cases = [
@@ -778,6 +900,15 @@ class Lane:
         f = odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13, "brightness", {"v": 77}))
         got = await self.injected_ack("a brightness before the restart", f, tk)
         self.expect(got.get("ok"), "remote brightness 77 before a restart", json.dumps(got))
+        # And a remote playlist: its card copy is made from the shared copy
+        # itself, so it comes back after the restart.
+        pl = await self.injected_ack("playlists before the restart", odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13 + 1, "playlists", {})), tk)
+        kept_set = (((pl or {}).get("r") or {}).get("sets") or [None])[0]
+        if kept_set:
+            await asyncio.sleep(1.2)
+            got = await self.injected_ack("a playlist before the restart", odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13 + 2, "playlist", {"set": kept_set})), tk)
+            self.expect(got.get("ok"), f"remote playlist {kept_set} before a restart", json.dumps(got))
+            await self.wait("on the playlist before the restart", lambda: self._manifest(kept_set), 300)
         await asyncio.sleep(8)
         if not self.no_adds:
             await self.add_before_restart()
@@ -797,6 +928,11 @@ class Lane:
         self.expect(st.get("uptime_secs", 0) >= 30, "after a restart: not before the hold", f"open at {st.get('uptime_secs')} s")
         cfg = (await self.http("GET", "/api/config"))[1] or {}
         self.expect(cfg.get("brightness") == 77, "a remote brightness survives a restart after the save window", f"brightness {cfg.get('brightness')}")
+        self.expect(bool(kept_set) and cfg.get("set") == kept_set, "a remote playlist survives a restart (the card's copy made from the shared copy)", f"set {cfg.get('set')!r} (want {kept_set!r})")
+        if kept_set:
+            # (Back on the main list for what follows.)
+            code, _ = await self.http("PUT", "/api/config", {"set": ""})
+            await self.wait("back on the main list after the restart", lambda: self._manifest("filelist"), 300)
         if not self.no_adds:
             await self.added_after_restart()
         st = await self.status()
@@ -1443,7 +1579,9 @@ class Lane:
         if not got:
             return None
         tag = got[-1][1].group(1)
-        return [await self._status_code(f"/formulas/.add-{tag}.{x}.part") for x in ("psi", "psb")]
+        # (A refill's stale .psb moved aside, if still there, makes a third.)
+        old = await self._status_code(f"/formulas/.add-{tag}.old.part")
+        return [await self._status_code(f"/formulas/.add-{tag}.{x}.part") for x in ("psi", "psb")] + ([old] if old != 404 else [])
 
     async def _status_code(self, path):
         code, _ = await asyncio.to_thread(self._get_bytes, path)
@@ -1997,6 +2135,7 @@ class Lane:
                     f"held {bool(held)}, other {json.dumps(other)}, its part {json.dumps(other_part)}, {json.dumps(r)}, psi ok {got_i == s1}, psb ok {got_b == p1}, {a2} {theirs}, begun {begun}, parts {parts}")
         for e_ in (".psi", ".psb"):
             await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{a1}{e_}"))
+        await self.landing_steps(cmd)
         # 4. The stem and its -2 ... -9 all taken by other Formulas: quota,
         # why "names" (nothing begun).
         names = [y_] + [f"{y_}-{i}" for i in range(2, 10)]
@@ -2008,6 +2147,161 @@ class Lane:
         for st in names:
             for e_ in (".psi", ".psb"):
                 await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{st}{e_}"))
+
+    async def as_key(self, sk, c, a_, n, what="key"):
+        """A command from the signing key `sk`, put on the panel's socket."""
+        dev = next(iter(self.srv.panels))
+        f = odc.sign_command(sk, odc.command_body(dev, bytes.fromhex(self.rec().sess), n, c, a_))
+        return await self.injected_ack(f"{c} from {what}", f, odc.key_id(bytes(sk.verify_key)))
+
+    async def landing_steps(self, cmd):
+        """The landing at the firmware's level (5.7 step 3): each of its
+        failures (on purpose, `land_fail`) leaves the card as it was and the
+        add dropped or kept as the state table says; another key's add and
+        part while it lands; its key removed mid-landing."""
+        import hashlib
+        import nacl.signing
+        stem = "rotozoom"
+        src, psb, e = self.published(stem)
+        gone = lambda r: r and r.get("err")  # noqa: E731
+
+        async def landing(id_, fail=None, hold=None):
+            r, last = await self._all_but_last(cmd, self.add_args(stem, src, psb, e, id_), src, psb)
+            if fail:
+                code, _ = await self.http("POST", f"/api/test/clock?land_fail={fail}")
+                self.expect(code == 200, f"land_fail={fail} set", f"{code}")
+            if hold:
+                await self.http("POST", f"/api/test/clock?land_hold={hold}")
+                # (Its ack awaited by a task: the hold is the caller's to use.)
+                return asyncio.create_task(cmd("formula-part", last))
+            return await cmd("formula-part", last) if last else r
+
+        async def clean():
+            for x in (".psi", ".psb"):
+                await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{stem}{x}"))
+
+        # The task never made (the heap): kept; the same add again lands.
+        r = await landing(60, fail="task")
+        r2 = await self.send_add(cmd, self.add_args(stem, src, psb, e, 60), src, psb, parts=False)
+        self.expect(gone(r) == "busy" and (r2 or {}).get("r") == {"done": True, "stem": stem} and await self._files(stem) == [200, 200],
+                    "a landing's task not made (on purpose): busy, the add kept; the same add again lands", f"{json.dumps(r)} then {json.dumps(r2)}")
+        await clean()
+        # The card read back fails (a card pulled mid-landing): a card fault,
+        # the add dropped, nothing on the card, no part file.
+        for id_, fail, want, what in ((61, "card", "bad-arg", "the card read back fails (a card pulled mid-landing)"),
+                                      (62, "rename1", "busy", "its first rename (the .psb) fails"),
+                                      (63, "rename2", "busy", "its second rename (the .psi) fails: the .psb it renamed goes too")):
+            r = await landing(id_, fail=fail)
+            files = await self._files(stem)
+            parts = await self.parts_of(id_)
+            self.expect(gone(r) == want and files == [404, 404] and parts == [404, 404], f"a landing where {what}: {want}, the add dropped, nothing on the card, no part file",
+                        f"{json.dumps(r)}, files {files}, parts {parts}")
+        # A refill (a stale .psb) whose renames fail: the stale .psb kept
+        # each time; then a clean refill puts the new one in.
+        await self.http("POST", "/api/test/clock?date_fail=1")
+        ahead = int(time.time()) + 7200
+        await self.http("POST", f"/api/test/clock?unix={ahead}")
+
+        async def back():
+            await self.http("POST", f"/api/test/clock?unix={ahead - 7200}")
+        mark = self.emu.mark()
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 64), src, psb, between=back)
+        await back()
+        await self.seen(re.compile(rf"formula-add: landed as /formulas/{stem}\.psi"), mark)
+        refill_rx = re.compile(rf"/formulas/{stem}\.psi is the signed source but its \.psb is not current")
+        for id_, fail, what in ((65, "aside", "moving the stale .psb aside fails"), (66, "rename_in", "renaming the new .psb in fails (the stale one put back)")):
+            mark = self.emu.mark()
+            r = await landing(id_, fail=fail)
+            refill = await self.seen(refill_rx, mark)
+            _, got_b = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psb")
+            _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psi")
+            parts = await self.parts_of(id_)
+            self.expect(bool(refill) and gone(r) == "busy" and got_b == psb and got_i == src and parts == [404, 404],
+                        f"a refill where {what}: busy, the stale .psb still in place, the source untouched, no part or aside file", f"refill {bool(refill)}, {json.dumps(r)}, parts {parts}")
+        mark = self.emu.mark()
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 67), src, psb)
+        refill = await self.seen(refill_rx, mark)
+        r2 = await self.send_add(cmd, self.add_args(stem, src, psb, e, 68), src, psb, parts=False)
+        self.expect(bool(refill) and (r or {}).get("r") == {"done": True, "stem": stem} and (r2 or {}).get("r") == {"done": True, "stem": stem} and await self.parts_of(68) is None,
+                    "...then a clean refill puts the new .psb in (the same add again: already there, nothing begun)", f"{json.dumps(r)} then {json.dumps(r2)}")
+        await clean()
+        # Another key's add and part while a landing holds (after its checks):
+        # busy with retry_ms, nothing begun.
+        mark_b = self.emu.mark()
+        task = await landing(69, hold=10000)
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark_b)
+        bs, bp, be = self.published("plasma")
+        rb = await self.as_b("formula-add", self.add_args("plasma", bs, bp, be, 70))
+        rbp = await self.as_b("formula-part", {"id": 69, "off": 0, "data": odc.b64url((src + psb)[:odc.ADD_MAX_PART])})
+        r = await task
+        for _ in range(10):
+            if (r or {}).get("r", {}).get("done"):
+                break
+            await asyncio.sleep(4)
+            r = await cmd("formula-add", self.add_args(stem, src, psb, e, 69))
+        ok_b = all(x and x.get("err") == "busy" and isinstance(x.get("retry_ms"), int) for x in (rb, rbp))
+        self.expect(bool(held) and ok_b and (r or {}).get("r") == {"done": True, "stem": stem} and await self.parts_of(70) is None,
+                    "another key's add and part while a landing holds: busy with retry_ms, nothing begun; the landing lands", f"{json.dumps(rb)} {json.dumps(rbp)} then {json.dumps(r)}")
+        await clean()
+        # Throughput: the parts back to back, each sent on the last's ack (as
+        # a page sends them): the worker turns often after a command, so
+        # each ack comes within a few of its polls, not after its idle
+        # second (an emulated second is about a third of one here).
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 73), src, psb, parts=False)
+        stream = src + psb
+        mark_t = self.emu.mark()
+        lat = []
+        for off in range(0, len(stream), odc.ADD_MAX_PART):
+            t0 = time.time()
+            x = await cmd("formula-part", {"id": 73, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])})
+            lat.append(time.time() - t0)
+            if not (x and x.get("ok")):
+                break
+        mean = sum(lat) / max(1, len(lat))
+        # (The panel's own clock: its log's milliseconds between the parts'
+        # commands, whatever the host's speed.)
+        at = [int(m.group(1)) for _, m in self.emu.find(re.compile(r"I \((\d+)\) opendmd_firmware::connect::dispatch: connect: command n=\d+ from 579bd3f6"), mark_t)]
+        gaps = [b - a for a, b in zip(at, at[1:])]
+        gap = sum(gaps) / max(1, len(gaps))
+        self.report["part_cadence"] = {"parts": len(lat), "panel_gap_ms": round(gap), "panel_gap_max_ms": max(gaps or [0]), "wall_mean_ms": round(mean * 1000)}
+        self.expect(x and (x.get("r") or {}).get("done") and gaps and gap < 500,
+                    "throughput: parts sent back to back, each on the last's ack: the panel takes one every few hundred ms (not one an idle second)",
+                    f"{len(lat)} parts, the panel's gap {gap:.0f} ms (max {max(gaps or [0])}), wall mean {mean * 1000:.0f} ms")
+        await clean()
+        # Its key removed mid-landing (key E): the landing ends as it would
+        # (landed), the add gone with the key, no part file.
+        self.key_e = nacl.signing.SigningKey(hashlib.sha256(b"emu-lane add key E").digest())
+        r = await cmd("add-controller", {"pub": bytes(self.key_e.verify_key).hex(), "label": "landing E"})
+        self.expect(r and r.get("ok"), "key E added for the landing's key removal", json.dumps(r))
+        await asyncio.sleep(2.5)
+        n_, r = 0, None
+        for _ in range(10):
+            n_ += 1
+            r = await self.as_key(self.key_e, "formula-add", self.add_args(stem, src, psb, e, 71), n_, "key E")
+            if not (r and r.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+        stream = src + psb
+        offs = list(range(0, len(stream), odc.ADD_MAX_PART))
+        for off in offs[:-1]:
+            n_ += 1
+            await self.as_key(self.key_e, "formula-part", {"id": 71, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_, "key E")
+        await self.http("POST", "/api/test/clock?land_hold=10000")
+        mark = self.emu.mark()
+        n_ += 1
+        last = asyncio.create_task(self.as_key(self.key_e, "formula-part", {"id": 71, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_, "key E"))
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        code, _ = await self.http("DELETE", f"/api/connect/controllers/{odc.key_id(bytes(self.key_e.verify_key)).hex()}")
+        landed = await self.seen(re.compile(rf"formula-add: landed as /formulas/{stem}\.psi"), mark, timeout=60)
+        last.cancel()
+        _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psi")
+        parts = await self.parts_of(71)
+        await asyncio.sleep(2.5)
+        after = await self.send_add(cmd, self.add_args(stem, src, psb, e, 72), src, psb, parts=False)
+        self.expect(bool(held) and code == 200 and bool(landed) and got_i == src and parts == [404, 404] and (after or {}).get("r", {}).get("done"),
+                    "its key removed mid-landing: the landing ends (landed), the add gone with the key, no part file; the next add is not held up",
+                    f"held {bool(held)}, DELETE {code}, landed {bool(landed)}, parts {parts}, then {json.dumps(after)}")
+        await clean()
 
     async def flood(self, cmd, pe, psrc, ppsb):
         """Two keys (B and C) at their full command rate
@@ -2113,9 +2407,37 @@ class Lane:
             if not (r and r.get("err") in ("busy", "rate")):
                 break
             await asyncio.sleep(3)
-        r1 = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, n_ + 1)
-        part = ((await self.parts_of(80)) or [None])[0]
-        self.expect(r and (r.get("r") or {}).get("next") == 0 and r1 and r1.get("ok") and part == 200, "an add begun just before the restart (a part in)", f"{json.dumps(r)} {json.dumps(r1)} part {part}")
+        stream = s_ + p_
+        offs = list(range(0, len(stream), odc.ADD_MAX_PART))
+        oks = []
+        for off in offs[:-1]:
+            n_ += 1
+            oks.append(await self.as_d("formula-part", {"id": 80, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_))
+        # Its landing held between its two renames (the .psb in, the .psi
+        # not yet), and the restart then: a power cut between them.
+        await self.http("POST", "/api/test/clock?land_hold=10000&at=between")
+        mark = self.emu.mark()
+        n_ += 1
+        self._restart_last = asyncio.create_task(self.as_d("formula-part", {"id": 80, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_))
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        # (A landing that could not start, `busy` before its task (the
+        # heap beside a GIF, a LAN transfer): the same add again, as a page
+        # does, until it starts and holds.)
+        for _ in range(8):
+            if held:
+                break
+            done_ = await self._restart_last
+            if not (done_ and done_.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+            n_ += 1
+            self._restart_last = asyncio.create_task(self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 80), n_))
+            held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark, timeout=10)
+        self._cut_mark = mark
+        # (Nothing read from the card meanwhile: the restart must come
+        # inside the hold, and the heap is at its tightest during a landing.)
+        self.expect(r and (r.get("r") or {}).get("next") == 0 and all(x and x.get("ok") for x in oks) and bool(held),
+                    "an add's landing held between its renames (the .psb in, the .psi not yet) just before the restart", f"{json.dumps(r)}, held {bool(held)}")
 
     async def added_after_restart(self):
         """After a restart: the mount pass takes every added Formula as
@@ -2135,12 +2457,40 @@ class Lane:
                     f"{mount[0][1].group(0) if mount else None}; prepared {prepared[:5]}")
         ok, kern, vm = await self._plays("/formulas/rift-patrol.psi")
         self.expect(ok and kern and not vm, "...and rift-patrol plays on the JIT after it", f"{kern} kernels, {vm} VM lines")
-        # Key B's add begun before the restart: its next part is refused (no
-        # add is held across a restart), its part files gone.
+        # Key D's landing cut between its renames: after the restart no add is
+        # held (a part: not-allowed); the boot pass removed the part files
+        # and the .psb with no source (the card as before the add); the
+        # same add again lands whole.
+        self._restart_last.cancel()
         s_, p_ = self._restart_add
-        r = await self.as_d("formula-part", {"id": 80, "off": odc.ADD_MAX_PART, "data": odc.b64url((s_ + p_)[odc.ADD_MAX_PART: 2 * odc.ADD_MAX_PART])}, 1)
+        r = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, 1)
         parts = await self.parts_of(80)
-        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404], "a restart mid-add: the next part not-allowed, the part files gone", f"{json.dumps(r)}, parts {parts}")
+        files = await self._files("tunnel")
+        swept = self.emu.find(re.compile(r"formulas: /formulas/tunnel\.psb has no source beside it: removed"), self._restart_mark)
+        cut_in_time = not self.emu.find(re.compile(r"formula-add: landed as /formulas/tunnel\.psi"), self._cut_mark)
+        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404] and files == [404, 404] and bool(swept) and cut_in_time,
+                    "a power cut between a landing's renames: after the restart no add held, the part files and the lone .psb removed by the boot pass", f"{json.dumps(r)}, parts {parts}, files {files}, swept {bool(swept)}, restart inside the hold {cut_in_time}")
+        e_ = self.sigs["tunnel"][0]
+        n_, r = 1, None
+        for _ in range(10):
+            n_ += 1
+            r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 81), n_)
+            if not (r and r.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+        stream = s_ + p_
+        for off in range(0, len(stream), odc.ADD_MAX_PART):
+            n_ += 1
+            r = await self.as_d("formula-part", {"id": 81, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_)
+        for _ in range(8):
+            if not (r and r.get("err") == "busy"):
+                break
+            await asyncio.sleep(4)
+            n_ += 1
+            r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 81), n_)
+        _, got_i = await asyncio.to_thread(self._get_bytes, "/formulas/tunnel.psi")
+        _, got_b = await asyncio.to_thread(self._get_bytes, "/formulas/tunnel.psb")
+        self.expect((r or {}).get("r") == {"done": True, "stem": "tunnel"} and got_i == s_ and got_b == p_, "...and the same add again repairs it: tunnel lands whole", json.dumps(r))
         code, _ = await self.http("DELETE", f"/api/connect/controllers/{odc.key_id(bytes(self.key_d.verify_key)).hex()}")
         self.expect(code == 200, "key D removed on the LAN", f"{code}")
         await asyncio.sleep(2)

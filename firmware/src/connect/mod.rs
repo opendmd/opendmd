@@ -68,6 +68,13 @@ pub fn fadd_under_way() -> bool {
     fadd::add_held()
 }
 
+/// The emulator's Connect image: the next remote setting's answer waits
+/// `ms` once the player has answered (`POST /api/test/clock?remote_delay=N`).
+#[cfg(feature = "connect-test")]
+pub fn remote_delay(ms: u32) {
+    dispatch::REMOTE_DELAY_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The emulator's Connect image: the next Formula landing's dating fails on
 /// purpose (`POST /api/test/clock?date_fail=1`).
 #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
@@ -76,10 +83,31 @@ pub fn fadd_date_fail_once() {
 }
 
 /// The emulator's Connect image: the next Formula landing holds its
-/// Formula claimed `ms` before its checks (`POST /api/test/clock?land_hold=N`).
+/// Formula claimed `ms`, after its checks or (`between`) between its
+/// renames (`POST /api/test/clock?land_hold=N[&at=between]`).
 #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
-pub fn fadd_land_hold(ms: u32) {
-    fadd::LAND_HOLD_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
+pub fn fadd_land_hold(ms: u32, between: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    fadd::LAND_HOLD_AT.store(if between { fadd::At::Between as u8 } else { fadd::At::Checked as u8 }, Relaxed);
+    fadd::LAND_HOLD_MS.store(ms.min(10_000), Relaxed);
+}
+
+/// The emulator's Connect image: the next Formula landing fails once at
+/// `name` (`POST /api/test/clock?land_fail=<name>`); false: no such point.
+#[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
+pub fn fadd_land_fail(name: &str) -> bool {
+    use fadd::At;
+    let at = match name {
+        "task" => At::Task,
+        "card" => At::Card,
+        "rename1" => At::Rename1,
+        "rename2" => At::Rename2,
+        "aside" => At::Aside,
+        "rename_in" => At::RenameIn,
+        _ => return false,
+    };
+    fadd::LAND_FAIL.store(at as u8, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 #[cfg_attr(not(feature = "connect-measure"), allow(dead_code))]
 mod measure;
@@ -662,8 +690,12 @@ fn lite_fields() -> String {
     let stack = format!(r#","stack_unused":{}"#, l.stack_unused);
     #[cfg(not(feature = "connect-test"))]
     let stack = "";
+    #[cfg(feature = "connect-formula-add")]
+    let fadd = fadd::status_fields();
+    #[cfg(not(feature = "connect-formula-add"))]
+    let fadd = "";
     format!(
-        r#""state":{},"since_s":{},"opened":{},"reconnects":{},"resumed":{},"handshake_ms":{},"refused":{},"too_old":{},"watched":{},"last_error":{},"last_error_s":{},"waiting":{}{stack}"#,
+        r#""state":{},"since_s":{},"opened":{},"reconnects":{},"resumed":{},"handshake_ms":{},"refused":{},"too_old":{},"watched":{},"last_error":{},"last_error_s":{},"waiting":{}{stack}{fadd}"#,
         json_string(l.state),
         l.since_s,
         l.opened,

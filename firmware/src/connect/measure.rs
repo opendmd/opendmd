@@ -244,6 +244,13 @@ pub struct Tele {
     pub accepted: u32,
     pub refused: u32,
     pub check_max_us: u32,
+    /// The last command's times: the worker's sleep before the turn that
+    /// read it (ms: how long it could have waited unread), its check, its
+    /// run (the card's writes, an add's landing), its ack's send; the
+    /// slowest run and send.
+    pub timing: [u32; 4],
+    pub run_max_us: u32,
+    pub ack_max_us: u32,
     pub last_error: Option<String>,
     pub last_error_s: u32,
     pub errors: u32,
@@ -253,6 +260,13 @@ pub struct Tele {
 }
 
 impl Tele {
+    /// A command's times ([`Tele::timing`]).
+    pub fn note_timing(&mut self, gap_ms: u32, check_us: u32, run_us: u32, ack_us: u32) {
+        self.timing = [gap_ms, check_us, run_us, ack_us];
+        self.run_max_us = self.run_max_us.max(run_us);
+        self.ack_max_us = self.ack_max_us.max(ack_us);
+    }
+
     #[optimize(size)]
     #[inline(never)]
     pub fn new() -> Tele {
@@ -307,6 +321,9 @@ impl Tele {
             accepted: 0,
             refused: 0,
             check_max_us: 0,
+            timing: [0; 4],
+            run_max_us: 0,
+            ack_max_us: 0,
             last_error: None,
             last_error_s: 0,
             errors: 0,
@@ -406,7 +423,7 @@ pub fn json() -> String {
             r#""causes":{{{}}},"gate_waits":{},"quiet_waits":{},"backoff_s":{},"sessions":[{}],"session_max_s":{},"#,
             r#""heap":{{"at_connect":{},"hs_low":{},"low":{},"low_largest":{},"open":{},"tls_hs_peak":{},"tls_hs_peak_max":{},"tls_open":{},"tls_in_use":{},"rust":{}{}}},"#,
             r#""stack_unused":{},"ping":{{"sent":{},"pongs":{},"missed":{},"rtt_ms":{},"rtt_max_ms":{}}},"rx":{},"tx":{},"root":{},"cert_flags":{},"#,
-            r#""job":{{"kind":"{}","seq":{},"done":{},"of":{},"failed":{}}},"commands":{{"n":{},"accepted":{},"refused":{},"check_max_us":{}}},"errors":{},{}}}"#
+            r#""job":{{"kind":"{}","seq":{},"done":{},"of":{},"failed":{}}},"commands":{{"n":{},"accepted":{},"refused":{},"check_max_us":{},"last":{{"waited_ms":{},"check_us":{},"run_us":{},"ack_us":{}}},"run_max_us":{},"ack_max_us":{}}},"errors":{},{}}}"#
         ),
         on,
         registered,
@@ -468,6 +485,12 @@ pub fn json() -> String {
         t.accepted,
         t.refused,
         t.check_max_us,
+        t.timing[0],
+        t.timing[1],
+        t.timing[2],
+        t.timing[3],
+        t.run_max_us,
+        t.ack_max_us,
         t.errors,
         super::lite_fields(),
     )
