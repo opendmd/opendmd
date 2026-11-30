@@ -431,9 +431,12 @@ one forever.
    next; one refused `busy` (short of heap, the card) counts nothing and
    that key waits 5 s: `rate` with `retry_ms`), the same add again
    (below), another key's add under way (`busy` with `"retry_ms"`, the time
-   until it gives way or its life ends, at most 60 s: an add that has had
-   no part for 60 s gives way to another key's new add, so one key cannot
-   keep the panel's one add for its whole 5 minutes by never sending), and
+   until it gives way or its life ends, at most 60 s: an add whose key has
+   sent it nothing for 60 s (no part, no resume, no landing tried again)
+   gives way to another key's new add, so one key cannot keep the panel's
+   one add for its whole 5 minutes by never sending; its key's next part
+   is then `not-allowed` with `"why":"gave-way"`, and a client sends the
+   same `formula-add` again, which starts it afresh from offset 0), and
    the day's counts, in the last
    day of the panel's uptime: adds started, 64 per controller key and 128
    in all, and "already there" answers (below), 64 per controller key and

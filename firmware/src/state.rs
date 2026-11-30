@@ -658,19 +658,10 @@ pub enum Command {
     ApplyConfig {
         settings: Box<crate::nvs_config::Settings>,
         panel: Option<opendmd_core::panel_timing::PanelOp>,
-        /// The request named `look_formula`. If not, `settings` carries the
-        /// look its sender copied, which may be stale (the look's Formula
-        /// deleted since: `formula_look::file_changed`): the main task's own
-        /// stays.
-        look_named: bool,
-        /// The request named `boot_formula` (the same, for the start-up
-        /// show's Formula).
-        boot_named: bool,
-        /// The request named the brightness (or its ceiling). If not, the
-        /// main task's own stays: Remote control's brightness, applied
-        /// since the sender copied the settings, is not undone by a LAN
-        /// change of another field.
-        brightness_named: bool,
+        /// The fields the request named ([`Named`]). Each one it did not
+        /// name is the main task's own ([`keep_unnamed`]): `settings` is
+        /// its sender's copy, which may be stale.
+        named: Named,
         /// Only `settings.set` is asked (Remote control's playlist): the
         /// rest is this task's own settings as they are when it is taken,
         /// so nothing queued before it is overwritten.
@@ -748,4 +739,54 @@ pub enum Command {
     /// playing while it is up; `None` takes it down. No reply.
     #[cfg(feature = "connect")]
     ConnectScreen(Option<Box<crate::connect::Screen>>),
+}
+
+/// The settings fields a configuration request named (`Command::ApplyConfig`,
+/// `http::commit_config`). A field it did not name keeps the value in force
+/// when it is applied ([`keep_unnamed`]): the request's copy of it may be
+/// stale. The look's and the start-up show's Formula (deleted since the copy
+/// was taken: `formula_look::file_changed`); Remote control's brightness and
+/// playlist (applied by the main task, settled into the shared copy a moment
+/// later: a LAN change of another field copied in between must not undo
+/// them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Named(u8);
+
+impl Named {
+    pub const NONE: Named = Named(0);
+    pub const LOOK: Named = Named(1);
+    pub const BOOT: Named = Named(2);
+    /// The brightness or its ceiling.
+    pub const BRIGHTNESS: Named = Named(4);
+    pub const SET: Named = Named(8);
+
+    pub fn has(self, f: Named) -> bool {
+        self.0 & f.0 != 0
+    }
+
+    #[must_use]
+    pub fn with(self, f: Named, on: bool) -> Named {
+        if on {
+            Named(self.0 | f.0)
+        } else {
+            self
+        }
+    }
+}
+
+/// `next`'s fields `named` does not name, taken from `own` (the settings in
+/// force).
+pub fn keep_unnamed(next: &mut crate::nvs_config::Settings, own: &crate::nvs_config::Settings, named: Named) {
+    if !named.has(Named::LOOK) && next.look_formula != own.look_formula {
+        next.look_formula.clone_from(&own.look_formula);
+    }
+    if !named.has(Named::BOOT) && next.boot_formula != own.boot_formula {
+        next.boot_formula.clone_from(&own.boot_formula);
+    }
+    if !named.has(Named::BRIGHTNESS) {
+        next.brightness = own.brightness.min(next.max_brightness);
+    }
+    if !named.has(Named::SET) && next.set != own.set {
+        next.set.clone_from(&own.set);
+    }
 }

@@ -32,9 +32,9 @@
 //! | the same add again (same key, id, arguments, signature) | | `r {next}` (Whole: the landing tried) | `busy` + `retry_ms` | `done` |
 //! | the same arguments, another signature | new | replaces it | `busy` + `retry_ms` | new |
 //! | another add, same key | new | replaces it | `busy` + `retry_ms` | new |
-//! | another key's add | new | `busy` + `retry_ms` (until it gives way or its life ends, at most 60 s); after 60 s with no part: replaces it | `busy` + `retry_ms` | new |
+//! | another key's add | new | `busy` + `retry_ms` (until it gives way or its life ends, at most 60 s); after 60 s with no part, no resume and no landing tried by its owner: replaces it | `busy` + `retry_ms` | new |
 //! | `admit` (the gallery's check) | runs | runs (the held add's own: its witness again) | `busy` + `retry_ms` | runs |
-//! | a part of the add | `not-allowed` | at `next`: taken | `busy` + `retry_ms` | `bad-arg` |
+//! | a part of the add | `not-allowed` (`why: gave-way` if it gave way to another key's: its `formula-add` again starts afresh) | at `next`: taken | `busy` + `retry_ms` | `bad-arg` |
 //! | anything else's part | `not-allowed` | `not-allowed` / `bad-arg` | `busy` + `retry_ms` | `bad-arg` |
 //! | expiry (a turn) | | dropped when stale or past its life | never | dropped when stale |
 //! | its key removed | | dropped | at the landing's end | dropped |
@@ -475,6 +475,9 @@ pub struct Adds {
     landing: bool,
     /// Its key was removed during the landing: dropped at its end.
     forget_after: bool,
+    /// The add (its key and id) that last gave way to another key's (no
+    /// part for [`GIVE_WAY`]): its next part is told so ([`Refusal::GaveWay`]).
+    gave_way: Option<(KeyId, u32)>,
     /// Keys whose card pass was refused (`quota`, `busy`): no other pass
     /// until then.
     backoff: Vec<(KeyId, Duration)>,
@@ -500,6 +503,7 @@ impl Adds {
             held: None,
             landing: false,
             forget_after: false,
+            gave_way: None,
             backoff: Vec::new(),
             started: Vec::new(),
             there: Vec::new(),
@@ -559,7 +563,13 @@ impl Adds {
                 }
                 None
             }
-            LandOutcome::Kept if !forget => None,
+            LandOutcome::Kept if !forget => {
+                // (Tried again by its owner: not idle.)
+                if let Some(h) = self.held.as_mut() {
+                    h.at = now;
+                }
+                None
+            }
             LandOutcome::Kept | LandOutcome::Dropped => self.held.take().map(|h| h.tag),
         }
     }
@@ -637,6 +647,11 @@ impl Adds {
             let p = if h.landed { Pre::Landed { stem: h.target.clone() } } else { Pre::Resume { next: h.next } };
             if whole {
                 self.note_read(k, now);
+            }
+            // (Its owner is back: not idle, so it does not give way. Its
+            // whole life still runs from its start.)
+            if let Some(h) = self.held.as_mut().filter(|h| !h.landed) {
+                h.at = now;
             }
             return Ok(p);
         }
@@ -748,7 +763,13 @@ impl Adds {
         }
         // (The day's room first: nothing held is given up for a refusal.)
         self.day_room(k, now)?;
-        let dropped = self.held.take().filter(|h| !h.landed).map(|h| h.tag);
+        let old = self.held.take().filter(|h| !h.landed);
+        // (Another key's, given way: its owner's next part is told.)
+        self.gave_way = match &old {
+            Some(h) if h.k != k => Some((h.k, h.args.id)),
+            _ => self.gave_way.filter(|&(x, _)| x != k),
+        };
+        let dropped = old.map(|h| h.tag);
         self.started.push((k, now));
         let s = signed.sig();
         let tag = format!("{}-{:02x}{:02x}{:02x}{:02x}-{nonce:016x}", args.id, s[0], s[1], s[2], s[3]);
@@ -790,6 +811,9 @@ impl Adds {
     /// once they are: a write that fails leaves the add where it was.
     pub fn part_runs(&self, k: KeyId, id: u32, off: u32, len: usize, now: Duration) -> Result<Vec<(Part, u32, Range<usize>)>, Refusal> {
         self.landing_busy()?;
+        if self.gave_way == Some((k, id)) && !self.held.as_ref().is_some_and(|h| h.k == k && h.args.id == id) {
+            return Err(Refusal::GaveWay);
+        }
         let Some(h) = self.held.as_ref() else { return Err(Refusal::NotAllowed) };
         if !(self.live(h, now) && h.args.id == id && !h.landed) {
             return Err(Refusal::BadArg);
@@ -1323,7 +1347,19 @@ mod tests {
             assert_eq!(adds.pre(K2, &other_key, gone), Ok(Pre::New), "{s:?}: given way");
             let w = witness(&other_key);
             assert!(adds.begin(K2, other_key.clone(), w, "z".into(), gone).unwrap().is_some_and(|g| g.starts_with("7-")), "{s:?}: the idle add's parts to remove");
+            // Its owner's next part is told it gave way (start again).
+            assert_eq!(adds.part(K, 7, 384, &all[384..], gone), Err(Refusal::GaveWay), "{s:?}: the owner's next part");
+            assert_eq!(crate::connect::proto::ack_err(&K, Some(5), Refusal::GaveWay), format!(r#"{{"t":"ack","k":"{}","n":5,"err":"not-allowed","why":"gave-way"}}"#, hex(&K)));
+            // Its owner's add again: busy now, K2's add held (with when).
+            assert_eq!(adds.pre(K, &a, gone + t(5)), Err(Refusal::BusyFor(55_000)), "{s:?}: K2's add held now");
         }
+        // The owner's own resume, and a landing kept, keep it from going idle.
+        let mut adds = make(S::Receiving);
+        assert_eq!(adds.pre(K, &a, t(50)), Ok(Pre::Resume { next: 384 }));
+        assert_eq!(adds.pre(K2, &other_key, t(1) + GIVE_WAY), Err(Refusal::BusyFor(49_000)), "resumed at 50 s: busy until 110 s");
+        let mut adds = make(S::Landing);
+        assert_eq!(adds.landing_done(LandOutcome::Kept, t(90)), None);
+        assert_eq!(adds.pre(K2, &other_key, t(100)), Err(Refusal::BusyFor(50_000)), "kept at 90 s: busy until 150 s");
         // The landing's outcomes, applied to the add itself.
         let mut adds = make(S::Landing);
         assert_eq!(adds.landing_done(LandOutcome::Kept, now), None);

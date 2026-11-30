@@ -786,6 +786,12 @@ impl Client {
     /// A landing's outcome, applied to the held add (Landed, kept, or
     /// dropped: [`fadd::Adds::landing_done`]), and its answer.
     fn land_finish(&mut self, (landing, left): (Landing, u32)) -> Done {
+        // (The lane's hooks, armed and never met, go with this landing.)
+        #[cfg(feature = "connect-test")]
+        {
+            LAND_FAIL.store(0xff, std::sync::atomic::Ordering::Relaxed);
+            LAND_HOLD_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         log::info!("formula-add: checked and landed on a task of its own ({left} B of its stack left)");
         LAST_LAND_LEFT.store(left, std::sync::atomic::Ordering::Relaxed);
         let h = self.adds.held.as_ref();
@@ -939,6 +945,8 @@ impl Client {
             Ok(r) => Ok(r),
             Err(None) => {
                 // (No task: the heap. Kept, tried again.)
+                #[cfg(feature = "connect-test")]
+                LAND_FAIL.store(0xff, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.adds.landing_done(fadd::LandOutcome::Kept, core_now());
                 self.sync_held();
                 Err(Refusal::Busy)

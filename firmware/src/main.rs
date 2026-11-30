@@ -1256,9 +1256,7 @@ fn main() -> Result<()> {
                 Command::ApplyConfig {
                     settings: mut next,
                     panel: panel_op,
-                    look_named,
-                    boot_named,
-                    brightness_named,
+                    named,
                     only_set,
                     reply,
                 } => {
@@ -1270,20 +1268,10 @@ fn main() -> Result<()> {
                         *next = settings.clone();
                         next.set = set;
                     }
-                    // A look the request did not name is this task's own
-                    // (the sender's copy may predate its Formula's delete).
-                    if !look_named && next.look_formula != settings.look_formula {
-                        next.look_formula.clone_from(&settings.look_formula);
-                    }
-                    // The start-up show's Formula likewise.
-                    if !boot_named && next.boot_formula != settings.boot_formula {
-                        next.boot_formula.clone_from(&settings.boot_formula);
-                    }
-                    // The brightness likewise: Remote control's, applied
-                    // since the sender copied the settings, stays.
-                    if !brightness_named {
-                        next.brightness = settings.brightness.min(next.max_brightness);
-                    }
+                    // The fields the request did not name are this task's
+                    // own (the sender's copy may predate a Formula's delete,
+                    // or Remote control's brightness or playlist).
+                    state::keep_unnamed(&mut next, &settings, named);
                     // Values the loop only picks up (brightness, dwell,
                     // tint, glow, sync, …): taken in one small step, the
                     // replaced settings freed by the handler on CPU0.

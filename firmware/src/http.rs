@@ -1776,6 +1776,11 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
     // set the panel's clock, for the lane's add with the clock stepped back.
     #[cfg(feature = "connect-test")]
     server.route("/api/test/clock", Method::Post, |req| {
+        if let Some(ms) = query_param(req.query(), "remote_delay").and_then(|v| v.parse::<u32>().ok()) {
+            crate::connect::remote_delay(ms);
+            log::warn!("clock-test: the next remote setting waits {ms} ms before the player on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
         #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
         if query_param(req.query(), "date_fail").is_some() {
             crate::connect::fadd_date_fail_once();
@@ -3753,7 +3758,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 return req.respond_json("409 Conflict", &body);
             }
         }
-        let (saved_brightness, saved_max) = (next.brightness, next.max_brightness);
+        let saved_max = next.max_brightness;
         let card_speed = next.card_speed;
         // The sky's inputs depend on the location and the zone.
         let sky_changed = (next.location, next.tz.clone()) != sky_before;
@@ -3765,18 +3770,19 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         let panel_asked = panel_op.is_some();
         let api_key = patch.api_key.take();
         let speed_asked = patch.card_speed.is_some();
-        let look_named = patch.look_formula.is_some();
-        let boot_named = patch.boot_formula.is_some();
-        let brightness_named = patch.brightness.is_some() || patch.max_brightness.is_some();
+        use crate::state::Named;
+        let named = Named::NONE
+            .with(Named::LOOK, patch.look_formula.is_some())
+            .with(Named::BOOT, patch.boot_formula.is_some())
+            .with(Named::BRIGHTNESS, patch.brightness.is_some() || patch.max_brightness.is_some())
+            .with(Named::SET, patch.set.is_some());
 
         let (tx, rx) = mpsc::channel();
         if c.cmd
             .send(Command::ApplyConfig {
                 settings: next,
                 panel: panel_op,
-                look_named,
-                boot_named,
-                brightness_named,
+                named,
                 only_set: false,
                 reply: tx,
             })
@@ -3797,6 +3803,11 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 let Some(shared) = shared.take() else {
                     return req.error(500, "500 Internal Server Error", "answered twice");
                 };
+                // The fields this request did not name, as in force (Remote
+                // control's brightness or playlist meanwhile): what the log,
+                // the answer and the shared copy say.
+                let shared = commit_config(&c.settings, shared, named);
+                let saved_brightness = shared.brightness;
                 info!(
                     "config applied: brightness={}, look={}, glow={}, dwell={}..{}s, shuffle={}, platforms='{}', set='{}', transition={}, attract='{}', panel_sync={} (split {})",
                     shared.brightness,
@@ -3812,7 +3823,6 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                     shared.panel_sync,
                     shared.panel_split
                 );
-                commit_config(&c.settings, shared, look_named, boot_named, brightness_named);
                 // In effect at once: the sky's inputs for the new location
                 // (or zone), here on CPU0 (the zone is already set).
                 if sky_changed {
@@ -3872,28 +3882,19 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
 /// The settings the main task applied become the shared ones (what
 /// `GET /api/config` reads), then the card's copy (`settings_card`): after
 /// `PUT /api/config` and Remote control's brightness and playlist alike,
-/// on CPU0. `look_named`, `boot_named`: the request named that Formula;
-/// if not, the look as it is now is kept (its Formula may have been
-/// deleted since the copy was taken: `formula_look::file_changed`).
+/// on CPU0. The fields the request did not name (`named`) are the shared
+/// copy's as they are now ([`crate::state::keep_unnamed`]). The settings in
+/// force come back (what the request's log line and answer say).
 #[optimize(size)]
-pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, look_named: bool, boot_named: bool, brightness_named: bool) {
+pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, named: crate::state::Named) -> Box<Settings> {
     {
         let mut live = settings.lock().unwrap();
-        // The brightness likewise (Remote control's, settled meanwhile).
-        if !brightness_named {
-            shared.brightness = live.brightness.min(shared.max_brightness);
-        }
-        if !look_named {
-            std::mem::swap(&mut shared.look_formula, &mut live.look_formula);
-        }
-        // The start-up show's Formula likewise.
-        if !boot_named {
-            std::mem::swap(&mut shared.boot_formula, &mut live.boot_formula);
-        }
-        *live = *shared;
+        crate::state::keep_unnamed(&mut shared, &live, named);
+        live.clone_from(&shared);
     }
     // Durable at once on the card (CPU0; `settings_card`).
     crate::settings_card::save_shared(settings);
+    shared
 }
 
 /// Remote control's `status` message (P1-PLAN 2.7, ~250-400 B): what plays

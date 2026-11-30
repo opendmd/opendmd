@@ -248,9 +248,7 @@ fn save_wifi(
     cmd.send(Command::ApplyConfig {
         settings: Box::new(next),
         panel: None,
-        look_named: false,
-        boot_named: false,
-        brightness_named: false,
+        named: crate::state::Named::NONE,
         only_set: false,
         reply: tx,
     })
@@ -370,6 +368,28 @@ fn run(worker: NetWorker) {
     let mut probe = crate::connect::Client::new(link);
 
     // --- Steady state ------------------------------------------------------
+    // The loop's own chores (everything but Remote control's socket) run at
+    // most once a [`config::WIFI_POLL_INTERVAL`] while Remote control turns
+    // fast after a command (`Client::fast`), or on any command from the HTTP
+    // handlers: their mutexes (shared with the display task), lwIP's pcb
+    // walk and the FAT index's slices keep the cadence they had.
+    //
+    // TODO(wake): the proper wake, instead of Remote control's 20 ms turns
+    // after a command (`connect::client::ACTIVE_POLL`): one `poll()` (lwIP
+    // `select`) on the TLS socket's fd (`tls::Conn::poll` already polls it)
+    // and an eventfd, with every `NetCommand` sender writing the eventfd
+    // after its `send`, so the worker sleeps until data or a command
+    // arrives and wakes within lwIP's latency. What it takes: an eventfd
+    // (`esp_vfs_eventfd_register`, one more fd and its VFS, ~1 KB heap; the
+    // socket budget, `CONFIG_LWIP_MAX_SOCKETS`, is already tight for
+    // Connect and the HTTP server); every sender of the worker's channel
+    // (HTTP handlers, Improv, the display) changed to write it; mbedTLS's
+    // own buffered records checked before sleeping (a record already read
+    // into its buffer leaves the fd quiet); the chores' own clocks kept as
+    // here; and the WiFi poll interval, which the channel's timeout gives
+    // now, kept as the poll's timeout. Until then the 20 ms turns are
+    // bounded to 2 s after an accepted command and run only Connect's read.
+    let mut chores_at = Instant::now();
     loop {
         // Commands from the HTTP handlers. `recv_timeout` doubles as the poll
         // interval, so a scan is never left waiting for a sleep to finish.
@@ -377,8 +397,16 @@ fn run(worker: NetWorker) {
         #[cfg(feature = "connect")]
         let wait = wait.min(probe.wait());
         let got = rx.recv_timeout(wait);
-        crate::improv::log_events();
-        sync_sd_slow(&net.sd_nvs);
+        #[cfg(feature = "connect")]
+        let fast = probe.fast();
+        #[cfg(not(feature = "connect"))]
+        let fast = false;
+        let chores = !fast || got.is_ok() || chores_at.elapsed() >= config::WIFI_POLL_INTERVAL;
+        if chores {
+            chores_at = Instant::now();
+            crate::improv::log_events();
+            sync_sd_slow(&net.sd_nvs);
+        }
         if matches!(got, Ok(NetCommand::Improv(_))) {
             crate::improv::taken();
         }
@@ -462,6 +490,12 @@ fn run(worker: NetWorker) {
             }
         }
 
+        // (Remote control's turn only, between the chores while it is fast.)
+        if !chores {
+            #[cfg(feature = "connect")]
+            probe.tick(net.wifi.state() == WifiState::Connected && net.wifi.is_associated());
+            continue;
+        }
         crate::clock::log_new_syncs();
         // The sky's inputs for Formulas: once a minute, and as soon as
         // SNTP first sets the clock (`inputs.rs`).

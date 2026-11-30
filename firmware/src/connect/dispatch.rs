@@ -39,7 +39,16 @@ pub struct Pending {
     pub brightness: Option<u8>,
     pub set: Option<String>,
     pub until: Instant,
+    /// The shared settings' brightness and playlist before it (put back if
+    /// the player refuses it, or never answers).
+    pub before: (u8, String),
 }
+
+/// The emulator's Connect image only: the next remote setting waits this
+/// long (ms) between the shared copy and the player (`POST
+/// /api/test/clock?remote_delay=N`).
+#[cfg(feature = "connect-test")]
+pub static REMOTE_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// An `ack`'s result for a command taken and still under way.
 const PENDING: &str = r#"{"pending":true}"#;
@@ -151,6 +160,31 @@ impl Client {
         if set.as_deref().is_some_and(|s| !crate::nvs_config::valid_set_name(s)) {
             return Err(Refusal::BadArg);
         }
+        // The shared copy (what `GET /api/config` and a LAN `PUT` copy)
+        // takes the field now, before the player does: a LAN change of
+        // another field copied meanwhile carries it, never the old value
+        // (the player keeps its own for fields a request did not name:
+        // `state::keep_unnamed`). Put back if the player refuses it.
+        let before = {
+            let mut s = self.link.settings.lock().unwrap();
+            let before = (s.brightness, s.set.clone());
+            if let Some(v) = brightness {
+                s.brightness = v;
+            }
+            if let Some(x) = &set {
+                s.set.clone_from(x);
+            }
+            before
+        };
+        // (The emulator's lane: a LAN change made in this window.)
+        #[cfg(feature = "connect-test")]
+        {
+            let ms = REMOTE_DELAY_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
+            if ms > 0 {
+                log::warn!("clock-test: this remote setting waits {ms} ms before the player on purpose (connect-test)");
+                std::thread::sleep(Duration::from_millis(u64::from(ms)));
+            }
+        }
         let (tx, rx) = mpsc::channel();
         let cmd = match (brightness, &set) {
             (Some(v), _) => Command::RemoteConfig { brightness: v, reply: tx },
@@ -159,16 +193,17 @@ impl Client {
             (None, s) => Command::ApplyConfig {
                 settings: Box::new(Settings { set: s.clone().unwrap_or_default(), ..Settings::default() }),
                 panel: None,
-                look_named: false,
-                boot_named: false,
-                brightness_named: false,
+                named: crate::state::Named::SET,
                 only_set: true,
                 reply: tx,
             },
         };
-        self.link.cmd.send(cmd).map_err(|_| Refusal::Busy)?;
+        let p = Pending { rx, brightness, set, until: Instant::now() + CONFIG_WAIT, before };
+        if self.link.cmd.send(cmd).is_err() {
+            unsettle(&self.link, &p);
+            return Err(Refusal::Busy);
+        }
         crate::wake::kick();
-        let p = Pending { rx, brightness, set, until: Instant::now() + CONFIG_WAIT };
         match p.rx.answer_within(http::TAKE_WAIT, http::PLAY_ANSWER) {
             mpsc::Handoff::Answered(answer) => {
                 let refused = answer.as_ref().err().map(|e| refusal_of(e));
@@ -181,7 +216,10 @@ impl Client {
                 self.pending = Some(p);
                 Ok(Some(PENDING.into()))
             }
-            mpsc::Handoff::Withdrawn => Err(Refusal::Busy),
+            mpsc::Handoff::Withdrawn => {
+                unsettle(&self.link, &p);
+                Err(Refusal::Busy)
+            }
         }
     }
 
@@ -342,8 +380,21 @@ pub fn settle(link: &Link, p: Pending, answer: Result<Applied, String>) -> Optio
         }
         Err(e) => {
             log::info!("connect: a remote setting refused: {e}");
+            unsettle(link, &p);
             None
         }
+    }
+}
+
+/// A remote setting not applied (refused, or never answered): the shared
+/// copy's field put back, unless something has changed it since.
+pub fn unsettle(link: &Link, p: &Pending) {
+    let mut s = link.settings.lock().unwrap();
+    if p.brightness.is_some_and(|v| s.brightness == v) {
+        s.brightness = p.before.0;
+    }
+    if p.set.as_deref().is_some_and(|x| s.set == x) {
+        s.set.clone_from(&p.before.1);
     }
 }
 

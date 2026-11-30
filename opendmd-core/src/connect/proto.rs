@@ -324,6 +324,10 @@ pub enum Refusal {
     /// `busy`, with when to try again (ms, `"retry_ms"`): a Formula add's
     /// landing under way (5.7).
     BusyFor(u32),
+    /// `not-allowed` with `"why":"gave-way"`: a part of a Formula add that
+    /// gave way to another key's (5.7): its `formula-add` again starts it
+    /// afresh.
+    GaveWay,
 }
 
 /// Which `quota` a Formula add met (5.7).
@@ -370,6 +374,7 @@ impl Refusal {
             Refusal::QuotaOf(_) => "quota",
             Refusal::RateFor(_) => "rate",
             Refusal::BusyFor(_) => "busy",
+            Refusal::GaveWay => "not-allowed",
         }
     }
 }
@@ -1090,6 +1095,7 @@ pub fn ack_err(k: &KeyId, n: Option<u64>, err: Refusal) -> String {
     let more = match err {
         Refusal::QuotaOf(w) => format!(r#","why":"{}""#, w.code()),
         Refusal::RateFor(ms) | Refusal::BusyFor(ms) => format!(r#","retry_ms":{ms}"#),
+        Refusal::GaveWay => r#","why":"gave-way""#.to_string(),
         _ => String::new(),
     };
     match n {

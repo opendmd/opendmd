@@ -102,11 +102,13 @@ const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 const RAN: Duration = Duration::from_secs(60);
 /// After a ping, wait this long right there for its pong.
 const PONG_WAIT: Duration = Duration::from_millis(300);
-/// After a command, the worker turns this often for [`ACTIVE`]: a
+/// After an accepted command, the worker turns this often for [`ACTIVE`]
+/// (only its Connect socket read: the loop's other chores keep their own
+/// second, `net_worker`): a
 /// controller's next command (an add's next part, sent on the last ack)
 /// is read within this, not after the worker's idle second.
 const ACTIVE_POLL: Duration = Duration::from_millis(20);
-const ACTIVE: Duration = Duration::from_secs(5);
+const ACTIVE: Duration = Duration::from_secs(2);
 /// Status while watched: at most this often on change, and at least this
 /// often anyway.
 #[cfg(esp32s3)]
@@ -381,7 +383,7 @@ impl Client {
         };
         let w = at.map_or(Duration::from_secs(1), |t| t.saturating_duration_since(Instant::now()).clamp(busy, Duration::from_secs(1)));
         // (Commands coming: turned often, so the next is read at once.)
-        let w = if self.active_at.is_some_and(|t| t.elapsed() < ACTIVE) { w.min(ACTIVE_POLL) } else { w };
+        let w = if self.fast() { w.min(ACTIVE_POLL) } else { w };
         if self.pending.is_some() || !self.paired_due.is_empty() || self.pair_store.is_some() {
             return w.min(Duration::from_millis(200));
         }
@@ -395,6 +397,12 @@ impl Client {
             return busy;
         }
         w
+    }
+
+    /// Turning fast after an accepted command ([`ACTIVE`]): the worker
+    /// runs only this client's turn between its own chores.
+    pub fn fast(&self) -> bool {
+        self.active_at.is_some_and(|t| t.elapsed() < ACTIVE)
     }
 
     /// The worker's turn. `online`: a station with an address.
@@ -1310,7 +1318,6 @@ impl Client {
         let f = f.as_slice();
         let Some(sess) = self.sess.as_mut() else { return Ok(()) };
         let limits = proto::Limits { max_brightness: self.link.settings.lock().unwrap().max_brightness };
-        self.active_at = Some(Instant::now());
         let gap_ms = self.slept_at.map_or(0, |s| self.woke_at.saturating_duration_since(s).as_millis() as u32);
         let t = now_us();
         #[cfg(feature = "connect-formula-add")]
@@ -1341,6 +1348,9 @@ impl Client {
         let t_run = now_us();
         let ack = match checked {
             Ok(acc) => {
+                // (Only an accepted command turns the worker fast: refused,
+                // replayed or forged frames never do.)
+                self.active_at = Some(Instant::now());
                 self.note_use(acc.k);
                 if matches!(acc.cmd, proto::Command::Send(_) | proto::Command::SendCancel { .. }) {
                     // Answered from the top level, where the card is.
@@ -1422,7 +1432,9 @@ impl Client {
             Err(crate::chan::TryRecvError::Empty) if p.until > Instant::now() => {}
             Err(_) => {
                 log::warn!("connect: a remote setting was never answered by the player");
-                self.pending = None;
+                if let Some(p) = self.pending.take() {
+                    super::dispatch::unsettle(&self.link, &p);
+                }
                 crate::state::drop_spent();
             }
         }

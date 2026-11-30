@@ -532,6 +532,30 @@ class Lane:
             r = await cmd("playlist", {"set": ""})
             await self.wait("back on the main list", lambda: self._manifest("filelist"), 300)
             self.ok("back to the main list", json.dumps(r))
+            # The same race, made certain: the LAN change copied while the
+            # remote playlist is between the shared copy and the player
+            # (`remote_delay`). The LAN request did not name the playlist:
+            # the player keeps the remote one, and the request's own log
+            # line says the playlist in force.
+            await asyncio.sleep(1.5)
+            dwell2 = dwell + 1
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("playlist", {"set": sets[0]})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"dwell_max": dwell2})
+            n_f = odc.loads(f[odc.COMMAND_HEAD:])["n"]
+            r = await a.until("ack", lambda m: m.get("n") == n_f, timeout=60)
+            await self.wait("on the playlist (the remote one, after the LAN change)", lambda: self._manifest(sets[0]), 300)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: .* set='([^']*)'"), mark)
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("set") == sets[0] and cfg.get("dwell_max") == dwell2 and logged and logged[-1][1].group(1) == sets[0],
+                        "a LAN change copied while a remote playlist is under way: both kept, the LAN request's log says the playlist in force",
+                        f"held {bool(held)}, PUT {code}, ack {r}, set {cfg.get('set')!r}, dwell_max {cfg.get('dwell_max')} (want {dwell2}), logged {[m.group(1) for _, m in logged]}")
+            await asyncio.sleep(1.2)
+            r = await cmd("playlist", {"set": ""})
+            await self.wait("back on the main list again", lambda: self._manifest("filelist"), 300)
             await asyncio.sleep(1.2)
             r = await cmd("controllers")
             ctls = (r or {}).get("r") or []
@@ -561,6 +585,31 @@ class Lane:
             su = ((await self.status()).get("connect") or {}).get("stack_unused")
             self.expect(isinstance(su, int) and su >= 1024, "the network worker's stack after the command set (card present): >= 1 KB left", f"{su} B")
             self.report["stack_unused"] = su
+
+            # --- A controller sending commands continuously: the display holds -------
+            # The worker turns fast (20 ms) only after accepted commands and
+            # runs only Connect's read then (its other chores keep their
+            # second): a minute of commands (3 a second) against a minute of
+            # none, the display's frame-deadline misses and its late wakes.
+            async def display_now():
+                st = await self.status()
+                d = st.get("display") or {}
+                return st.get("deadline_misses") or 0, d.get("wake_late") or 0, d.get("wake_max_us") or 0
+            m0, l0, _ = await display_now()
+            await asyncio.sleep(60)
+            m1, l1, w1 = await display_now()
+            sent = 0
+            t0 = time.time()
+            while time.time() - t0 < 60:
+                r = await cmd("controllers", timeout=10, rate_unnumbered=True)
+                sent += bool(r and r.get("ok"))
+                await asyncio.sleep(0.33)
+            m2, l2, w2 = await display_now()
+            calm = {"misses": m1 - m0, "late_wakes": l1 - l0}
+            busy = {"misses": m2 - m1, "late_wakes": l2 - l1, "commands_ok": sent}
+            self.report["display_under_commands"] = {"calm_60s": calm, "commands_60s": busy, "wake_max_us": w2}
+            self.expect(sent >= 60 and busy["misses"] <= calm["misses"] + 1 and busy["late_wakes"] <= calm["late_wakes"] + 2,
+                        "a minute of a controller's commands (3 a second): the display's misses and late wakes as in a calm minute", json.dumps(self.report["display_under_commands"]))
 
             # --- red: frames straight onto the panel's socket ------------------------
             mark_line = self.emu.mark()
