@@ -8,9 +8,13 @@ Formulas (the mock card's bytes equal gallery-out's), the same again
 (already there), neon-city skipped and forced (too-big), a resume after a
 dropped connection, every red case with its refusal, a panel that wrongly
 takes a bad signature caught (the red cases can fail), `rate` waited out,
-`quota` stopping the run, Ctrl-C mid-add, and after every run its
-controller gone and no secret printed. One PASS line per check;
-`FADD-SEND TEST PASS` at the end.
+`quota` stopping the run, Ctrl-C mid-add, SIGTERM and SIGHUP mid-add (the
+tool run as a process), a removal that fails a few times (tried again,
+PASS) or always (exit 2, how to remove it by hand), and after every run its
+controller gone and no secret printed: not the pairing secret, the
+controller's key, nor the API key (a recognizable fake one, which the mock
+panel asks for on every LAN route). One PASS line per check; `FADD-SEND
+TEST PASS` at the end.
 
     GALLERY_OUT=target/gallery-out uv run tools/connect/fadd_send_test.py   # or: make connect-mock
 """
@@ -20,6 +24,7 @@ import asyncio
 import importlib.util
 import io
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -42,6 +47,10 @@ GAL = Path(os.environ.get("GALLERY_OUT", HERE.parents[1] / "target" / "gallery-o
 passed = 0
 printed = io.StringIO()
 secrets: list[str] = []
+# A recognizable fake API key: the sender takes it from $OPENDMD_API_KEY, the
+# mock panel asks for it on every LAN route (MockSeam need=); never printed.
+FAKE_KEY = "FAKE-API-KEY-fadd-" + os.urandom(6).hex()
+os.environ["OPENDMD_API_KEY"] = FAKE_KEY
 
 
 def ok(cond, what):
@@ -72,7 +81,7 @@ async def main():
         task = asyncio.create_task(panel.run(http))
         await asyncio.wait_for(panel.connected.wait(), 5)
         panel.formulas_every = 1.0  # (5 s on a board; the tool waits it out either way)
-        seam = fs.MockSeam(panel)
+        seam = fs.MockSeam(panel, key=os.environ.get("OPENDMD_API_KEY"), need=FAKE_KEY)
 
         def say(*a, end="\n", flush=False, **_):
             printed.write(" ".join(str(x) for x in a) + end)
@@ -164,8 +173,69 @@ async def main():
         ok(cancelled and k is not None and k not in panel.keys and panel.add is None and "rift-patrol" not in panel.files,
            "Ctrl-C mid-add: the run is cancelled, its controller removed anyway (its held add with it)")
 
+        # --- The controller's removal failing -------------------------------------------------
+        seam.remove_fails = 2
+        code, rep, out = await go("--only", "plasma")
+        ok(code == 0 and "FADD-SEND PASS" in out and "not listed any more after 3 tries (failed (503), failed (503), removed)" in out
+           and "BY HAND" not in out, "removal failing twice: tried again (0.5, 1 s apart), removed on the third, PASS")
+
+        seam.remove_fails = 10**6
+        opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--space", "0.3", "--only", "plasma"])
+        out0 = len(printed.getvalue())
+        code, rep = await fs.run(opts, http, base, seam, say)
+        out = printed.getvalue()[out0:]
+        secrets.append(bytes(rep.pop("_sender").ctl.sk).hex())
+        k = rep["k"]
+        curl = f'curl -fsS -X DELETE -H "Authorization: Bearer $OPENDMD_API_KEY" {seam.lan}/api/connect/controllers/{k}'
+        ok(code == 2 and not rep["removed"] and bytes.fromhex(k) in panel.keys and "FADD-SEND PASS" not in out and "FADD-SEND ERROR" in out
+           and f"NOT removed after {fs.REMOVE_TRIES} tries" in out, f"removal failing always: tried {fs.REMOVE_TRIES} times, exit 2, not a PASS")
+        ok(curl in out and f"{seam.lan}/#settings/remote" in out and f'Remove beside "{fs.LABEL}"' in out,
+           "removal failing always: how to remove it by hand printed (the curl with its key id, the API key as $OPENDMD_API_KEY; the web app's Remote control)")
+        seam.remove_fails = 0
+        ok(seam.remove_now(k) == "removed" and bytes.fromhex(k) not in panel.keys, "(that controller removed by the test)")
+
+        # --- The API key is used, and a wrong one refused --------------------------------------
+        ok(seam.authed > 0, f"the mock panel's LAN routes saw the API key ({seam.authed} requests)")
+        bad = fs.MockSeam(panel, key=None, need=FAKE_KEY)
+        opts = fs.parser().parse_args(["--mock", "--gallery-out", str(GAL), "--only", "plasma"])
+        out0 = len(printed.getvalue())
+        code, rep = await fs.run(opts, http, base, bad, say)
+        out = printed.getvalue()[out0:]
+        ok(code == 2 and "401" in out and not panel.keys, "without the API key: the mock panel refuses (401), exit 2 (the check is real)")
+        panel.window = None
+
+        # --- SIGTERM and SIGHUP mid-add, the tool as a process ------------------------------
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            env = dict(os.environ, OPENDMD_API_KEY=FAKE_KEY, FADD_MOCK_PANEL_KEY=FAKE_KEY)
+            p = await asyncio.create_subprocess_exec(
+                sys.executable, str(HERE / "fadd-send.py"), "--mock", "--gallery-out", str(GAL), "--only", "rift-patrol",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env)
+            got = b""
+            t_end = time.monotonic() + 30
+            while time.monotonic() < t_end:
+                try:
+                    chunk = await asyncio.wait_for(p.stdout.read(256), 1)
+                except asyncio.TimeoutError:
+                    continue
+                if not chunk:
+                    break
+                got += chunk
+                i = got.find(b"rift-patrol (")
+                if i >= 0 and b"." in got[i:].split(b") ", 1)[-1]:
+                    break
+            p.send_signal(sig)
+            rest, _ = await asyncio.wait_for(p.communicate(), 30)
+            text_p = (got + rest).decode("utf-8", "replace")
+            printed.write(text_p)
+            name = signal.Signals(sig).name
+            ok(p.returncode == 128 + sig and f"{name}: stopping" in text_p and "controller fadd-send: removed; not listed any more" in text_p
+               and "mock panel: 0 controllers left" in text_p and "rift-patrol: landed" not in text_p,
+               f"{name} mid-add: the controller removed, exit {p.returncode} (want {128 + sig})")
+            ok(FAKE_KEY not in text_p, f"{name}: the API key not in the process's stdout/stderr")
+
         # --- Nothing secret printed --------------------------------------------------------
         text = printed.getvalue()
+        ok(FAKE_KEY not in text, f"no API key in the output ({FAKE_KEY[:13]}...)")
         ok(seam.secrets and not any(s in text for s in seam.secrets), f"no pairing secret in the output ({len(seam.secrets)} windows)")
         ok(secrets and not any(s in text for s in secrets), f"no controller private key in the output ({len(secrets)} keys)")
         ok(not panel.keys, "no controller left on the mock panel")
