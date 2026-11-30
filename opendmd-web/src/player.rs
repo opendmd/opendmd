@@ -113,8 +113,9 @@ pub struct Look {
     pub flat: bool,
 }
 
-/// What one [`Player::tick`] produced.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What one [`Player::tick`] produced (in order: a dwell's end says more
+/// than a frame, a frame more than nothing).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Tick {
     /// Nothing to draw: paused, nothing loaded, or the frame is not due.
     Idle,
@@ -166,6 +167,25 @@ pub const DEADBAND_MS: f64 = 20.0;
 /// the panel catches up (what the panel itself does when it is late); by
 /// more — the panel started the file again, say — it starts over and seeks.
 pub const RESTART_AHEAD_MS: f64 = 1000.0;
+
+/// At most this many frames that fell due between two ticks are decoded
+/// before the tick's own ([`Player::tick`]): 20 ms frames over a 100 ms gap.
+pub const CATCH_UP_FRAMES: usize = 5;
+
+/// A gap between two ticks longer than this (a tab in the background, the
+/// page busy) is not caught up: the file is timed on from the tick.
+pub const CATCH_UP_SPAN: Duration = Duration::from_millis(100);
+
+/// Does [`Player::tick`] catch up the frames of `path` that fell due
+/// between two ticks? A GIF (or its prepared copy) only: not a virtual file
+/// (`@boot`, `@card:`, `@formula:`) nor a card's `.psi` Formula, whose
+/// frames are drawn live (a 10 ms Formula at 60 Hz would run two engine
+/// frames a tick, six after a hitch). (This build has no Psi: the page draws
+/// Formulas with its own pacer, `js/nowpsi.js`, and shows them with
+/// `showRgb`; the guard is for the day one comes through here.)
+pub fn catches_up(path: &str) -> bool {
+    !opendmd_core::synth::is_virtual(path) && opendmd_core::synth::formula_file(path).is_none()
+}
 
 fn ms_of(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
@@ -577,13 +597,60 @@ impl Player {
     /// One engine tick; on a frame the canvas is rendered into
     /// [`Player::rgba`]. In step with the panel ([`Player::sync_to`]) this
     /// is a seek instead.
+    ///
+    /// The page ticks once a display refresh (60 Hz; 30 under iOS's Low
+    /// Power Mode; one missed now and then): frames that fell due since the
+    /// last tick are decoded at the time each was due first, up to
+    /// [`CATCH_UP_FRAMES`], and only the last is drawn — as the panel would
+    /// have shown them in between. A GIF keeps its own speed whatever the
+    /// refresh: 20 ms frames at 30 Hz, ticked only at the refresh, played
+    /// at 0.6x; and a frame due at the tick is decoded at its due time,
+    /// so the engine (which times a frame's successor from the tick that
+    /// showed it) never takes the tick's lateness into the file's schedule.
+    /// After a longer gap ([`CATCH_UP_SPAN`]: a tab in the background)
+    /// nothing is caught up: the engine times the file on from this tick.
+    /// Only a GIF catches up ([`catches_up`]).
     pub fn tick(&mut self, now: Duration) -> Result<Tick, String> {
-        self.now = now;
+        let last = std::mem::replace(&mut self.now, now);
         if self.sync.is_some() {
             return self.follow(now);
         }
-        let Some(engine) = self.engine.as_mut() else {
+        if self.engine.is_none() {
             return Ok(self.fade());
+        }
+        let mut tick = Tick::Idle;
+        let frames = if catches_up(&self.path) { CATCH_UP_FRAMES } else { 0 };
+        for _ in 0..frames {
+            let Some(engine) = self.engine.as_ref() else { break };
+            let Some(due) = engine.frame_due() else { break };
+            // (Due at this tick too: decoded at its due time, not at the
+            // tick's, so the schedule the engine times on is exact.)
+            let missed = !engine.is_paused()
+                && due > last
+                && due <= now
+                && now - due <= CATCH_UP_SPAN;
+            if !missed {
+                break;
+            }
+            tick = self.step(due)?.max(tick);
+            if tick == Tick::DwellEnded {
+                break;
+            }
+        }
+        if tick != Tick::DwellEnded {
+            tick = self.step(now)?.max(tick);
+        }
+        if tick == Tick::Idle {
+            return Ok(self.fade());
+        }
+        self.draw();
+        Ok(tick)
+    }
+
+    /// One engine tick at `now`, the frame's position kept; nothing drawn.
+    fn step(&mut self, now: Duration) -> Result<Tick, String> {
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(Tick::Idle);
         };
         match engine.tick(now, &mut self.canvas) {
             Ok(TickOutcome::Frame {
@@ -595,14 +662,13 @@ impl Player {
                 self.frame_delay_ms = ms_of(due.saturating_sub(now));
                 self.shown_ms = ms_of(now);
                 self.shown = true;
-                self.draw();
                 Ok(if started && playing.ordinal > 1 {
                     Tick::DwellEnded
                 } else {
                     Tick::Frame
                 })
             }
-            Ok(TickOutcome::Idle) => Ok(self.fade()),
+            Ok(TickOutcome::Idle) => Ok(Tick::Idle),
             Ok(TickOutcome::Exhausted) => {
                 let path = std::mem::take(&mut self.path);
                 self.engine = None;

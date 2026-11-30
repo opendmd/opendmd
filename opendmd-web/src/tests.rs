@@ -519,3 +519,145 @@ fn a_virtual_file_plays_with_no_bytes_and_the_panel_look_applies() {
     }
     assert!(t >= 1060);
 }
+
+/// `frames` frames of `delay_cs` centiseconds each, a pixel moving.
+fn timed_gif(frames: usize, delay_cs: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = Encoder::new(&mut out, WIDTH as u16, HEIGHT as u16, &[]).unwrap();
+        enc.set_repeat(Repeat::Infinite).unwrap();
+        for i in 0..frames {
+            let mut f = Frame {
+                left: i as u16,
+                width: 1,
+                height: 1,
+                buffer: Cow::Owned(vec![1u8]),
+                dispose: DisposalMethod::Background,
+                delay: delay_cs,
+                ..Default::default()
+            };
+            f.palette = Some(vec![0, 0, 0, 255, 255, 255]);
+            enc.write_frame(&f).unwrap();
+        }
+    }
+    out
+}
+
+/// The page's ticks: `hz` with every `drop`th missing (0: none), and from
+/// `stall.0` for `stall.1` one a second (a tab in the background).
+fn page_clock(hz: f64, drop: u64, stall: (f64, f64), until_ms: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    let (mut t, mut i) = (0.0, 0u64);
+    while t < until_ms {
+        i += 1;
+        // (rAF's timestamps jitter a little: ±0.2 ms.)
+        let jitter = ((i * 7919) % 5) as f64 * 0.1 - 0.2;
+        if t >= stall.0 && t < stall.0 + stall.1 {
+            t += 1000.0;
+        } else {
+            t += 1000.0 / hz;
+        }
+        if drop == 0 || i % drop != 0 {
+            out.push((t + jitter).max(0.0));
+        }
+    }
+    out
+}
+
+/// Plays a 10-frame GIF of `cs` centiseconds a frame on `ticks`; returns
+/// (page time, the preview's position) after each tick.
+fn play_on(cs: u16, ticks: &[f64]) -> Vec<(f64, f64)> {
+    let mut p = Player::new(1, Look { flat: true, ..LOOK });
+    p.load("/gifs/Consoles/NES_Timing_01.gif", timed_gif(10, cs), ms(0));
+    let mut out = Vec::new();
+    for &t in ticks {
+        let at = Duration::from_secs_f64(t / 1000.0);
+        p.tick(at).unwrap();
+        out.push((t, p.position_at(t).unwrap()));
+    }
+    out
+}
+
+/// Content over wall time between page times `from` and `to`.
+fn speed_of(run: &[(f64, f64)], from: f64, to: f64) -> f64 {
+    let a = run.iter().find(|r| r.0 >= from).unwrap();
+    let b = run.iter().rev().find(|r| r.0 <= to).unwrap();
+    (b.1 - a.1) / (b.0 - a.0)
+}
+
+/// The content never gets further ahead of the page's clock than a frame
+/// and a tick: nothing is caught up in a burst.
+fn assert_no_burst(run: &[(f64, f64)], delay: f64, tick: f64, what: &str) {
+    let mut lead_min = f64::MAX;
+    for &(t, pos) in run {
+        let lead = pos - t;
+        assert!(lead - lead_min <= delay + tick + 0.5, "{what}: {lead_min} -> {lead} at {t} ms");
+        lead_min = lead_min.min(lead);
+    }
+}
+
+#[test]
+fn a_gif_keeps_its_speed_whatever_the_page_refresh() {
+    for cs in [2u16, 3, 4, 7, 10] {
+        let delay = f64::from(cs) * 10.0;
+        let until = delay * 10.0 * 30.0;
+        for (hz, drop, what) in [
+            (60.0, 0, "60 Hz"),
+            (30.0, 0, "30 Hz"),
+            (50.0, 0, "50 Hz"),
+            (120.0, 0, "120 Hz"),
+            (144.0, 0, "144 Hz"),
+            (60.0, 23, "60 Hz, a frame in 23 missed"),
+            (30.0, 7, "30 Hz, a frame in 7 missed"),
+        ] {
+            let run = play_on(cs, &page_clock(hz, drop, (f64::MAX, 0.0), until));
+            let s = speed_of(&run, 500.0, until);
+            eprintln!("{:>3} ms frames, {what:<28} speed {s:.4} ({:+.2} %)", cs * 10, (s - 1.0) * 100.0);
+            assert!((s - 1.0).abs() < 0.005, "{} ms frames at {what}: speed {s:.4}", cs * 10);
+            assert_no_burst(&run, delay, 2000.0 / hz, what);
+        }
+    }
+}
+
+#[test]
+fn a_gif_in_a_background_tab_is_not_caught_up_after() {
+    for cs in [2u16, 4, 10] {
+        let delay = f64::from(cs) * 10.0;
+        let (from, for_) = (2000.0, 10_000.0);
+        let until = from + for_ + delay * 10.0 * 20.0;
+        let run = play_on(cs, &page_clock(60.0, 0, (from, for_), until));
+        // A frame a second while hidden, then its speed again from the
+        // next tick: no burst of the frames the second skipped.
+        assert_no_burst(&run, delay, 1000.0, "throttled");
+        let back: Vec<_> = run.iter().copied().filter(|r| r.0 >= from + for_).collect();
+        assert_no_burst(&back, delay, 17.0, "back");
+        let s = speed_of(&run, from + for_ + 100.0, until);
+        assert!((s - 1.0).abs() < 0.005, "{} ms frames after the throttle: speed {s:.4}", cs * 10);
+    }
+}
+
+#[test]
+fn only_a_gif_catches_up_its_frames() {
+    use crate::player::catches_up;
+    for p in ["/gifs/Consoles/NES_A_01.gif", "/cache/ab/cd.gif"] {
+        assert!(catches_up(p), "{p}");
+    }
+    for p in ["@formula:starfield", "@formula?src=x", "@boot?v=1", "@card:A|B", "/formulas/x.psi", "/formulas/x.psi?a=1"] {
+        assert!(!catches_up(p), "{p}");
+    }
+    // A virtual file (the boot animation, drawn live like a Formula) at
+    // 30 Hz, with a 90 ms hitch: one engine frame a tick, never a run of
+    // them — its position moves a frame at most from one tick to the next.
+    let delay = opendmd_core::boot::frame_delay().as_secs_f64() * 1000.0;
+    let mut p = Player::new(1, Look { flat: true, ..LOOK });
+    p.load("@boot?v=1", Vec::new(), ms(0));
+    let (mut t, mut last, mut most) = (0.0, 0.0, 0.0f64);
+    for i in 0..60 {
+        t += if i == 30 { 90.0 } else { 1000.0 / 30.0 };
+        p.tick(Duration::from_secs_f64(t / 1000.0)).unwrap();
+        let pos = p.position_at(t).unwrap();
+        most = most.max(pos - last);
+        last = pos;
+    }
+    assert!(last > 0.0 && most <= delay + 0.01, "a tick moved {most} ms ({delay} ms frames)");
+}

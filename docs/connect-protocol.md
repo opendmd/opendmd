@@ -724,6 +724,9 @@ bad paths and arguments, oversize and malformed bodies.
   against it (part of `make test`).
 - `make connect-mock` runs the mock server, the mock panel and controllers
   on localhost: registration, pairing, commands, add another device,
-  removal, reconnects, and the red list over the wire.
+  removal, reconnects, and the red list over the wire; then
+  `tools/connect/fadd_send_test.py`, the board sender
+  `tools/connect/fadd-send.py` (5.7's adds as a page sends them, a resume,
+  and the refusals a panel owes) against the mock panel.
 - The Worker and the web controller check themselves against the same
   file.

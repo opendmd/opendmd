@@ -55,8 +55,9 @@ mod dispatch;
 #[cfg(feature = "connect-formula-add")]
 mod fadd;
 
-/// Gallery signature verifies run since boot.
-#[cfg(feature = "connect-formula-add")]
+/// Gallery signature verifies run since boot (the emulator lane's card
+/// census, `connect-test`).
+#[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
 pub fn gallery_verifies() -> u32 {
     fadd::verifies()
 }
