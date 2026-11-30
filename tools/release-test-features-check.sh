@@ -31,6 +31,7 @@ MARKERS=(
   "connect-test's stack probe" "stackprobe: "
   "psi-probe, psi-refresh, paint-probe (the measurement probes)" "psi-probe: "
   "probe (the SD and frame timing probe)" "switch tick="
+  "emu-probe-heap" "emu-probe-heap: "
   "the card-failure hooks (bench, connect-test)" "card mount(s) will fail on purpose"
 )
 

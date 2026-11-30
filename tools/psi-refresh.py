@@ -42,7 +42,7 @@ from pathlib import Path
 
 REPORT = "filelist-psi-probe.txt"
 DONE = "psi-probe: done"
-EXPECTED_ROWS = 65  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
+EXPECTED_ROWS = 76  # refresh.rs ROWS (the report's `refresh rows: ... of N` line says too)
 
 # Rows the refresh retires (table, name): no longer measured (see the
 # refresh notes in the branch's report).
@@ -357,7 +357,7 @@ def cmd_apply(a) -> int:
     edits = []  # (start, end, text) on msrc
     measured_at = {}  # key -> (path, commit); None: remove
     done = set()
-    tables = ["STEPS", "LOOKS", "DRAW_LANES", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
+    tables = ["STEPS", "LOOKS", "DRAW_LANES", "FRAME_STEPS", "SPEED2", "EFFECTS", "JIT_EFFECTS", "JIT_LOOKS", "CONSOLEB", "PAINT_FORMULAS"]
     for table in tables:
         lo, hi = table_span(msrc, table)
         insert_at = None
@@ -380,13 +380,18 @@ def cmd_apply(a) -> int:
             nf = list(fl)
             if r["file"] is None:
                 # (A source written out: the board's must be it.)
-                lit = unstr(fl[1]).encode() if fl[1].startswith('"') else b""
+                m = re.match(r'include_str!\(\s*"(device/[^"]+)"\s*\)', fl[1])
+                lit = unstr(fl[1]).encode() if fl[1].startswith('"') else (repo / "opendmd-psi/tests" / m.group(1)).read_bytes() if m else b""
                 if f"{fnv64(lit):016x}" != r["src_fnv64"]:
                     print(f"{table} {name}: the source in measured.rs is not the one measured", file=sys.stderr)
                     return 1
             else:
                 nf[1] = f'include_str!("../../{r["file"]}")'
             if table == "PAINT_FORMULAS":
+                # (The row's controls must be the ones the board played it at.)
+                if unstr(fl[2]) != r.get("opts", ""):
+                    print(f"{table} {name}: the row's controls {unstr(fl[2])!r} are not the ones measured ({r.get('opts', '')!r})", file=sys.stderr)
+                    return 1
                 nf[-2], nf[-1] = str(r["values"]["vm"]), str(r["values"]["jit"])
             else:
                 nf[-1] = str(r["us"])
@@ -424,6 +429,15 @@ def cmd_apply(a) -> int:
             return 1
         edits.append((m.start(1), m.end(1), str(base["us"])))
         done.add(("DRAW_LANES_BASE", "base", None))
+    # The frame steps' base, a constant of its own (its file in tests/device/).
+    fbase = rows.get(("FRAME_STEPS_BASE", "frame base", None))
+    if fbase is not None:
+        m = re.search(r'pub const FRAME_STEPS_BASE: \(&str, u32\) = \(include_str!\("([^"]+)"\), (\d+)\);', msrc)
+        if not m or f"{fnv64((repo / 'opendmd-psi/tests' / m.group(1)).read_bytes()):016x}" != fbase["src_fnv64"]:
+            print("FRAME_STEPS_BASE: not found, or not the source measured", file=sys.stderr)
+            return 1
+        edits.append((m.start(2), m.end(2), str(fbase["us"])))
+        done.add(("FRAME_STEPS_BASE", "frame base", None))
     missing = [k for k in rows if k not in done]
     if missing:
         print(f"rows measured but not in any table (left out): {missing}", file=sys.stderr)
