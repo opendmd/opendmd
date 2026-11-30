@@ -391,18 +391,65 @@ pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
     ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 6107, 5215),
 ];
 
-// Frame steps (psi-refresh probe5, 1.1.0-beta.4.probe5, 2026-11-30, the
-// spare test board; probe4's within 1 %): chains over a base of one add
+// Frame steps (psi-refresh probe6, 1.1.0-beta.4.probe6, 2026-11-30, the
+// spare test board; probe4's and probe5's within 1 %): chains over a base of one add
 // and a multiply (tests/device/frame-*.psi; the sine chain an add and a
 // sine a link), compiled as STEPS (no runs, the checked steps, unfused
 // compares), the VM's frame directly, p50 µs: the fit set for `frame_ns`,
 // held by what each adds over the base.
-pub const FRAME_STEPS_BASE: (&str, u32) = (include_str!("device/frame-base.psi"), 910);
+pub const FRAME_STEPS_BASE: (&str, u32) = (include_str!("device/frame-base.psi"), 921);
 pub const FRAME_STEPS: &[(&str, &str, u32)] = &[
-    ("frame add 128", include_str!("device/frame-add-128.psi"), 965),
-    ("frame sin 128", include_str!("device/frame-sin-128.psi"), 1031),
-    ("frame hash 128", include_str!("device/frame-hash-128.psi"), 978),
-    ("frame noise 64", include_str!("device/frame-noise-64.psi"), 985),
+    ("frame add 128", include_str!("device/frame-add-128.psi"), 975),
+    ("frame sin 128", include_str!("device/frame-sin-128.psi"), 1041),
+    ("frame hash 128", include_str!("device/frame-hash-128.psi"), 989),
+    ("frame noise 64", include_str!("device/frame-noise-64.psi"), 997),
+];
+
+// psi-refresh probe6 (1.1.0-beta.4.probe6, 2026-11-30, the spare test
+// board), the rows that fit and hold what Neon city showed the estimate
+// short of (sources in tests/device/, the ink lines' written out):
+// a store read a pixel, compiled as the player does (the runs, narrowed
+// and fused steps), the VM's frame directly (`SPR`, `TAB`);
+pub const STORE: &[(&str, &str, u32)] = &[
+    ("table entry a pixel", include_str!("device/store-tab.psi"), 754),
+    ("sprite pixel a pixel", include_str!("device/store-spr.psi"), 2116),
+];
+// a chain of 64 row steps (129: a multiply and an add a link), compiled as
+// STEPS, the VM's frame directly (`row_ns`);
+pub const ROW_STEPS: &[(&str, &str, u32)] = &[
+    ("row chain 64", include_str!("device/row-chain-64.psi"), 3031),
+];
+// 14 wide frame steps (`loop forever`) and their narrow twins, as STEPS;
+pub const WIDE_STEPS: &[(&str, &str, u32)] = &[
+    ("wide 14", include_str!("device/frame-wide-14.psi"), 938),
+    ("narrow 14", include_str!("device/frame-narrow-14.psi"), 938),
+];
+// lines of 3, 12 and 25 px a turn, and 3 px with ends the estimate can't
+// see, 256 a frame in a lane loop, compiled as SPEED2, the VM directly;
+pub const INK: &[(&str, &str, u32)] = &[
+    ("line 3 x256", "draw { for k < 256 { line(10, 5, 12, 5 + t) } }\ngray(ink)", 1375),
+    ("line 12 x256", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)", 1919),
+    ("line 25 x256", "draw { for k < 256 { line(10, 5, 34, 5 + t) } }\ngray(ink)", 2798),
+    ("line 3 unknown x256", "draw { for k < 256 { line(k % 100, 5, k % 100 + 2, 5 + t) } }\ngray(ink)", 1448),
+];
+// two half-panel scenes against the same work picked a row, compiled as
+// the player does, the VM directly, against the frame's own estimate;
+pub const SCENES: &[(&str, &str, u32)] = &[
+    ("scenes none", include_str!("device/scenes-none.psi"), 1010),
+    ("scenes rows", include_str!("device/scenes-rows.psi"), 1721),
+];
+// those and P0b-4's guards on the real path, VM and JIT p50 µs;
+pub const SCENES_REAL: &[(&str, &str, u32, u32)] = &[
+    ("scenes none", include_str!("device/scenes-none.psi"), 1128, 809),
+    ("scenes rows", include_str!("device/scenes-rows.psi"), 1841, 1210),
+    ("guards none", include_str!("device/guards-none.psi"), 6564, 4101),
+    ("guards rows", include_str!("device/guards-rows.psi"), 4552, 2838),
+];
+// and Neon city without its draw block and with its scenes as plain
+// values, on the real path, VM and JIT (its own rows: PAINT_FORMULAS).
+pub const NEON_PARTS: &[(&str, &str, u32, u32)] = &[
+    ("no draw block", include_str!("device/neon-nodraw.psi"), 3556, 3186),
+    ("no scenes", include_str!("device/neon-noscenes.psi"), 5783, 4987),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,

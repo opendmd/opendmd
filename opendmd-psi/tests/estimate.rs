@@ -351,6 +351,63 @@ fn frame_estimates(p: &opendmd_psi::Program, opts: &str) -> (u32, u32) {
     (vm[vm.len() / 2], tier[tier.len() / 2])
 }
 
+/// psi-refresh probe6's fit and hold rows (tests/measured.rs `STORE`,
+/// `ROW_STEPS`, `WIDE_STEPS`, `INK`, `SCENES`, `SCENES_REAL`,
+/// `NEON_PARTS`): each against the estimate compiled as the board ran it,
+/// the VM's direct frames ×1.15 within ±15 %, the real path's frames
+/// against the frame's own estimate within ±15 % (VM) and ±20 % (JIT).
+#[test]
+fn the_calibration_rows_hold() {
+    let measured_as = |src: &str, runs: bool, narrow: bool, cmp: bool| {
+        let mut p = opendmd_psi::Program::default();
+        opendmd_psi::compile_measured(src, &mut p, runs, narrow, cmp).unwrap();
+        p
+    };
+    let (mut rows, mut bad) = (Vec::new(), Vec::new());
+    let mut row = |what: String, us: u32, est: u32, tol: f64, held: bool| {
+        let r = est as f64 / us as f64;
+        rows.push(format!(
+            "{what:<34} measured {us:>6} est {est:>6} ({:+.0} %){}",
+            (r - 1.0) * 100.0,
+            if held { "" } else { " (not held, see NEON_PARTS)" }
+        ));
+        if held && !(1.0 - tol..=1.0 + tol).contains(&r) {
+            bad.push(what);
+        }
+    };
+    let x = |us: u32| (us as f64 * 1.15) as u32;
+    for &(name, src, us) in measured::STORE {
+        row(format!("store {name}"), x(us), measured_as(src, true, true, true).esp32_us_still(), 0.15, true);
+    }
+    for &(name, src, us) in measured::ROW_STEPS {
+        row(format!("rows {name}"), x(us), measured_as(src, false, false, false).esp32_us(), 0.15, true);
+    }
+    for &(name, src, us) in measured::WIDE_STEPS {
+        row(format!("wide {name}"), x(us), measured_as(src, false, false, false).esp32_us(), 0.15, true);
+    }
+    for &(name, src, us) in measured::INK {
+        row(format!("ink {name}"), x(us), measured_as(src, true, true, false).esp32_us_still(), 0.15, true);
+    }
+    for &(name, src, us) in measured::SCENES {
+        row(format!("scenes {name}"), x(us), frame_estimates(&measured_as(src, true, true, true), "").0, 0.15, true);
+    }
+    for &(name, src, vm, jit) in measured::SCENES_REAL {
+        let (fv, fj) = frame_estimates(&opendmd_psi::compile(src).unwrap(), "");
+        row(format!("real {name} (vm)"), vm, fv, 0.15, true);
+        row(format!("real {name} (jit)"), jit, fj, 0.20, true);
+    }
+    // (Neon city's parts' JIT figures printed, not held: the JIT's ~0.7 ms
+    // short on Neon city is the parts' too (-22 to -26 %), its row stage and
+    // store reads on the kernel not measured apart yet; probe7's rows.)
+    for &(name, src, vm, jit) in measured::NEON_PARTS {
+        let (fv, fj) = frame_estimates(&opendmd_psi::compile(src).unwrap(), "");
+        row(format!("neon {name} (vm)"), vm, fv, 0.15, true);
+        row(format!("neon {name} (jit)"), jit, fj, 0.20, false);
+    }
+    println!("{}", rows.join("\n"));
+    assert!(bad.is_empty(), "outside: {bad:?}\n{}", rows.join("\n"));
+}
+
 /// Scenes (psi-p0, P0b-1): the estimate is the steps outside scenes and the
 /// two costliest scenes — a third as dear changes nothing, a cheaper one
 /// nothing either, and two scenes cost about two of their steps' worth.
