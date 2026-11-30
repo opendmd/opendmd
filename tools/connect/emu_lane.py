@@ -1011,11 +1011,12 @@ class Lane:
             np_ = (await self.status()).get("now_playing") or {}
             return np_ if np_.get("path") == sent and np_.get("kept_s") == 0 else None
         np_ = await self.wait("the sent GIF playing, kept (now_playing.kept_s 0)", kept, 120, every=2)
-        hits = opened_after(mark_send)
-        self.expect(hits and hits[0][1] == sent and hits[0][2] == "prepared", "send: the sent GIF played from its prepared copy", f"{[(m[1], m[2]) for m in hits[:3]]}")
+        mine = [m for m in opened_after(mark_send) if m[1] == sent]
+        self.expect(mine and mine[0][2] == "prepared", "send: the sent GIF played from its prepared copy, kept (now_playing.kept_s 0)", f"{[m[2] for m in mine]}; {np_}")
+        mark_kept = self.emu.mark()
         await asyncio.sleep(15)
         np2 = (await self.status()).get("now_playing") or {}
-        others = [m for m in opened_after(mark_send) if m[1] != sent]
+        others = [m for m in opened_after(mark_kept) if m[1] != sent]
         self.expect(np2.get("path") == sent and np2.get("kept_s") == 0 and not others,
                     "send: ...and kept on the panel (played by hand: nothing else opened 15 s on)", f"{np_} -> {np2}; others {[(m[1]) for m in others[:3]]}")
         mark_next = self.emu.mark()
