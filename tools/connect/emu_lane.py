@@ -1443,7 +1443,9 @@ class Lane:
         if not got:
             return None
         tag = got[-1][1].group(1)
-        return [await self._status_code(f"/formulas/.add-{tag}.{x}.part") for x in ("psi", "psb")]
+        # (A refill's stale .psb moved aside, if still there, makes a third.)
+        old = await self._status_code(f"/formulas/.add-{tag}.old.part")
+        return [await self._status_code(f"/formulas/.add-{tag}.{x}.part") for x in ("psi", "psb")] + ([old] if old != 404 else [])
 
     async def _status_code(self, path):
         code, _ = await asyncio.to_thread(self._get_bytes, path)
@@ -1997,6 +1999,7 @@ class Lane:
                     f"held {bool(held)}, other {json.dumps(other)}, its part {json.dumps(other_part)}, {json.dumps(r)}, psi ok {got_i == s1}, psb ok {got_b == p1}, {a2} {theirs}, begun {begun}, parts {parts}")
         for e_ in (".psi", ".psb"):
             await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{a1}{e_}"))
+        await self.landing_steps(cmd)
         # 4. The stem and its -2 ... -9 all taken by other Formulas: quota,
         # why "names" (nothing begun).
         names = [y_] + [f"{y_}-{i}" for i in range(2, 10)]
@@ -2008,6 +2011,136 @@ class Lane:
         for st in names:
             for e_ in (".psi", ".psb"):
                 await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{st}{e_}"))
+
+    async def as_key(self, sk, c, a_, n, what="key"):
+        """A command from the signing key `sk`, put on the panel's socket."""
+        dev = next(iter(self.srv.panels))
+        f = odc.sign_command(sk, odc.command_body(dev, bytes.fromhex(self.rec().sess), n, c, a_))
+        return await self.injected_ack(f"{c} from {what}", f, odc.key_id(bytes(sk.verify_key)))
+
+    async def landing_steps(self, cmd):
+        """The landing at the firmware's level (5.7 step 3): each of its
+        failures (on purpose, `land_fail`) leaves the card as it was and the
+        add dropped or kept as the state table says; another key's add and
+        part while it lands; its key removed mid-landing."""
+        import hashlib
+        import nacl.signing
+        stem = "rotozoom"
+        src, psb, e = self.published(stem)
+        gone = lambda r: r and r.get("err")  # noqa: E731
+
+        async def landing(id_, fail=None, hold=None):
+            r, last = await self._all_but_last(cmd, self.add_args(stem, src, psb, e, id_), src, psb)
+            if fail:
+                code, _ = await self.http("POST", f"/api/test/clock?land_fail={fail}")
+                self.expect(code == 200, f"land_fail={fail} set", f"{code}")
+            if hold:
+                await self.http("POST", f"/api/test/clock?land_hold={hold}")
+                # (Its ack awaited by a task: the hold is the caller's to use.)
+                return asyncio.create_task(cmd("formula-part", last))
+            return await cmd("formula-part", last) if last else r
+
+        async def clean():
+            for x in (".psi", ".psb"):
+                await self.http("DELETE", "/api/files" + urllib.parse.quote(f"/formulas/{stem}{x}"))
+
+        # The task never made (the heap): kept; the same add again lands.
+        r = await landing(60, fail="task")
+        r2 = await self.send_add(cmd, self.add_args(stem, src, psb, e, 60), src, psb, parts=False)
+        self.expect(gone(r) == "busy" and (r2 or {}).get("r") == {"done": True, "stem": stem} and await self._files(stem) == [200, 200],
+                    "a landing's task not made (on purpose): busy, the add kept; the same add again lands", f"{json.dumps(r)} then {json.dumps(r2)}")
+        await clean()
+        # The card read back fails (a card pulled mid-landing): a card fault,
+        # the add dropped, nothing on the card, no part file.
+        for id_, fail, want, what in ((61, "card", "bad-arg", "the card read back fails (a card pulled mid-landing)"),
+                                      (62, "rename1", "busy", "its first rename (the .psb) fails"),
+                                      (63, "rename2", "busy", "its second rename (the .psi) fails: the .psb it renamed goes too")):
+            r = await landing(id_, fail=fail)
+            files = await self._files(stem)
+            parts = await self.parts_of(id_)
+            self.expect(gone(r) == want and files == [404, 404] and parts == [404, 404], f"a landing where {what}: {want}, the add dropped, nothing on the card, no part file",
+                        f"{json.dumps(r)}, files {files}, parts {parts}")
+        # A refill (a stale .psb) whose renames fail: the stale .psb kept
+        # each time; then a clean refill puts the new one in.
+        await self.http("POST", "/api/test/clock?date_fail=1")
+        ahead = int(time.time()) + 7200
+        await self.http("POST", f"/api/test/clock?unix={ahead}")
+
+        async def back():
+            await self.http("POST", f"/api/test/clock?unix={ahead - 7200}")
+        mark = self.emu.mark()
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 64), src, psb, between=back)
+        await back()
+        await self.seen(re.compile(rf"formula-add: landed as /formulas/{stem}\.psi"), mark)
+        refill_rx = re.compile(rf"/formulas/{stem}\.psi is the signed source but its \.psb is not current")
+        for id_, fail, what in ((65, "aside", "moving the stale .psb aside fails"), (66, "rename_in", "renaming the new .psb in fails (the stale one put back)")):
+            mark = self.emu.mark()
+            r = await landing(id_, fail=fail)
+            refill = await self.seen(refill_rx, mark)
+            _, got_b = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psb")
+            _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psi")
+            parts = await self.parts_of(id_)
+            self.expect(bool(refill) and gone(r) == "busy" and got_b == psb and got_i == src and parts == [404, 404],
+                        f"a refill where {what}: busy, the stale .psb still in place, the source untouched, no part or aside file", f"refill {bool(refill)}, {json.dumps(r)}, parts {parts}")
+        mark = self.emu.mark()
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 67), src, psb)
+        refill = await self.seen(refill_rx, mark)
+        r2 = await self.send_add(cmd, self.add_args(stem, src, psb, e, 68), src, psb, parts=False)
+        self.expect(bool(refill) and (r or {}).get("r") == {"done": True, "stem": stem} and (r2 or {}).get("r") == {"done": True, "stem": stem} and await self.parts_of(68) is None,
+                    "...then a clean refill puts the new .psb in (the same add again: already there, nothing begun)", f"{json.dumps(r)} then {json.dumps(r2)}")
+        await clean()
+        # Another key's add and part while a landing holds (after its checks):
+        # busy with retry_ms, nothing begun.
+        mark_b = self.emu.mark()
+        task = await landing(69, hold=10000)
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark_b)
+        bs, bp, be = self.published("plasma")
+        rb = await self.as_b("formula-add", self.add_args("plasma", bs, bp, be, 70))
+        rbp = await self.as_b("formula-part", {"id": 69, "off": 0, "data": odc.b64url((src + psb)[:odc.ADD_MAX_PART])})
+        r = await task
+        for _ in range(10):
+            if (r or {}).get("r", {}).get("done"):
+                break
+            await asyncio.sleep(4)
+            r = await cmd("formula-add", self.add_args(stem, src, psb, e, 69))
+        ok_b = all(x and x.get("err") == "busy" and isinstance(x.get("retry_ms"), int) for x in (rb, rbp))
+        self.expect(bool(held) and ok_b and (r or {}).get("r") == {"done": True, "stem": stem} and await self.parts_of(70) is None,
+                    "another key's add and part while a landing holds: busy with retry_ms, nothing begun; the landing lands", f"{json.dumps(rb)} {json.dumps(rbp)} then {json.dumps(r)}")
+        await clean()
+        # Its key removed mid-landing (key E): the landing ends as it would
+        # (landed), the add gone with the key, no part file.
+        self.key_e = nacl.signing.SigningKey(hashlib.sha256(b"emu-lane add key E").digest())
+        r = await cmd("add-controller", {"pub": bytes(self.key_e.verify_key).hex(), "label": "landing E"})
+        self.expect(r and r.get("ok"), "key E added for the landing's key removal", json.dumps(r))
+        await asyncio.sleep(2.5)
+        n_, r = 0, None
+        for _ in range(10):
+            n_ += 1
+            r = await self.as_key(self.key_e, "formula-add", self.add_args(stem, src, psb, e, 71), n_, "key E")
+            if not (r and r.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+        stream = src + psb
+        offs = list(range(0, len(stream), odc.ADD_MAX_PART))
+        for off in offs[:-1]:
+            n_ += 1
+            await self.as_key(self.key_e, "formula-part", {"id": 71, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_, "key E")
+        await self.http("POST", "/api/test/clock?land_hold=10000")
+        mark = self.emu.mark()
+        n_ += 1
+        last = asyncio.create_task(self.as_key(self.key_e, "formula-part", {"id": 71, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_, "key E"))
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        code, _ = await self.http("DELETE", f"/api/connect/controllers/{odc.key_id(bytes(self.key_e.verify_key)).hex()}")
+        landed = await self.seen(re.compile(rf"formula-add: landed as /formulas/{stem}\.psi"), mark, timeout=60)
+        last.cancel()
+        _, got_i = await asyncio.to_thread(self._get_bytes, f"/formulas/{stem}.psi")
+        parts = await self.parts_of(71)
+        await asyncio.sleep(2.5)
+        after = await self.send_add(cmd, self.add_args(stem, src, psb, e, 72), src, psb, parts=False)
+        self.expect(bool(held) and code == 200 and bool(landed) and got_i == src and parts == [404, 404] and (after or {}).get("r", {}).get("done"),
+                    "its key removed mid-landing: the landing ends (landed), the add gone with the key, no part file; the next add is not held up",
+                    f"held {bool(held)}, DELETE {code}, landed {bool(landed)}, parts {parts}, then {json.dumps(after)}")
+        await clean()
 
     async def flood(self, cmd, pe, psrc, ppsb):
         """Two keys (B and C) at their full command rate
@@ -2113,9 +2246,23 @@ class Lane:
             if not (r and r.get("err") in ("busy", "rate")):
                 break
             await asyncio.sleep(3)
-        r1 = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, n_ + 1)
-        part = ((await self.parts_of(80)) or [None])[0]
-        self.expect(r and (r.get("r") or {}).get("next") == 0 and r1 and r1.get("ok") and part == 200, "an add begun just before the restart (a part in)", f"{json.dumps(r)} {json.dumps(r1)} part {part}")
+        stream = s_ + p_
+        offs = list(range(0, len(stream), odc.ADD_MAX_PART))
+        oks = []
+        for off in offs[:-1]:
+            n_ += 1
+            oks.append(await self.as_d("formula-part", {"id": 80, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_))
+        # Its landing held between its two renames (the .psb in, the .psi
+        # not yet), and the restart then: a power cut between them.
+        await self.http("POST", "/api/test/clock?land_hold=10000&at=between")
+        mark = self.emu.mark()
+        n_ += 1
+        self._restart_last = asyncio.create_task(self.as_d("formula-part", {"id": 80, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_))
+        held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        b_code = await self._status_code("/formulas/tunnel.psb")
+        i_code = await self._status_code("/formulas/tunnel.psi")
+        self.expect(r and (r.get("r") or {}).get("next") == 0 and all(x and x.get("ok") for x in oks) and bool(held) and b_code == 200 and i_code == 404,
+                    "an add's landing held between its renames just before the restart (the .psb in, the .psi not)", f"{json.dumps(r)}, held {bool(held)}, psb {b_code}, psi {i_code}")
 
     async def added_after_restart(self):
         """After a restart: the mount pass takes every added Formula as
@@ -2135,12 +2282,39 @@ class Lane:
                     f"{mount[0][1].group(0) if mount else None}; prepared {prepared[:5]}")
         ok, kern, vm = await self._plays("/formulas/rift-patrol.psi")
         self.expect(ok and kern and not vm, "...and rift-patrol plays on the JIT after it", f"{kern} kernels, {vm} VM lines")
-        # Key B's add begun before the restart: its next part is refused (no
-        # add is held across a restart), its part files gone.
+        # Key D's landing cut between its renames: after the restart no add is
+        # held (a part: not-allowed); the boot pass removed the part files
+        # and the .psb with no source (the card as before the add); the
+        # same add again lands whole.
+        self._restart_last.cancel()
         s_, p_ = self._restart_add
-        r = await self.as_d("formula-part", {"id": 80, "off": odc.ADD_MAX_PART, "data": odc.b64url((s_ + p_)[odc.ADD_MAX_PART: 2 * odc.ADD_MAX_PART])}, 1)
+        r = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, 1)
         parts = await self.parts_of(80)
-        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404], "a restart mid-add: the next part not-allowed, the part files gone", f"{json.dumps(r)}, parts {parts}")
+        files = await self._files("tunnel")
+        swept = self.emu.find(re.compile(r"formulas: /formulas/tunnel\.psb has no source beside it: removed"), self._restart_mark)
+        self.expect(r and r.get("err") == "not-allowed" and parts == [404, 404] and files == [404, 404] and bool(swept),
+                    "a power cut between a landing's renames: after the restart no add held, the part files and the lone .psb removed by the boot pass", f"{json.dumps(r)}, parts {parts}, files {files}, swept {bool(swept)}")
+        e_ = self.sigs["tunnel"][0]
+        n_, r = 1, None
+        for _ in range(10):
+            n_ += 1
+            r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 81), n_)
+            if not (r and r.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+        stream = s_ + p_
+        for off in range(0, len(stream), odc.ADD_MAX_PART):
+            n_ += 1
+            r = await self.as_d("formula-part", {"id": 81, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])}, n_)
+        for _ in range(8):
+            if not (r and r.get("err") == "busy"):
+                break
+            await asyncio.sleep(4)
+            n_ += 1
+            r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 81), n_)
+        _, got_i = await asyncio.to_thread(self._get_bytes, "/formulas/tunnel.psi")
+        _, got_b = await asyncio.to_thread(self._get_bytes, "/formulas/tunnel.psb")
+        self.expect((r or {}).get("r") == {"done": True, "stem": "tunnel"} and got_i == s_ and got_b == p_, "...and the same add again repairs it: tunnel lands whole", json.dumps(r))
         code, _ = await self.http("DELETE", f"/api/connect/controllers/{odc.key_id(bytes(self.key_d.verify_key)).hex()}")
         self.expect(code == 200, "key D removed on the LAN", f"{code}")
         await asyncio.sleep(2)

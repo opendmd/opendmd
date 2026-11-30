@@ -661,6 +661,9 @@ ADD_LIFE_S = 300
 # A landing under way: every add command `busy` with this retry_ms; a key
 # whose card pass was refused (quota, busy) waits this long for its next.
 ADD_LANDING_RETRY_MS, ADD_REFUSED_PASS_BACKOFF_S = 1000, 30
+# A pass refused `busy` (heap, card): this wait, nothing counted; another
+# key's held add with no part this long gives way.
+ADD_BUSY_PASS_BACKOFF_S, ADD_GIVE_WAY_S = 5, 60
 # A Formula add's `quota` says which (5.7).
 ADD_WHY = ("day", "panel-day", "card-full", "names")
 # The gallery's signature (opendmd_core::gallery_sig): its domain, the keys

@@ -1094,11 +1094,13 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     if opts.wait && entries.len() < 4 * MAX_FILES {
         for e in &entries {
             if let Some(st) = stem(&e.name, ".psb") {
-                if !entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st)))
-                    && !add_under_way()
-                    && fs::metadata(format!("{dir}/{st}.psi")).is_err()
-                    && fs::metadata(format!("{dir}/{}", e.name)).is_ok()
-                {
+                if entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st))) {
+                    continue;
+                }
+                // (The check and the removal under the Formula's claim, as
+                // an add's landing takes it: neither can come between.)
+                let Some(_w) = claim(key(&format!("/formulas/{st}"))) else { continue };
+                if !add_under_way() && fs::metadata(format!("{dir}/{st}.psi")).is_err() && fs::metadata(format!("{dir}/{}", e.name)).is_ok() {
                     log::info!("formulas: /formulas/{} has no source beside it: removed", e.name);
                     let _ = fs::remove_file(format!("{dir}/{}", e.name));
                 }

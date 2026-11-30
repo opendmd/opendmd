@@ -928,7 +928,9 @@
     "paired_mac": "opendmd paired v1"
   },
   "formula_add": {
+    "busy_pass_backoff_s": 5,
     "day_adds": 64,
+    "give_way_s": 60,
     "landing_retry_ms": 1000,
     "life_s": 300,
     "max_formulas": 128,
