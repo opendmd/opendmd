@@ -14,6 +14,36 @@
 //! [`Signed`] witness it returns, over exactly those bytes ([`Adds::begin`]).
 //! Nothing else can make one: the command, the firmware's add and its
 //! landing all take it.
+//!
+//! # The add's states ([`Adds`]; one add per panel, strictly serial)
+//!
+//! | State | What holds | Who moves it on |
+//! |---|---|---|
+//! | **Idle** | no add | a key's new `formula-add` (after the card's pass): to Receiving |
+//! | **Receiving** | the add ([`Held`]: key, arguments, witness, part-file tag), `next < total` | its key's parts at `next`: to Whole on the last; its key's other add: replaced (Receiving); stale or past its life, or its key removed: Idle |
+//! | **Whole** | all its bytes, not landed | the same add again (or its last part): the firmware starts the landing ([`Adds::landing_start`]): Landing |
+//! | **Landing** | the add, untouchable | only the landing's end ([`Adds::landing_done`]): Landed, Whole (kept: tried again), or Idle (dropped) |
+//! | **Landed** | its stem (no bytes) | its key's new add, any other key's add: replaced; stale: Idle |
+//!
+//! What each command gets in each state:
+//!
+//! | | Idle | Receiving / Whole | Landing | Landed |
+//! |---|---|---|---|---|
+//! | the same add again (same key, id, arguments, signature) | | `r {next}` (Whole: the landing tried) | `busy` + `retry_ms` | `done` |
+//! | another add, same key | new | replaces it | `busy` + `retry_ms` | new |
+//! | another key's add | new | `busy` | `busy` + `retry_ms` | new |
+//! | a part of the add | `not-allowed` | at `next`: taken | `busy` + `retry_ms` | `bad-arg` |
+//! | anything else's part | `not-allowed` | `not-allowed` / `bad-arg` | `busy` + `retry_ms` | `bad-arg` |
+//! | expiry (a turn) | | dropped when stale or past its life | never | dropped when stale |
+//! | its key removed | | dropped | at the landing's end | dropped |
+//!
+//! While Landing nothing moves the add and nothing touches its part files
+//! (named by a tag of its id, its signature's first bytes and a random
+//! nonce the firmware draws at its start: no other add can name them), so
+//! the landing's checks and renames see exactly the bytes it checked. Its
+//! outcome is applied to the add itself (Landed, kept, or dropped), so only
+//! a re-send of exactly that add gets its `done`; anything else starts
+//! fresh after it. `tests::the_state_table` holds this table.
 
 use std::time::Duration;
 
@@ -21,14 +51,17 @@ use sha2::{Digest, Sha256};
 
 use super::json::Value;
 use super::keys::KeyId;
-use super::proto::Refusal;
+use super::proto::{Refusal, Why};
+use std::ops::Range;
 pub use crate::gallery_sig::Signed;
 
 /// A stem an add may name: the web app's save rule (`[a-z0-9-]`, 1 to 40,
 /// a letter or digit first), inside the remote play's.
 pub const MAX_STEM: usize = 40;
-/// The source's size, at most (the largest gallery Formula is 10.8 KB).
-pub const MAX_SOURCE: u32 = 16 * 1024;
+/// The source's size, at most: the compiler's own cap (`psi::MAX_SOURCE`,
+/// 32 KB; the largest gallery Formula's source is 17.7 KB). A source is
+/// streamed to the card and hashed in pieces: never held in RAM whole.
+pub const MAX_SOURCE: u32 = 32 * 1024;
 /// The compiled file's size, at least (its header) and at most (the
 /// largest gallery Formula's is 4.4 KB).
 pub const MIN_PSB: u32 = 6;
@@ -38,14 +71,28 @@ pub const MAX_PSB: u32 = 8 * 1024;
 pub const MAX_PART: usize = 384;
 /// Adds one key may start in a day of uptime, and all keys together
 /// ([`Adds`], in RAM: a restart starts it again, and nothing remote can
-/// restart a panel). It bounds abandoned adds' part files; what may land is
-/// bounded by the signature.
-pub const DAY_ADDS: usize = 16;
-pub const PANEL_DAY_ADDS: usize = 32;
+/// restart a panel): room for the whole gallery (40 Formulas) in one
+/// sitting, from one controller. What may land is bounded by the
+/// signature and the card's [`MAX_FORMULAS`]; these bound the card writes
+/// (at most 128 adds' part files a day, each at most 40 KB: some 5 MB a
+/// day, the worst case, and each abandoned add's removed) and the passes.
+pub const DAY_ADDS: usize = 64;
+pub const PANEL_DAY_ADDS: usize = 128;
 pub const DAY: Duration = Duration::from_secs(24 * 3600);
+/// "Already there" answers (a directory pass and up to nine source hashes
+/// each) one key may have in a day of uptime, and all keys together.
+pub const THERE_DAY: usize = 64;
+pub const PANEL_THERE_DAY: usize = 128;
 /// A held add's whole life, from its start, however often it is sent
-/// again (the firmware's test image may set a shorter one).
-pub const LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// again: 5 minutes (the largest gallery Formula takes some 10 s; a resume
+/// works within it), so one key cannot hold the panel's one add slot for
+/// long.
+pub const LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// A landing under way: every add command's `busy` says try again in this.
+pub const LANDING_RETRY_MS: u32 = 1000;
+/// A key whose card pass was refused (`quota`, `busy`) waits this long for
+/// its next.
+pub const REFUSED_PASS_BACKOFF: Duration = Duration::from_secs(30);
 /// Gallery signature checks (an Ed25519 verify each, on a task of its own):
 /// per key one every 2 s with a burst of 2; per panel one a second with a
 /// burst of 3. Taken before the verify; a held add sent again by its own key
@@ -350,6 +397,16 @@ pub struct Held {
     pub refill: bool,
     /// Landed (its `done` may be asked again within [`STALE`]).
     pub landed: bool,
+    /// Its part files' tag (`<id>-<the signature's first 4 bytes>-<nonce>`,
+    /// hex): the firmware's names for them, unique to this add.
+    pub tag: String,
+}
+
+impl Held {
+    /// The gallery's signature it was admitted with.
+    pub fn signed(&self) -> &Signed {
+        &self.signed
+    }
 }
 
 /// What a `formula-add` starts.
@@ -374,6 +431,18 @@ pub struct Progress {
     pub complete: bool,
 }
 
+/// How a landing ended ([`Adds::landing_done`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LandOutcome {
+    /// In place as `stem`.
+    Landed { stem: String },
+    /// Not now (the heap, the card): the add kept, tried again.
+    Kept,
+    /// For good (not a Formula this panel plays, a card fault, the card
+    /// changed, a rename failed): the add dropped.
+    Dropped,
+}
+
 /// What a `formula-add` may do, before the card is read.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pre {
@@ -392,7 +461,16 @@ pub enum Pre {
 #[derive(Debug)]
 pub struct Adds {
     pub held: Option<Held>,
+    /// The held add's landing is under way (the firmware's task): nothing
+    /// moves it until [`landing_done`](Self::landing_done).
+    landing: bool,
+    /// Its key was removed during the landing: dropped at its end.
+    forget_after: bool,
+    /// Keys whose card pass was refused (`quota`, `busy`): no other pass
+    /// until then.
+    backoff: Vec<(KeyId, Duration)>,
     started: Vec<(KeyId, Duration)>,
+    there: Vec<(KeyId, Duration)>,
     reads: Vec<(KeyId, Duration)>,
     panel_read: Option<Duration>,
     verify_keys: Vec<(KeyId, Tokens)>,
@@ -409,7 +487,19 @@ impl Default for Adds {
 impl Adds {
     /// With a held add's absolute life `lifetime` ([`LIFETIME`] normally).
     pub fn with_lifetime(lifetime: Duration) -> Adds {
-        Adds { held: None, started: Vec::new(), reads: Vec::new(), panel_read: None, verify_keys: Vec::new(), verify_panel: None, lifetime }
+        Adds {
+            held: None,
+            landing: false,
+            forget_after: false,
+            backoff: Vec::new(),
+            started: Vec::new(),
+            there: Vec::new(),
+            reads: Vec::new(),
+            panel_read: None,
+            verify_keys: Vec::new(),
+            verify_panel: None,
+            lifetime,
+        }
     }
 
     fn live(&self, h: &Held, now: Duration) -> bool {
@@ -419,11 +509,50 @@ impl Adds {
     /// The held add, if it is still live at `now` (else it is dropped and
     /// its id returned: its part files to remove now): no progress for
     /// [`STALE`], or not landed within its absolute life.
-    pub fn expire(&mut self, now: Duration) -> Option<u32> {
-        if self.held.as_ref().is_some_and(|h| !self.live(h, now)) {
-            return self.held.take().map(|h| h.args.id);
+    pub fn expire(&mut self, now: Duration) -> Option<String> {
+        if !self.landing && self.held.as_ref().is_some_and(|h| !self.live(h, now)) {
+            return self.held.take().filter(|h| !h.landed).map(|h| h.tag);
         }
         None
+    }
+
+    /// A landing is under way: every add command waits for it.
+    pub fn landing(&self) -> bool {
+        self.landing
+    }
+
+    fn landing_busy(&self) -> Result<(), Refusal> {
+        if self.landing {
+            return Err(Refusal::BusyFor(LANDING_RETRY_MS));
+        }
+        Ok(())
+    }
+
+    /// The firmware starts the held, whole add's landing: Landing.
+    pub fn landing_start(&mut self) {
+        self.landing = self.held.as_ref().is_some_and(|h| !h.landed && h.next == h.args.total());
+        self.forget_after = false;
+    }
+
+    /// The landing ended: applied to the add itself. `Some(tag)`: its part
+    /// files to remove (dropped).
+    pub fn landing_done(&mut self, out: LandOutcome, now: Duration) -> Option<String> {
+        let was = std::mem::replace(&mut self.landing, false);
+        let forget = std::mem::replace(&mut self.forget_after, false);
+        if !was {
+            return None;
+        }
+        match out {
+            LandOutcome::Landed { stem } => {
+                self.landed(&stem, now);
+                if forget {
+                    self.held = None;
+                }
+                None
+            }
+            LandOutcome::Kept if !forget => None,
+            LandOutcome::Kept | LandOutcome::Dropped => self.held.take().map(|h| h.tag),
+        }
     }
 
     /// The gallery's signature for `k`'s add (the command's parser, before
@@ -432,6 +561,8 @@ impl Adds {
     /// else the verify rates (`rate`), then the verify where the firmware
     /// runs it.
     pub fn admit(&mut self, k: KeyId, args: &AddArgs, c: &Claim, now: Duration, t: &crate::gallery_sig::Trust<'static>) -> Result<Signed, Refusal> {
+        // (A landing under way: nothing else, not even a verify.)
+        self.landing_busy()?;
         crate::gallery_sig::precheck(t, &formula_of(args, c)).map_err(|_| Refusal::NotAllowed)?;
         if let Some(h) = self.held.as_ref().filter(|h| h.k == k && &h.args == args && self.live(h, now)) {
             let w = &h.signed;
@@ -470,15 +601,21 @@ impl Adds {
     /// in all). Nothing is counted here: [`note_read`](Self::note_read)
     /// and [`begin`](Self::begin) do, once the card is read.
     pub fn pre(&mut self, k: KeyId, args: &AddArgs, now: Duration) -> Result<Pre, Refusal> {
-        let rated = self.last_read(&k).is_some_and(|t| now.saturating_sub(t) < ADD_EVERY)
-            || self.panel_read.is_some_and(|t| now.saturating_sub(t) < PANEL_ADD_EVERY);
+        // (`rate` says how long until a card read would go.)
+        let left = |at: Option<Duration>, every: Duration| at.map_or(Duration::ZERO, |t| every.saturating_sub(now.saturating_sub(t)));
+        self.landing_busy()?;
+        self.backoff.retain(|&(_, until)| until > now);
+        let backoff = self.backoff.iter().find(|(x, _)| *x == k).map_or(Duration::ZERO, |&(_, until)| until.saturating_sub(now));
+        let wait = left(self.last_read(&k), ADD_EVERY).max(left(self.panel_read, PANEL_ADD_EVERY)).max(backoff);
+        let rated = !wait.is_zero();
+        let rate = Refusal::RateFor(wait.as_millis() as u32);
         let live = self.held.as_ref().is_some_and(|h| self.live(h, now));
         if let Some(h) = self.held.as_ref().filter(|h| live && h.k == k && &h.args == args) {
             // (Its checks tried again, with all the bytes in: a card read,
             // rated too. Sent again, it is never made younger.)
             let whole = !h.landed && h.next == h.args.total();
             if whole && rated {
-                return Err(Refusal::Rate);
+                return Err(rate);
             }
             let p = if h.landed { Pre::Landed { stem: h.target.clone() } } else { Pre::Resume { next: h.next } };
             if whole {
@@ -487,34 +624,56 @@ impl Adds {
             return Ok(p);
         }
         if rated {
-            return Err(Refusal::Rate);
+            return Err(rate);
         }
         // (A landed add holds nothing; a live one of another key does.)
         if self.held.as_ref().is_some_and(|h| live && h.k != k && !h.landed) {
             return Err(Refusal::Busy);
         }
         self.day_room(k, now)?;
+        self.there.retain(|&(_, t)| now.saturating_sub(t) < DAY);
+        if self.there.iter().filter(|(x, _)| *x == k).count() >= THERE_DAY {
+            return Err(Refusal::QuotaOf(Why::Day));
+        }
+        if self.there.len() >= PANEL_THERE_DAY {
+            return Err(Refusal::QuotaOf(Why::PanelDay));
+        }
         Ok(Pre::New)
+    }
+
+    /// The card's pass found `k`'s Formula already there (answered `done`
+    /// with nothing written): counted, per key and in all ([`THERE_DAY`]).
+    pub fn note_there(&mut self, k: KeyId, now: Duration) {
+        self.there.push((k, now));
+    }
+
+    /// The card's pass for `k`'s add was refused (`quota`: the card full or
+    /// no free stem; `busy`: the card): counted as an "already there"
+    /// answer, and `k` waits [`REFUSED_PASS_BACKOFF`] for its next pass.
+    pub fn note_refused_pass(&mut self, k: KeyId, now: Duration) {
+        self.there.push((k, now));
+        self.backoff.retain(|(x, _)| *x != k);
+        self.backoff.push((k, now + REFUSED_PASS_BACKOFF));
     }
 
     /// The card is read for `k`'s add now (its directory pass): counted
     /// against the card-read rate, per key and in all (an add found already
     /// there too).
     pub fn note_read(&mut self, k: KeyId, now: Duration) {
-        match self.reads.iter_mut().find(|(x, _)| *x == k) {
-            Some(r) => r.1 = now,
-            None => {
-                self.reads.retain(|&(_, t)| now.saturating_sub(t) < DAY);
-                self.reads.push((k, now));
-            }
-        }
+        // (Only the last read within the rate matters: older ones go, on
+        // every read, so the list stays the size of the keys reading now.)
+        self.reads.retain(|&(x, t)| x != k && now.saturating_sub(t) < ADD_EVERY);
+        self.reads.push((k, now));
         self.panel_read = Some(now);
     }
 
     fn day_room(&mut self, k: KeyId, now: Duration) -> Result<(), Refusal> {
         self.started.retain(|&(_, t)| now.saturating_sub(t) < DAY);
-        if self.started.len() >= PANEL_DAY_ADDS || self.started.iter().filter(|(x, _)| *x == k).count() >= DAY_ADDS {
-            return Err(Refusal::Quota);
+        if self.started.iter().filter(|(x, _)| *x == k).count() >= DAY_ADDS {
+            return Err(Refusal::QuotaOf(Why::Day));
+        }
+        if self.started.len() >= PANEL_DAY_ADDS {
+            return Err(Refusal::QuotaOf(Why::PanelDay));
         }
         Ok(())
     }
@@ -545,53 +704,43 @@ impl Adds {
     /// let w = Signed { kid: 0, abi: 3, rev: 1, stem: a.stem.clone(), src_len: a.src_size, src_sha256: a.src_sha256, psb_len: a.psb_size, psb_sha256: a.psb_sha256 };
     /// Adds::default().begin([0; 8], a, w, "x".into(), Default::default()).unwrap();
     /// ```
-    pub fn begin(&mut self, k: KeyId, args: AddArgs, signed: Signed, target: String, now: Duration) -> Result<Option<u32>, Refusal> {
-        self.begin_as(k, args, signed, target, false, now)
+    pub fn begin(&mut self, k: KeyId, args: AddArgs, signed: Signed, target: String, now: Duration) -> Result<Option<String>, Refusal> {
+        self.begin_as(k, args, signed, target, false, 0, now)
     }
 
     /// [`begin`](Self::begin), `refill`: the source is on the card already
     /// (its hash the signed one) and only the `.psb` is to be put back.
-    pub fn begin_as(&mut self, k: KeyId, args: AddArgs, signed: Signed, target: String, refill: bool, now: Duration) -> Result<Option<u32>, Refusal> {
+    /// `nonce`: a random number the firmware draws for it (its part files'
+    /// tag, [`Held::tag`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_as(&mut self, k: KeyId, args: AddArgs, signed: Signed, target: String, refill: bool, nonce: u64, now: Duration) -> Result<Option<String>, Refusal> {
+        self.landing_busy()?;
         if !args.signed_by(&signed) {
             return Err(Refusal::BadArg);
         }
         // (The day's room first: nothing held is given up for a refusal.)
         self.day_room(k, now)?;
-        let dropped = self.held.take().filter(|h| !h.landed).map(|h| h.args.id);
+        let dropped = self.held.take().filter(|h| !h.landed).map(|h| h.tag);
         self.started.push((k, now));
-        self.held = Some(Held { k, args, signed, target, next: 0, src: Sha256::new(), psb: Sha256::new(), at: now, born: now, refill, landed: false });
+        let s = signed.sig();
+        let tag = format!("{}-{:02x}{:02x}{:02x}{:02x}-{nonce:016x}", args.id, s[0], s[1], s[2], s[3]);
+        self.held = Some(Held { k, args, signed, target, next: 0, src: Sha256::new(), psb: Sha256::new(), at: now, born: now, refill, landed: false, tag });
         Ok(dropped)
     }
 
     /// A part from `k`: strictly at `next`, inside the stream. With no add
     /// held at all: `NotAllowed` (no add was admitted).
     pub fn part(&mut self, k: KeyId, id: u32, off: u32, data: &[u8], now: Duration) -> Result<Progress, Refusal> {
-        if self.held.is_none() {
-            return Err(Refusal::NotAllowed);
+        let runs = self.part_runs(k, id, off, data.len(), now)?;
+        let Some(h) = self.held.as_mut() else { return Err(Refusal::NotAllowed) };
+        for (which, _, range) in &runs {
+            match which {
+                Part::Source => h.src.update(&data[range.clone()]),
+                Part::Psb => h.psb.update(&data[range.clone()]),
+            }
         }
-        let live = self.held.as_ref().is_some_and(|h| self.live(h, now));
-        let h = self.held.as_mut().filter(|h| live && h.args.id == id && !h.landed).ok_or(Refusal::BadArg)?;
-        if h.k != k {
-            return Err(Refusal::NotAllowed);
-        }
+        let b = off + data.len() as u32;
         let total = h.args.total();
-        if off != h.next || u64::from(off) + data.len() as u64 > u64::from(total) {
-            return Err(Refusal::BadArg);
-        }
-        let src = h.args.src_size;
-        let mut runs = Vec::new();
-        let (a, b) = (off, off + data.len() as u32);
-        if a < src {
-            let end = b.min(src);
-            h.src.update(&data[..(end - a) as usize]);
-            runs.push((Part::Source, a, 0..(end - a) as usize));
-        }
-        if b > src {
-            let start = a.max(src);
-            let from = (start - a) as usize;
-            h.psb.update(&data[from..]);
-            runs.push((Part::Psb, start - src, from..data.len()));
-        }
         h.next = b;
         h.at = now;
         let mut complete = false;
@@ -604,6 +753,40 @@ impl Adds {
             complete = true;
         }
         Ok(Progress { runs, next: b, complete })
+    }
+
+    /// Where a part of `len` bytes at `off` goes (each run: which file, its
+    /// offset in that file, the part's range), if it may: checked as
+    /// [`part`](Self::part) checks it, and nothing changed, so the bytes
+    /// can be written first and the part taken ([`part`](Self::part)) only
+    /// once they are: a write that fails leaves the add where it was.
+    pub fn part_runs(&self, k: KeyId, id: u32, off: u32, len: usize, now: Duration) -> Result<Vec<(Part, u32, Range<usize>)>, Refusal> {
+        self.landing_busy()?;
+        let Some(h) = self.held.as_ref() else { return Err(Refusal::NotAllowed) };
+        if !(self.live(h, now) && h.args.id == id && !h.landed) {
+            return Err(Refusal::BadArg);
+        }
+        if h.k != k {
+            return Err(Refusal::NotAllowed);
+        }
+        if off != h.next || u64::from(off) + len as u64 > u64::from(h.args.total()) {
+            return Err(Refusal::BadArg);
+        }
+        // Every part a whole MAX_PART but the stream's last.
+        if len != MAX_PART && u64::from(off) + len as u64 != u64::from(h.args.total()) {
+            return Err(Refusal::BadArg);
+        }
+        let src = h.args.src_size;
+        let mut runs = Vec::new();
+        let (a, b) = (off, off + len as u32);
+        if a < src {
+            runs.push((Part::Source, a, 0..(b.min(src) - a) as usize));
+        }
+        if b > src {
+            let start = a.max(src);
+            runs.push((Part::Psb, start - src, (start - a) as usize..len));
+        }
+        Ok(runs)
     }
 
     /// The held add, if it is `k`'s `id` with all its bytes in, and the
@@ -622,14 +805,22 @@ impl Adds {
     }
 
     /// It failed for good: dropped (its part files to remove).
-    pub fn drop_held(&mut self) -> Option<u32> {
-        self.held.take().map(|h| h.args.id)
+    pub fn drop_held(&mut self) -> Option<String> {
+        if self.landing {
+            return None;
+        }
+        self.held.take().filter(|h| !h.landed).map(|h| h.tag)
     }
 
-    /// `k` was removed (remotely or on the LAN): its add goes.
-    pub fn forget_key(&mut self, k: &KeyId) -> Option<u32> {
+    /// `k` was removed (remotely or on the LAN): its add goes (at its
+    /// landing's end, if one is under way).
+    pub fn forget_key(&mut self, k: &KeyId) -> Option<String> {
         if self.held.as_ref().is_some_and(|h| &h.k == k) {
-            return self.drop_held();
+            if self.landing {
+                self.forget_after = true;
+                return None;
+            }
+            return self.held.take().filter(|h| !h.landed).map(|h| h.tag);
         }
         None
     }
@@ -677,7 +868,7 @@ mod tests {
             (a("").replace("rift-patrol", "rift_patrol"), Refusal::BadArg),
             (a("").replace("rift-patrol", &"r".repeat(41)), Refusal::BadArg),
             (a("").replace("\"id\":7", "\"id\":0"), Refusal::BadArg),
-            (a("").replace(&format!("\"src_size\":{}", src.len()), "\"src_size\":16385"), Refusal::TooBig),
+            (a("").replace(&format!("\"src_size\":{}", src.len()), "\"src_size\":32769"), Refusal::TooBig),
             (a("").replace(&format!("\"psb_size\":{}", psb.len()), "\"psb_size\":8193"), Refusal::TooBig),
             (a("").replace(&format!("\"psb_size\":{}", psb.len()), "\"psb_size\":5"), Refusal::BadArg),
             (a("").replace(&hex(&sha256(&[src])), &hex(&sha256(&[src])).to_uppercase()), Refusal::BadArg),
@@ -808,8 +999,33 @@ mod tests {
             adds.held.as_mut().unwrap().next = 0;
         }
         assert_eq!(adds.expire(t(89)), None);
-        assert_eq!(adds.expire(t(90)), Some(7), "90 s from its start, whatever was sent since");
+        assert_eq!(adds.expire(t(90)).map(|g| g.starts_with("7-")), Some(true), "90 s from its start, whatever was sent since");
         assert_eq!(adds.part(K, 7, 0, &src[..1], t(91)), Err(Refusal::NotAllowed));
+    }
+
+    /// An add takes any source the compiler takes.
+    #[test]
+    fn the_source_cap_is_the_compilers() {
+        assert_eq!(MAX_SOURCE as usize, opendmd_psi::MAX_SOURCE);
+    }
+
+    /// "Already there" answers cost a directory pass each: 64 a day per
+    /// key, 128 in all; the read list keeps only reads within the rate.
+    #[test]
+    fn already_there_answers_are_counted() {
+        let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
+        let a = args(&src, &psb, "x");
+        let mut adds = Adds::default();
+        for i in 0..THERE_DAY as u64 {
+            assert_eq!(adds.pre(K, &a, t(10 + 3 * i)), Ok(Pre::New), "{i}");
+            adds.note_read(K, t(10 + 3 * i));
+            adds.note_there(K, t(10 + 3 * i));
+        }
+        let after = 20 + 3 * THERE_DAY as u64;
+        assert_eq!(adds.pre(K, &a, t(after)), Err(Refusal::QuotaOf(Why::Day)), "K's 65th already-there");
+        assert_eq!(adds.pre(K2, &a, t(after)), Ok(Pre::New), "K2 has its own");
+        assert!(adds.reads.len() <= 1, "old reads pruned: {}", adds.reads.len());
+        assert_eq!(adds.pre(K, &a, t(10 + 24 * 3600)), Ok(Pre::New), "a day later");
     }
 
     /// The day's count and the card-read rate are per key, with a ceiling
@@ -830,15 +1046,15 @@ mod tests {
         for i in 0..DAY_ADDS as u32 {
             assert_eq!(go(&mut adds, K, 1 + i), Ok(Pre::New));
         }
-        assert_eq!(go(&mut adds, K, 99), Err(Refusal::Quota), "K's 17th");
+        assert_eq!(go(&mut adds, K, 999), Err(Refusal::QuotaOf(Why::Day)), "K's 65th");
         for i in 0..DAY_ADDS as u32 {
-            assert_eq!(go(&mut adds, K2, 100 + i), Ok(Pre::New), "K2 has its own 16");
+            assert_eq!(go(&mut adds, K2, 1000 + i), Ok(Pre::New), "K2 has its own 64");
         }
-        assert_eq!(go(&mut adds, [9; 8], 200), Err(Refusal::Quota), "the panel's 32");
+        assert_eq!(go(&mut adds, [9; 8], 2000), Err(Refusal::QuotaOf(Why::PanelDay)), "the panel's 128");
         // A refused begin keeps the held add.
         let held = adds.held.as_ref().map(|h| h.args.id);
         let b = AddArgs { id: 300, ..args(&src, &psb, "x") };
-        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(now + 10)), Err(Refusal::Quota));
+        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(now + 10)), Err(Refusal::QuotaOf(Why::Day)));
         assert_eq!(adds.held.as_ref().map(|h| h.args.id), held);
         // `pre` alone reads nothing: no rate spent.
         let mut r = Adds::default();
@@ -846,7 +1062,7 @@ mod tests {
             assert_eq!(r.pre(K, &AddArgs { id: 500 + i, ..args(&src, &psb, "x") }, t(1)), Ok(Pre::New));
         }
         r.note_read(K, t(1));
-        assert_eq!(r.pre(K, &args(&src, &psb, "x"), t(2)), Err(Refusal::Rate));
+        assert_eq!(r.pre(K, &args(&src, &psb, "x"), t(2)), Err(Refusal::RateFor(1000)), "1 s left of the key's 2");
     }
 
     /// An add is held only with a signature over exactly its bytes, and a
@@ -906,30 +1122,30 @@ mod tests {
 
     #[test]
     fn resume_landed_busy_replace_rate() {
-        let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
+        let (src, psb) = (vec![1u8; 500], vec![2u8; 10]);
         let a = args(&src, &psb, "x");
         let mut adds = Adds::default();
         start(&mut adds, K, a.clone(), t(0)).unwrap();
-        adds.part(K, 7, 0, &src[..5], t(1)).unwrap();
+        adds.part(K, 7, 0, &src[..MAX_PART], t(1)).unwrap();
         // Signed again (a new session): from where it was, never rated.
-        assert_eq!(start(&mut adds, K, a.clone(), t(1)), Ok(Pre::Resume { next: 5 }));
+        assert_eq!(start(&mut adds, K, a.clone(), t(1)), Ok(Pre::Resume { next: MAX_PART as u32 }));
         // The card-read rate: the same key's other add within 2 s, any
         // key's within 1 s of the panel's last read.
         let mut b = a.clone();
         b.id = 9;
-        assert_eq!(adds.pre(K, &b, t(1)), Err(Refusal::Rate), "the key's 2 s");
-        assert_eq!(adds.pre(K2, &args(&src, &psb, "y"), Duration::from_millis(500)), Err(Refusal::Rate), "the panel's 1 s");
+        assert_eq!(adds.pre(K, &b, t(1)), Err(Refusal::RateFor(1000)), "the key's 2 s");
+        assert_eq!(adds.pre(K2, &args(&src, &psb, "y"), Duration::from_millis(500)), Err(Refusal::RateFor(500)), "the panel's 1 s");
         // Another key while it is held: busy.
         assert_eq!(start(&mut adds, K2, args(&src, &psb, "y"), t(3)), Err(Refusal::Busy));
         // The same key's other add replaces it.
         assert_eq!(adds.pre(K, &b, t(6)), Ok(Pre::New));
-        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(6)), Ok(Some(7)));
+        assert_eq!(adds.begin(K, b.clone(), witness(&b), "x".into(), t(6)).map(|d| d.map(|g| g.starts_with("7-"))), Ok(Some(true)));
         adds.landed("x-2", t(7));
         assert_eq!(start(&mut adds, K, b, t(8)), Ok(Pre::Landed { stem: "x-2".into() }));
         // A landed add holds nothing: another key may start at once.
         assert_eq!(start(&mut adds, K2, args(&src, &psb, "y"), t(11)), Ok(Pre::New));
         // A stalled one goes after 10 minutes.
-        assert_eq!(adds.expire(t(11 + 600)), Some(7));
+        assert_eq!(adds.expire(t(11 + 600)).map(|g| g.starts_with("7-")), Some(true));
         assert!(adds.forget_key(&K2).is_none());
     }
 
@@ -938,16 +1154,16 @@ mod tests {
         let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
         let mut adds = Adds::default();
         start(&mut adds, K, args(&src, &psb, "x"), t(0)).unwrap();
-        assert_eq!(adds.forget_key(&K), Some(7), "the key removed: its add goes");
+        assert_eq!(adds.forget_key(&K).map(|g| g.starts_with("7-")), Some(true), "the key removed: its add goes");
         start(&mut adds, K, args(&src, &psb, "x"), t(10)).unwrap();
         assert_eq!(adds.part(K, 7, 0, &src[..5], t(10 + 600)), Err(Refusal::BadArg), "a stale add takes no part");
     }
 
-    /// 16 adds may start in a day of uptime (in RAM); the 17th is quota,
+    /// 64 adds may start in a day of uptime (in RAM); the 65th is quota,
     /// until the first of them is a day old. Refusals before `begin` (the
     /// rate, the same Formula already there) start nothing.
     #[test]
-    fn sixteen_adds_a_day_of_uptime() {
+    fn a_days_adds_of_uptime() {
         let (src, psb) = (vec![1u8; 100], vec![2u8; 100]);
         let mut adds = Adds::default();
         let go = |adds: &mut Adds, id: u32, now: u64| {
@@ -958,15 +1174,129 @@ mod tests {
         for i in 0..DAY_ADDS as u32 {
             assert_eq!(go(&mut adds, i + 1, 10 + 10 * u64::from(i)), Ok(Pre::New), "{i}");
         }
-        assert_eq!(go(&mut adds, 99, 200), Err(Refusal::Quota), "the 17th of the day");
-        assert_eq!(go(&mut adds, 99, 10 + 24 * 3600 - 3), Err(Refusal::Quota), "just before the first is a day old");
-        assert_eq!(go(&mut adds, 100, 10 + 24 * 3600 + 1), Ok(Pre::New), "the first a day old: room for one");
-        assert_eq!(go(&mut adds, 101, 10 + 24 * 3600 + 4), Err(Refusal::Quota));
+        assert_eq!(go(&mut adds, 999, 20 + 10 * DAY_ADDS as u64), Err(Refusal::QuotaOf(Why::Day)), "the 65th of the day");
+        assert_eq!(go(&mut adds, 999, 10 + 24 * 3600 - 3), Err(Refusal::QuotaOf(Why::Day)), "just before the first is a day old");
+        assert_eq!(go(&mut adds, 1000, 10 + 24 * 3600 + 1), Ok(Pre::New), "the first a day old: room for one");
+        assert_eq!(go(&mut adds, 1001, 10 + 24 * 3600 + 4), Err(Refusal::QuotaOf(Why::Day)));
         // `pre` alone counts nothing (a Formula found already there never begins).
         let mut r = Adds::default();
         for i in 0..40u32 {
             assert_eq!(r.pre(K, &AddArgs { id: 500 + i, ..args(&src, &psb, "x") }, t(1000 + u64::from(i) * 3)), Ok(Pre::New));
         }
+    }
+
+    /// The module's state table (its doc comment), cell by cell: each state
+    /// made afresh, each command tried on it.
+    #[test]
+    fn the_state_table() {
+        #[derive(Debug, Clone, Copy)]
+        enum S {
+            Idle,
+            Receiving,
+            Whole,
+            Landing,
+            Landed,
+        }
+        let (src, psb) = (vec![1u8; 500], vec![2u8; 10]);
+        let all = [src.clone(), psb.clone()].concat();
+        let a = args(&src, &psb, "x");
+        let make = |s: S| {
+            let mut adds = Adds::default();
+            if let S::Idle = s {
+                return adds;
+            }
+            start(&mut adds, K, a.clone(), t(0)).unwrap();
+            adds.part(K, 7, 0, &all[..MAX_PART], t(1)).unwrap();
+            if let S::Receiving = s {
+                return adds;
+            }
+            assert!(adds.part(K, 7, 384, &all[384..], t(2)).unwrap().complete);
+            if let S::Whole = s {
+                return adds;
+            }
+            adds.landing_start();
+            assert!(adds.landing());
+            if let S::Landed = s {
+                assert_eq!(adds.landing_done(LandOutcome::Landed { stem: "x".into() }, t(3)), None);
+            }
+            adds
+        };
+        let now = t(100);
+        let busy = || Err(Refusal::BusyFor(LANDING_RETRY_MS));
+        let other_same_key = AddArgs { id: 9, ..args(&psb, &src, "y") };
+        let other_key = AddArgs { id: 9, ..args(&psb, &src, "z") };
+        // (Same id, other bytes: another signed add naming the same id.)
+        let same_id_other = args(&psb, &src, "w");
+        for (s, same, mine, theirs, same_id, part, their_part) in [
+            (S::Idle, Ok(Pre::New), Ok(Pre::New), Ok(Pre::New), Ok(Pre::New), Err(Refusal::NotAllowed), Err(Refusal::NotAllowed)),
+            (S::Receiving, Ok(Pre::Resume { next: 384 }), Ok(Pre::New), Err(Refusal::Busy), Ok(Pre::New), Ok(()), Err(Refusal::NotAllowed)),
+            (S::Whole, Ok(Pre::Resume { next: 510 }), Ok(Pre::New), Err(Refusal::Busy), Ok(Pre::New), Err(Refusal::BadArg), Err(Refusal::NotAllowed)),
+            (S::Landing, busy(), busy(), busy(), busy(), Err(Refusal::BusyFor(LANDING_RETRY_MS)), Err(Refusal::BusyFor(LANDING_RETRY_MS))),
+            (S::Landed, Ok(Pre::Landed { stem: "x".into() }), Ok(Pre::New), Ok(Pre::New), Ok(Pre::New), Err(Refusal::BadArg), Err(Refusal::BadArg)),
+        ] {
+            assert_eq!(make(s).pre(K, &a, now), same, "{s:?}: the same add again");
+            assert_eq!(make(s).pre(K, &other_same_key, now), mine, "{s:?}: another add, same key");
+            assert_eq!(make(s).pre(K2, &other_key, now), theirs, "{s:?}: another key's add");
+            assert_eq!(make(s).pre(K, &same_id_other, now), same_id, "{s:?}: the same id, other signed bytes");
+            assert_eq!(make(s).part(K, 7, 384, &all[384..], now).map(drop), part, "{s:?}: the add's part at 384");
+            assert_eq!(make(s).part(K2, 7, 384, &all[384..], now).map(drop), their_part, "{s:?}: another key's part");
+            // A begin while Landing is refused too (nothing given up).
+            if let S::Landing = s {
+                let mut adds = make(s);
+                let w = witness(&same_id_other);
+                assert_eq!(adds.begin(K, same_id_other.clone(), w, "w".into(), now), Err(Refusal::BusyFor(LANDING_RETRY_MS)));
+                assert_eq!(adds.held.as_ref().map(|h| h.args.stem.as_str()), Some("x"), "the landing's add untouched");
+            }
+            // Expiry: never while Landing.
+            let stale = t(1000);
+            let gone = make(s).expire(stale).is_some();
+            assert_eq!(gone, matches!(s, S::Receiving | S::Whole), "{s:?}: expiry");
+            // Its key removed: at once, or at the landing's end.
+            let mut adds = make(s);
+            let now_gone = adds.forget_key(&K).is_some();
+            assert_eq!(now_gone, matches!(s, S::Receiving | S::Whole), "{s:?}: its key removed");
+            if let S::Landing = s {
+                assert!(adds.held.is_some(), "kept through the landing");
+                assert!(adds.landing_done(LandOutcome::Kept, now).is_some(), "dropped at the landing's end, its parts to remove");
+                assert!(adds.held.is_none());
+            }
+        }
+        // The landing's outcomes, applied to the add itself.
+        let mut adds = make(S::Landing);
+        assert_eq!(adds.landing_done(LandOutcome::Kept, now), None);
+        assert_eq!(adds.pre(K, &a, now), Ok(Pre::Resume { next: 510 }), "kept: Whole, tried again by the same add");
+        let mut adds = make(S::Landing);
+        assert!(adds.landing_done(LandOutcome::Dropped, now).is_some_and(|g| g.starts_with("7-")));
+        assert_eq!(adds.pre(K, &a, now), Ok(Pre::New), "dropped: the same add starts fresh");
+        // Part-file tags: the id, the signature's first bytes, the nonce.
+        let mut adds = Adds::default();
+        adds.pre(K, &a, now).unwrap();
+        let w = witness(&a);
+        adds.begin_as(K, a.clone(), w, "x".into(), false, 0x0123_4567_89ab_cdef, now).unwrap();
+        let tag = adds.held.as_ref().unwrap().tag.clone();
+        assert!(tag.starts_with("7-") && tag.ends_with("-0123456789abcdef") && tag.len() == 2 + 8 + 1 + 16, "{tag}");
+    }
+
+    /// A part's runs are checked with nothing changed: a part whose write
+    /// failed is not taken, and the same part again goes on from there (the
+    /// add kept, its resume no new add).
+    #[test]
+    fn a_part_not_written_is_not_taken() {
+        let (src, psb) = (vec![1u8; 300], vec![2u8; 200]);
+        let a = args(&src, &psb, "x");
+        let mut adds = Adds::default();
+        start(&mut adds, K, a.clone(), t(0)).unwrap();
+        let runs = adds.part_runs(K, 7, 0, MAX_PART, t(1)).unwrap();
+        assert_eq!(runs, vec![(Part::Source, 0, 0..300), (Part::Psb, 0, 300..384)]);
+        // (The write failed: nothing taken.)
+        assert_eq!(adds.pre(K, &a, t(5)), Ok(Pre::Resume { next: 0 }));
+        let both = [src.clone(), psb.clone()].concat();
+        assert_eq!(adds.part(K, 7, 0, &both[..MAX_PART], t(5)).map(|p| p.next), Ok(384));
+        assert_eq!(adds.part_runs(K, 7, 0, MAX_PART, t(5)), Err(Refusal::BadArg), "not at next");
+        assert_eq!(adds.part_runs(K2, 7, 384, 116, t(5)), Err(Refusal::NotAllowed));
+        assert_eq!(adds.part_runs(K, 7, 384, 100, t(5)), Err(Refusal::BadArg), "short of the stream's end and not a whole part");
+        assert!(adds.part(K, 7, 384, &both[384..], t(6)).unwrap().complete);
+        assert_eq!(adds.started.len(), 1, "one add started");
     }
 
     /// A whole add's checks tried again: one in 2 s, as a new add.
@@ -978,7 +1308,7 @@ mod tests {
         start(&mut adds, K, a.clone(), t(0)).unwrap();
         adds.part(K, 7, 0, &[src.clone(), psb.clone()].concat(), t(1)).unwrap();
         assert_eq!(adds.pre(K, &a, t(3)), Ok(Pre::Resume { next: 10 }));
-        assert_eq!(adds.pre(K, &a, t(3)), Err(Refusal::Rate), "again at once");
+        assert_eq!(adds.pre(K, &a, t(3)), Err(Refusal::RateFor(2000)), "again at once");
         assert_eq!(adds.pre(K, &a, t(6)), Ok(Pre::Resume { next: 10 }));
     }
 }
