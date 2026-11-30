@@ -2335,6 +2335,19 @@ class Lane:
         n_ += 1
         self._restart_last = asyncio.create_task(self.as_d("formula-part", {"id": 80, "off": offs[-1], "data": odc.b64url(stream[offs[-1]:])}, n_))
         held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark)
+        # (A landing that could not start, `busy` before its task (the
+        # heap beside a GIF, a LAN transfer): the same add again, as a page
+        # does, until it starts and holds.)
+        for _ in range(8):
+            if held:
+                break
+            done_ = await self._restart_last
+            if not (done_ and done_.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+            n_ += 1
+            self._restart_last = asyncio.create_task(self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 80), n_))
+            held = await self.seen(re.compile(r"clock-test: this landing holds its Formula"), mark, timeout=10)
         self._cut_mark = mark
         # (Nothing read from the card meanwhile: the restart must come
         # inside the hold, and the heap is at its tightest during a landing.)
