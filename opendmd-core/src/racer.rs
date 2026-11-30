@@ -91,9 +91,13 @@ pub struct BeamStats {
     /// Frames sent whole for the loop's sake (a settings write, a turn's
     /// end coming: [`Racer::whole_next`]).
     pub whole_for_loop: AtomicU32,
-    /// Starts past their window's late edge right after a frame with a
-    /// second pass (what a pass running over would cause).
+    /// Starts past their window's late edge right after a pass step that
+    /// ran past the loop's planned wake (what a pass running over causes;
+    /// not a frame's own overrun).
     pub late_after_pass: AtomicU32,
+    /// Second passes cut short by the scan lost (their rows written at
+    /// once).
+    pub pass_lost: AtomicU32,
 }
 
 impl Default for BeamStats {
@@ -132,6 +136,7 @@ impl BeamStats {
             pass_missed: AtomicU32::new(0),
             whole_for_loop: AtomicU32::new(0),
             late_after_pass: AtomicU32::new(0),
+            pass_lost: AtomicU32::new(0),
         }
     }
 
@@ -141,7 +146,7 @@ impl BeamStats {
     pub fn json(&self) -> String {
         let l = |a: &AtomicU32| a.load(Relaxed);
         format!(
-            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{}}}}}"#,
+            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}}}}"#,
             l(&self.frames),
             l(&self.late_frames),
             l(&self.late_pairs),
@@ -169,6 +174,7 @@ impl BeamStats {
             l(&self.pass_missed),
             l(&self.whole_for_loop),
             l(&self.late_after_pass),
+            l(&self.pass_lost),
         )
     }
 }
@@ -247,10 +253,14 @@ pub struct Racer {
     /// The second pass still to run ([`Racer::pass_step`]): the frame's
     /// beam.
     pass: Option<Beam>,
-    /// The last frame had a second pass.
-    passed: bool,
+    /// The last frame's second pass ran past the loop's planned wake
+    /// ([`Racer::pass_overran`]).
+    overran: bool,
     /// Frames still to send whole for the loop ([`Racer::whole_next`]).
     whole: u32,
+    /// How late (µs) the loop's tick for the next frame is against its
+    /// due time ([`Racer::set_behind`]; taken by its start).
+    behind: u32,
 }
 
 impl Racer {
@@ -267,8 +277,9 @@ impl Racer {
             hyst: Hysteresis { run: 0, out: 0, on: false },
             kept_at: 0,
             pass: None,
-            passed: false,
+            overran: false,
             whole: 0,
+            behind: 0,
         }
     }
 
@@ -283,7 +294,7 @@ impl Racer {
         self.race = SplitRace::new();
         self.hyst = Hysteresis::default();
         self.pass = None;
-        self.passed = false;
+        self.overran = false;
         self.whole = 0;
     }
 
@@ -335,6 +346,13 @@ impl Racer {
         self.pass = None;
         self.stats.flushes.fetch_add(1, Relaxed);
         true
+    }
+
+    /// The loop's tick for the coming frame is `us` late against its due
+    /// time (the frame grid keeps its times: the next is due that much
+    /// sooner after it).
+    pub fn set_behind(&mut self, us: u32) {
+        self.behind = us;
     }
 
     /// Bottom rows wait (for the next frame or the pass).
@@ -407,8 +425,19 @@ impl Racer {
         // The second pass only with room for it and the next frame's
         // start, steadily (`Hysteresis`), and never for a frame moved to
         // the next refresh (its start was late: the next one's may be too).
-        let room = frames >= 2 && !plan.retarget && second_room(frames, last, pre_us, self.cycle());
-        let second = frames >= 2 && self.split && self.hyst.next(room);
+        // (The hysteresis judges the Formula's own room; a start late for
+        // its window, the loop behind after a stall of its own, sends this
+        // frame whole without counting against it: no pass to run over the
+        // catch-up, and the split back with the next frame on time.)
+        // This frame's own room for the pass is less when the loop is
+        // behind: a start after its aim brings the next frame forward by
+        // half the error (`beam_delay_us`), and a tick late for its due
+        // time keeps the grid (the next is due that much sooner).
+        let catch_up = (plan.err.max(0) as u32).min(self.cycle() / 2) / 2 + std::mem::take(&mut self.behind);
+        let room = frames >= 2 && second_room(frames, last, pre_us, self.cycle());
+        let now_room = second_room(frames, last, pre_us + catch_up, self.cycle());
+        let on_time = plan.late_by == 0 && !plan.retarget && now_room;
+        let second = frames >= 2 && self.split && self.hyst.next(room) && on_time;
         let mut mode = race_split(self.split, frames, second, self.cycle());
         // Sent whole for the loop's work coming (it would have split).
         let forced = self.whole > 0 && matches!(mode, Split::Carry | Split::Second);
@@ -417,10 +446,10 @@ impl Racer {
             self.stats.whole_for_loop.fetch_add(1, Relaxed);
             mode = Split::Heavy;
         }
-        if plan.late_by > 0 && self.passed {
+        if plan.late_by > 0 && self.overran {
             self.stats.late_after_pass.fetch_add(1, Relaxed);
         }
-        self.passed = false;
+        self.overran = false;
         self.race.begin(mode);
         let count = match mode {
             Split::Carry => Some(&self.stats.carried),
@@ -522,6 +551,12 @@ impl Racer {
         stats.pair_us.fetch_add(io.now_us().wrapping_sub(t), Relaxed);
     }
 
+    /// The loop ran a pass step past its planned wake (the frame after
+    /// may start late for it: [`BeamStats::late_after_pass`]).
+    pub fn pass_overran(&mut self) {
+        self.overran = true;
+    }
+
     /// The second pass is still to run ([`Racer::pass_step`]).
     pub fn pass_pending(&self) -> bool {
         self.pass.is_some()
@@ -543,8 +578,17 @@ impl Racer {
         let mut out = None;
         while !self.race.bottoms.is_empty() {
             let Some(now) = io.read_scan() else {
-                // (The scan lost: the rest with the next blit.)
-                self.race.bottoms.give_all(dirty);
+                // (The scan lost: the rest at once, as an unsynchronised
+                // blit would, rather than left marked for a blit that may
+                // not come before the next frame.)
+                for k in 0..PAIRS {
+                    if self.race.bottoms.mask() & (1 << k) != 0 {
+                        self.race.bottoms.give(k, dirty);
+                        io.write_row(bytes, dirty, k + PAIRS);
+                        dirty.clear_row(k + PAIRS);
+                    }
+                }
+                self.stats.pass_lost.fetch_add(1, Relaxed);
                 break;
             };
             let (w, group) = beam.burst(self.race.bottoms.mask(), write, BURST_SLACK_US, now);
@@ -589,7 +633,6 @@ impl Racer {
         // (The pass runs between frames: `pass_step`.)
         if self.race.second_pass() {
             self.pass = Some(f.beam);
-            self.passed = true;
         }
         if !self.race.bottoms.is_empty() {
             self.kept_at = io.now_us();

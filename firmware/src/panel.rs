@@ -387,6 +387,17 @@ impl Panel {
         beam::waiting()
     }
 
+    /// The loop ran a pass step past its planned wake
+    /// (`opendmd_core::racer::Racer::pass_overran`).
+    pub fn beam_pass_overran(&mut self) {
+        beam::pass_overran();
+    }
+
+    /// How late (µs) the loop's tick is for the coming frame's due time.
+    pub fn beam_set_behind(&mut self, us: u32) {
+        beam::set_behind(us);
+    }
+
     /// Send the next `n` raced frames whole: work is coming that rows
     /// left waiting would collide with (a settings write, a turn's end).
     pub fn beam_whole_next(&mut self, n: u32) {
@@ -1300,6 +1311,14 @@ mod beam {
     /// Bottom rows wait (for the next frame or the pass).
     pub(super) fn waiting() -> bool {
         state().0.waiting_any()
+    }
+
+    pub(super) fn pass_overran() {
+        state().0.pass_overran();
+    }
+
+    pub(super) fn set_behind(us: u32) {
+        state().0.set_behind(us);
     }
 
     /// The next `n` raced frames whole ([`Racer::whole_next`]).

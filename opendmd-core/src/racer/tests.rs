@@ -38,6 +38,9 @@ struct Sim {
     writes: Vec<Write>,
     /// Per row: (time, frame number of its first pixel) of every write.
     history: Vec<Vec<(u64, u32)>>,
+    /// The scan can't be read (a pass cut short): its writes are not
+    /// judged against the scan.
+    losing: bool,
 }
 
 impl Sim {
@@ -50,6 +53,7 @@ impl Sim {
             backwards: 0,
             writes: Vec::new(),
             history: vec![Vec::new(); HEIGHT],
+            losing: false,
         }
     }
 
@@ -115,6 +119,9 @@ impl Sim {
 impl RaceIo for Sim {
     fn read_scan(&mut self) -> Option<Reading> {
         self.t += 3;
+        if self.losing {
+            return None;
+        }
         Some(Reading { pos: (self.t % u64::from(C)) as u32, at: self.t as u32 })
     }
     fn now_us(&mut self) -> u32 {
@@ -141,7 +148,7 @@ impl RaceIo for Sim {
         let t0 = self.t;
         let c = self.copy(bytes, dirty, y);
         self.t += u64::from(c.max(1));
-        if dirty.row_mask() & (1 << y) != 0 {
+        if dirty.row_mask() & (1 << y) != 0 && !self.losing {
             self.writes.push(Write { y, t0, t1: self.t });
         }
     }
@@ -153,11 +160,15 @@ struct Player {
     dirty: DirtyMap,
     /// The loop's next wake.
     wake: u64,
+    /// Between frames as a busy loop: work between the bursts (a status
+    /// publish), kicks (a command: the sleep ends, an Idle tick runs),
+    /// the Idle arm's 5 ms slices, and now and then the scan lost.
+    rough: bool,
 }
 
 impl Player {
     fn new(t: u64) -> Self {
-        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t }
+        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false }
     }
 
     /// Row `y` of frame `n`: the pixels `x0..x1` new (none when equal).
@@ -188,7 +199,10 @@ impl Player {
         span: &mut dyn FnMut(&mut Sim, usize) -> (usize, usize),
     ) -> Split {
         let late = sim.rnd(sim.jitter + 1);
-        sim.t = sim.t.max(self.wake + u64::from(late)) + u64::from(pre);
+        sim.t = sim.t.max(self.wake + u64::from(late));
+        // (The loop tells the racer how late its tick is for the due time.)
+        racer.set_behind(sim.t.saturating_sub(self.wake).min(u64::from(u32::MAX)) as u32);
+        sim.t += u64::from(pre);
         let wake = self.wake;
         assert!(racer.begin(sim).is_some());
         racer.start(sim, last, frames, pre);
@@ -221,21 +235,39 @@ impl Player {
     fn between(&mut self, sim: &mut Sim, racer: &mut Racer, post: u32) {
         sim.t += u64::from(post);
         let from = sim.t;
+        // (No pass step once the next frame is due: the loop's own rule.)
         while sim.t < self.wake {
-            let Some(w) = racer.pass_step(sim, &self.bytes, &mut self.dirty) else {
+            sim.losing = self.rough && sim.rnd(200) == 0;
+            let w = racer.pass_step(sim, &self.bytes, &mut self.dirty);
+            sim.losing = false;
+            if sim.t > self.wake {
+                racer.pass_overran();
+            }
+            let Some(w) = w else {
                 break;
             };
             let late = sim.rnd(sim.jitter + 1);
-            let at = sim.t + u64::from(w) + u64::from(late);
+            let mut at = sim.t + u64::from(w) + u64::from(late);
+            if self.rough {
+                // A kick: woken early, an Idle tick's work, then back.
+                if sim.rnd(6) == 0 {
+                    at = sim.t + u64::from(sim.rnd(w + 1)) + u64::from(sim.rnd(1_500));
+                }
+                // The Idle arm sleeps 5 ms at most.
+                at = at.min(sim.t + 5_000);
+            }
             if at >= self.wake {
                 break;
             }
             sim.t = at;
+            if self.rough && sim.rnd(4) == 0 {
+                sim.t += u64::from(sim.rnd(2_000));
+            }
         }
         assert!(self.dirty.is_clean(), "left for the blit between frames");
         // A burst may only run a little past the wake (its spin and writes).
         let over = sim.t.saturating_sub(self.wake.max(from));
-        assert!(over <= u64::from(PASS_SPIN_US) + 1_000 + 16 * 70, "the pass ran {over} us past the next frame's wake");
+        assert!(over <= u64::from(PASS_SPIN_US) + 1_000 + 16 * 70 + 2_000, "the pass ran {over} us past the next frame's wake");
     }
 
     /// A blit of what the map marks (a GIF's frame, the flush's): each row
@@ -354,6 +386,7 @@ fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
         let mut r = racer(true);
         let mut split = true;
         let mut pl = Player::new(sim.t + 500);
+        pl.rough = seed % 2 == 0;
         let mut n = 0;
         for _run in 0..12 {
             let frames = [1, 1, 2, 2, 4][sim.rnd(5) as usize];
@@ -452,6 +485,67 @@ fn a_frame_sent_whole_for_the_loop_leaves_nothing_waiting() {
         pl.between(&mut sim, &mut r, 20_000);
         let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
         assert!(sim.panel == canvas, "{frames}: the panel the canvas through the work");
-        assert_eq!(run(&mut pl, &mut sim, &mut r).0, mode, "{frames}: split again after");
+        // (The frames catching up after the work go whole; then split.)
+        let mut back = false;
+        for _ in 0..4 {
+            back |= run(&mut pl, &mut sim, &mut r).0 == mode;
+            pl.between(&mut sim, &mut r, 300);
+        }
+        assert!(back, "{frames}: split again after");
+    }
+}
+
+/// Stalls of the loop's own between frames held every 2nd refresh (a
+/// settings write's, up to 40 ms) as the firmware's loop makes them: the
+/// write waits for a frame sent whole (`whole_next(1)`, nothing waiting
+/// after it), and the two frames after it go whole too (`whole_next(2)`:
+/// they come late, catching up). No pass is ever missed, a frame that
+/// starts late goes up whole, and the split is back with the frames on
+/// time (the hysteresis judges the Formula's room, not the stalls);
+/// nothing under the scan but counted late writes, the panel the canvas.
+#[test]
+fn stalls_between_frames_never_cost_a_pass() {
+    // (Wakes up to 1 ms late, the esp_timer wake's worst on a test board;
+    // kicks, Idle slices, work between the bursts, the scan lost.)
+    for seed in [11, 12, 13, 14] {
+        let mut sim = Sim::new(1_000, seed);
+        let mut r = racer(true);
+        let mut pl = Player::new(sim.t + 500);
+        pl.rough = seed != 11;
+        let (mut late_whole, mut heavy, mut forced) = (0, 0, 0);
+        for n in 1..=400u32 {
+            let before = r.stats.late_starts.load(Relaxed) + r.stats.retargets.load(Relaxed);
+            let m = pl.frame(&mut sim, &mut r, n, 2, 1_600, 300, true, &mut |_, _| (0, WIDTH));
+            if r.stats.late_starts.load(Relaxed) + r.stats.retargets.load(Relaxed) > before {
+                assert_ne!(m, Split::Second, "frame {n}: a late start given a pass");
+                late_whole += 1;
+            }
+            heavy += u32::from(m == Split::Heavy);
+            let stall = match n % 10 {
+                // The write due: the next frame whole, the write after it.
+                4 => {
+                    r.whole_next(1);
+                    300
+                }
+                5 => {
+                    assert!(!r.waiting_any() && !r.pass_pending(), "frame {n}: rows wait at the write");
+                    r.whole_next(2);
+                    forced += 3;
+                    (n / 10) * 997 % 40_000
+                }
+                _ => 300,
+            };
+            pl.between(&mut sim, &mut r, stall);
+        }
+        assert_eq!(r.stats.pass_missed.load(Relaxed), 0, "seed {seed}");
+        assert_eq!(r.stats.late_after_pass.load(Relaxed), 0, "seed {seed}");
+        assert!(heavy <= late_whole + forced + SECOND_IN, "{heavy} whole frames: {late_whole} late, {forced} forced");
+        let late = r.stats.late_pairs.load(Relaxed) + r.stats.split_late.load(Relaxed);
+        assert!(sim.under_scan() <= late);
+        assert_eq!(sim.backwards, 0);
+        r.flush_into(&mut sim, &mut pl.dirty, true);
+        pl.blit(&mut sim);
+        let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+        assert!(sim.panel == canvas, "seed {seed}");
     }
 }

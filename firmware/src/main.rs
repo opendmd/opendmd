@@ -2398,10 +2398,19 @@ fn main() -> Result<()> {
         // blit): a raced Formula's bottom rows waiting for its next frame
         // go up first, paced within a refresh. Once a turn's end (a kept
         // file's end stays in the past, a lingering one's frames go on).
-        // Its last frames before go whole (nothing left waiting at the end).
-        if eng.turn_end().is_some_and(|e| !off && e > tick_now && e <= tick_now + TURN_WHOLE) {
+        // Its last frames before go whole (nothing left waiting at the
+        // end), and so do those while the next file is stepped ahead (its
+        // steps run after the frame, before the loop's sleep: a pass would
+        // run late into them).
+        if !off
+            && (eng.turn_end().is_some_and(|e| e > tick_now && e <= tick_now + TURN_WHOLE)
+                || eng.ahead_due(tick_now).is_some())
+        {
             panel.beam_whole_next(1);
         }
+        // How late this tick is for the frame due (the grid keeps its
+        // times: the next frame is due that much sooner after this one).
+        panel.beam_set_behind(eng.frame_due().map_or(0, |d| us(tick_now.saturating_sub(d))));
         if let Some(end) = eng.turn_end().filter(|&e| !off && e <= tick_now && !eng.is_lingering()) {
             let key = end.as_millis() as u32 | 1;
             if SETTLED_TURN.swap(key, Ordering::Relaxed) != key {
@@ -2518,6 +2527,10 @@ fn main() -> Result<()> {
                     flush_settings(&mut nvs_config, &settings, &mut unsaved);
                     save_hold.written();
                     settings_us = uclock::since(t);
+                    // (A raced Formula's next frames come late off the
+                    // write's stall: whole, no pass to run into the
+                    // catch-up.)
+                    panel.beam_whole_next(2);
                 }
                 #[cfg(feature = "psi-probe")]
                 let fx = opendmd_core::synth::is_formula(&playing.path);
@@ -2862,14 +2875,28 @@ fn main() -> Result<()> {
         // A raced Formula's second pass (`panel_split`): its bursts in
         // this sleep, never past its end (what is left then goes up with
         // the next frame).
-        while let Some(w) = panel.beam_pass(&mut canvas) {
+        // Not once the next frame is due (the loop is behind: the rest
+        // goes up with that frame), and a command's kick ends the sleep
+        // there (the pass goes on next time round).
+        let mut kicked = false;
+        while uclock::now_us() < planned {
+            let Some(w) = panel.beam_pass(&mut canvas) else { break };
+            if uclock::now_us() > planned {
+                panel.beam_pass_overran();
+                break;
+            }
             let at = uclock::after(uclock::now_us(), w);
             if at >= planned {
                 break;
             }
-            wake::sleep_until(waker.as_ref(), at);
+            if wake::nap_until(waker.as_ref(), at) {
+                kicked = true;
+                break;
+            }
         }
-        wake::sleep_until(waker.as_ref(), planned);
+        if !kicked {
+            wake::sleep_until(waker.as_ref(), planned);
+        }
         woke = uclock::now_us();
         wake_us = uclock::span(planned, woke);
         log_us = 0;
