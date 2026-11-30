@@ -15,7 +15,7 @@
 
 import { app } from './state.js';
 import { PanelPreview } from './preview.js';
-import { h, clear, on, store, toast, debounce, saver, base, SITE, drawn } from './util.js';
+import { h, clear, on, store, toast, debounce, saver, base, SITE, drawn, CODE } from './util.js';
 import { popup, closeMenu, actions } from './overrides.js';
 import { controls, control, fit, Q, about, TIP, est, refused, TOO_HEAVY, marks, declText, fetchFormula, READY, REMIX, MAX_NAME, MAX_PATH, MAX_SRC, compiler } from './psikit.js';
 import * as S from './fstore.js';
@@ -536,6 +536,29 @@ function build(root) {
 // A file dropped beside the code while the editor is up: not opened by the browser in place of the page (once, for the module).
 for (const k of ['dragover', 'drop']) addEventListener(k, (e) => { if (document.querySelector('#psi-src')?.offsetParent && !e.defaultPrevented && e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
 
+// Smart punctuation in Psi: straightened in the code, never in a comment (`--`, or a phone's — for it, to the
+// line's end outside a string): “ ” ‘ ’ to " and ', and outside strings — to --, – to -.
+const SMART = /[\u201c\u201d\u2018\u2019\u2013\u2014]/;
+const STRAIGHT = { '\u201c': '"', '\u201d': '"', '\u2018': "'", '\u2019': "'", '\u2013': '-', '\u2014': '--' };
+// `d` going in after `pre` (its line's text before the caret), straightened where it is code.
+export function unsmart(d, pre) {
+  let q = false, rem = false, out = '';
+  const walk = (c, keep) => {
+    if (c === '\n') { q = rem = false; return c; }
+    if (rem) return c;
+    // (In a string a dash is its text; only the quotes, which would end it wrongly, are straightened.)
+    const s = q && (c === '\u2013' || c === '\u2014') ? c : STRAIGHT[c] || c;
+    if (s === '"') q = !q;
+    else if (!q && (s === '--' || (c === '-' && last === '-'))) rem = true;
+    last = s.slice(-1);
+    return keep ? c : s;
+  };
+  let last = '';
+  for (const c of pre) walk(c, true);
+  for (const c of d) out += walk(c, false);
+  return out;
+}
+
 function editor() {
   // The name is the formula's `name` line (typed here, written there).
   const name = h('input', { type: 'text', id: 'psi-name', placeholder: 'Untitled formula', maxLength: 60, 'aria-label': 'Name', oninput: () => { B.draft.name = name.value; stash(); }, onchange: () => setTimeout(nameIn) });
@@ -544,8 +567,7 @@ function editor() {
   const head = h('div.card.psi-edhead', !PAGE && h('button', { id: 'psi-back', onclick: () => close(true) }, '‹ Formulas'), name, setBtn,
     !PAGE && h('button.pri', { id: 'psi-save', onclick: () => save().catch(() => {}) }, 'Save'));
   const said = saver(head);
-  const ta = h('textarea', { id: 'psi-src', spellcheck: false, autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Formula', 'aria-describedby': 'psi-err' });
-  ta.setAttribute('autocorrect', 'off');
+  const ta = h('textarea', { id: 'psi-src', ...CODE, wrap: 'off', 'aria-label': 'Formula', 'aria-describedby': 'psi-err' });
   const hl = h('pre.psi-hl', { 'aria-hidden': 'true' }), gut = h('div.psi-gut', { 'aria-hidden': 'true' });
   const err = h('div.cap.bad', { id: 'psi-err', 'aria-live': 'polite' });
   const val = h('b.mono', { id: 'psi-num' });
@@ -616,6 +638,16 @@ function editor() {
   ta.addEventListener('drop', (e) => { const x = file(e.dataTransfer, 1); if (x) { e.preventDefault(); pic(x); } });
   // (A picture pasted; text is pasted as ever, a picture beside it too, as a spreadsheet's copy puts one.)
   ta.addEventListener('paste', (e) => { const x = !e.clipboardData?.getData('text/plain') && file(e.clipboardData); if (x) { e.preventDefault(); pic(x); } });
+  // Smart punctuation (a phone's keyboard, a paste from a document) straightened in the code as it goes in:
+  // “ ” ‘ ’ to " and ', — to -- (a phone's -- comes back as one), – to -. A comment's text is left as written.
+  ta.addEventListener('beforeinput', (e) => {
+    const d = e.data ?? e.dataTransfer?.getData('text/plain');
+    if (!d || !SMART.test(d) || !/^insert(Text|FromPaste|FromDrop)$/.test(e.inputType)) return;
+    const t = unsmart(d, ta.value.slice(ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1, ta.selectionStart));
+    if (t === d) return;
+    e.preventDefault();
+    document.execCommand('insertText', false, t);
+  });
   // One card: the preview (kept in view while pinned), the sliders, the
   // error over the code, the code, the actions.
   const top = h('div.psi-top', canvas, trow, cap, under);
@@ -623,7 +655,7 @@ function editor() {
   // (.psi-band: the preview and the sliders, one box only while pinned on a wide screen.)
   const band = h('div.psi-band', top, h('div.psi-sl2', sl, heavy));
   const el = h('div', { id: 'psi-ed' }, head, h('div.card.psi-edb', band, cond, err,
-    h('div.psi-code', h('div.psi-src', gut, h('div.psi-wrap', hl, ta, kp)), strip,
+    h('div.psi-code', h('div.psi-src', { translate: 'no' }, gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
     h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, h('button', { id: 'psi-ed-gif', onclick: () => { if (ready()) toGif(B.draft); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),

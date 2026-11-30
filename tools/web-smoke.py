@@ -7694,6 +7694,7 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     formulas_inputs_checks(browser, base, errors)
     formulas_time_checks(browser, base, errors)
     formulas_pin_checks(browser, base, errors)
+    formulas_code_field_checks(browser, base, errors)
     formulas_versions_checks(browser, base, errors)
     location_checks(browser, base, errors)
 
@@ -9252,6 +9253,40 @@ def formulas_pin_checks(browser, base: str, errors: list[str]) -> None:
         back = page.evaluate(seen)
         check(back["pressed"] == "true" and back["top"] >= back["under"] and back["bottom"] <= back["vh"], f"formulas pin ({size}): on again, back in view ({back})")
         page.context.close()
+
+
+def formulas_code_field_checks(browser, base: str, errors: list[str]) -> None:
+    """The code is no prose: the editor's text has no spell check,
+    autocorrect, capitals, suggestions, translation or Grammarly (on the
+    element itself, as iOS reads them), nor do a control's name and values
+    in Settings (its label does; so does the Formula's name). Smart
+    punctuation typed or pasted into the code is straightened (curly quotes
+    to straight, a phone's em dash to --), a comment's text left as it is."""
+    page = new_page(browser, "phone", errors)
+    page.goto(base + "/")
+    formula_editor(page, "gray(x)")
+    want = {"spellcheck": "false", "autocorrect": "off", "autocapitalize": "off", "autocomplete": "off", "translate": "no",
+            "data-gramm": "false", "data-gramm_editor": "false", "data-enable-grammarly": "false"}
+    got = page.evaluate("(ks) => Object.fromEntries(ks.map(k => [k, document.querySelector('#psi-src').getAttribute(k)]))", list(want))
+    prose = page.evaluate("[document.querySelector('#psi-name').spellcheck, document.querySelector('#psi-src').spellcheck]")
+    check(got == want and prose == [True, False], f"formulas code: the code field asks for no spell check and the like ({got}); the name keeps it ({prose})")
+    page.fill("#psi-src", "")
+    page.focus("#psi-src")
+    page.keyboard.type("name \u201cDusk\u201d\n\u2014 it\u2019s \u201cdusk\u201d\nhsv(0.7, 0.4, y) \u2014 a sky\n")
+    page.wait_for_timeout(300)
+    src = page.input_value("#psi-src")
+    check(src == 'name "Dusk"\n-- it\u2019s \u201cdusk\u201d\nhsv(0.7, 0.4, y) -- a sky\n' and page.get_attribute("#psi-ed", "data-err") is None,
+          f"formulas code: smart quotes and dashes typed into the code straightened, a comment's left ({src!r})")
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(200)
+    page.fill("#psi-src", "control speed = 1 \"Speed\"\ngray(x*speed)")
+    page.wait_for_timeout(400)
+    page.click("#psi-set-btn")
+    page.wait_for_selector("#psi-set-c0-name", timeout=10000)
+    sc = page.evaluate("['name', 'lo', 'hi', 'def', 'label'].map(k => document.querySelector('#psi-set-c0-' + k)?.spellcheck)")
+    check(sc == [False, False, False, False, True], f"formulas code: Settings' control name and values unchecked, its label checked ({sc})")
+    page.keyboard.press("Escape")
+    page.context.close()
 
 
 def formulas_versions_checks(browser, base: str, errors: list[str]) -> None:
@@ -12296,7 +12331,7 @@ def www_update_pass(browser) -> None:
 # A section that takes a page gets a fresh one on Now. WEB_SMOKE_MOCK_ARGS adds
 # mock options (e.g. WEB_SMOKE_ONLY=smart WEB_SMOKE_MOCK_ARGS="--read-delay 300
 # --write-delay 100": requests answered out of the order they were sent).
-ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
+ONLY_BROWSER = {"thumbs": thumbs_checks, "thumbs_redrawn": thumbs_redrawn_checks, "card_swap": card_swap_checks, "formulas_time": formulas_time_checks, "formulas_pin": formulas_pin_checks, "formulas_code": formulas_code_field_checks, "formulas_over": formulas_over_checks, "follow_code_save": follow_code_save_checks, "now_formula": now_formula_checks, "now_sent": now_sent_checks, "now_identity": now_identity_checks, "thumbs_dark": thumbs_dark_checks}
 ONLY_PAGE = {"now_sync": now_sync_checks, "follow": follow_checks, "events": events_checks}
 # (A sprite from a picture, on its own: WEB_SMOKE_ONLY=psi_import.)
 ONLY_BROWSER["psi_import"] = psi_import_checks
