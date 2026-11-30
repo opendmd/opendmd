@@ -703,13 +703,45 @@ pub struct BeamHooks {
     /// start too late for its window waits for the next refresh).
     pub start: fn(est_us: u32, frames: u32),
     /// Pair `p` (rows `p`, `p + 16`) is drawn in `bytes` (the canvas, packed
-    /// RGB888) and `dirty` marks what of it to write.
-    pub pair: fn(p: usize, bytes: &[u8], dirty: &crate::canvas::DirtyMap),
-    /// The frame is written: `(err, waited, late)` — how late (+) or early
+    /// RGB888) and `dirty` marks what of it to write; the hook takes off
+    /// `dirty` what it wrote or keeps for later (the player clears both
+    /// rows after it). With the halves split ([`set_beam_split`]) it is
+    /// told each top row first, `psi::BEAM_TOP | p`, the bottom row then
+    /// still the frame before's and `dirty` marking the top row; it clears
+    /// what it writes then (the player leaves the marks).
+    pub pair: fn(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap),
+    /// The frame is drawn (`bytes`, `dirty` as for `pair`: what it holds
+    /// back of the bottom rows goes up now, in a second pass, or with the
+    /// next frame): `(err, waited, late)` — how late (+) or early
     /// (−) its start was for its window (µs; the next delay corrects it),
     /// the µs it waited for the scan (left out of the governor's time), and
     /// whether a pair was written past its window.
-    pub end: fn() -> (i32, u32, bool),
+    pub end: fn(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool),
+}
+
+/// `panel_split` for raced frames (`crate::scan::Split`): each pair's top
+/// row told to the hooks as soon as it is drawn. The firmware's, with the
+/// setting.
+#[cfg(not(test))]
+static BEAM_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static BEAM_SPLIT: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+}
+
+/// Tell each raced pair's top row first (`panel_split` on): the firmware.
+pub fn set_beam_split(on: bool) {
+    #[cfg(not(test))]
+    BEAM_SPLIT.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    BEAM_SPLIT.with(|a| a.store(on, Ordering::Relaxed));
+}
+
+fn beam_split() -> bool {
+    #[cfg(not(test))]
+    return BEAM_SPLIT.load(Ordering::Relaxed);
+    #[cfg(test)]
+    return BEAM_SPLIT.with(|a| a.load(Ordering::Relaxed));
 }
 
 static BEAM: std::sync::Mutex<Option<BeamHooks>> = std::sync::Mutex::new(None);
@@ -1528,6 +1560,9 @@ impl PsiFx {
             (Some(_), Some(c)) => c(),
             _ => t0,
         };
+        // With `panel_split`, each pair's top row told as it is drawn
+        // (the hooks put its bottom row up a refresh later).
+        self.scratch.set_beam_tops(hooks.is_some() && beam_split());
         let (bytes, dirty) = canvas.bytes_and_dirty_mut();
         // Only what changed is marked (the canvas holds the frame before:
         // the `Effect` contract; what differs from it is what the panel
@@ -1565,17 +1600,39 @@ impl PsiFx {
                 // drawn, then forgotten: the blit after the tick finds
                 // nothing (a mark from before, a new tint's, is written
                 // with its pair).
+                // (With the split, the top rows told first: `tops`.)
+                let mut tops = 0u32;
                 let mut tell = |p: usize, out: &[u8], a: u32, b: u32| {
                     const HALF: usize = psi::H / 2;
                     if p == psi::BEAM_START {
                         return (h.start)(est, frames);
                     }
-                    marked += if compare {
-                        mark_pair(dirty, p, a, b)
-                    } else {
-                        dirty.mark_span(p, 0, crate::canvas::WIDTH);
-                        dirty.mark_span(p + HALF, 0, crate::canvas::WIDTH);
-                        2 * crate::canvas::WIDTH as u32
+                    let w = crate::canvas::WIDTH as u32;
+                    if p & psi::BEAM_TOP != 0 {
+                        // A top row, its bottom row still the frame
+                        // before's: the hook clears what it writes.
+                        let p = p & !psi::BEAM_TOP;
+                        tops |= 1 << p;
+                        marked += if compare {
+                            mark_pair(dirty, p, a, 0)
+                        } else {
+                            dirty.mark_span(p, 0, crate::canvas::WIDTH);
+                            w
+                        };
+                        return (h.pair)(psi::BEAM_TOP | p, out, dirty);
+                    }
+                    let top = tops & (1 << p) == 0;
+                    marked += match (compare, top) {
+                        (true, _) => mark_pair(dirty, p, if top { a } else { 0 }, b),
+                        (false, true) => {
+                            dirty.mark_span(p, 0, crate::canvas::WIDTH);
+                            dirty.mark_span(p + HALF, 0, crate::canvas::WIDTH);
+                            2 * w
+                        }
+                        (false, false) => {
+                            dirty.mark_span(p + HALF, 0, crate::canvas::WIDTH);
+                            w
+                        }
                     };
                     (h.pair)(p, out, dirty);
                     dirty.clear_row(p);
@@ -1621,7 +1678,7 @@ impl PsiFx {
         #[cfg(not(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf")))]
         let _ = drawn;
         if let Some(h) = hooks {
-            return self.beam_end(h, cycle.unwrap_or(0), clock, t0, grid);
+            return self.beam_end(h, bytes, dirty, cycle.unwrap_or(0), clock, t0, grid);
         }
         let Some(c) = clock else {
             return self.delay();
@@ -1729,8 +1786,18 @@ impl PsiFx {
     /// writes, less any wait for the scan) against its refresh grid, and
     /// the delay to the next, locked onto the scan
     /// ([`crate::scan::beam_delay_us`]).
-    fn beam_end(&mut self, h: BeamHooks, cycle: u32, clock: Option<Clock>, t0: u32, grid: u32) -> Duration {
-        let (err, waited, late) = (h.end)();
+    #[allow(clippy::too_many_arguments)]
+    fn beam_end(
+        &mut self,
+        h: BeamHooks,
+        bytes: &[u8],
+        dirty: &mut crate::canvas::DirtyMap,
+        cycle: u32,
+        clock: Option<Clock>,
+        t0: u32,
+        grid: u32,
+    ) -> Duration {
+        let (err, waited, late) = (h.end)(bytes, dirty);
         let unit = crate::scan::beam_frames(grid * 1000, cycle);
         let budget = beam_budget_us(self.gov.beam_frames(unit) * cycle, cycle);
         if self.gov.note_late(late, budget) {
@@ -3355,7 +3422,7 @@ mod tests {
     }
 
     /// The panel's side: the marked pixels of rows p and p + 16 copied.
-    fn beam_pair(p: usize, bytes: &[u8], dirty: &crate::canvas::DirtyMap) {
+    fn beam_pair(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) {
         TOLD.with(|t| t.borrow_mut().push(p));
         PANEL.with(|pn| {
             let mut pn = pn.borrow_mut();
@@ -3368,7 +3435,7 @@ mod tests {
         });
     }
 
-    fn beam_end() -> (i32, u32, bool) {
+    fn beam_end(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
         (0, 0, false)
     }
 
@@ -3425,9 +3492,129 @@ mod tests {
         a_rate_formula_is_not_raced_and_keeps_its_grid();
         starfields_grid_does_not_depend_on_what_played_before();
         raced_loops_wrap_at_their_length_through_the_engine();
+        a_raced_formula_split_carries_its_bottom_rows_a_frame();
         arm_beam(false);
         set_beam(None);
         set_clock(None);
+    }
+
+    thread_local! {
+        static SPLIT: std::cell::RefCell<crate::scan::SplitRace> = const { std::cell::RefCell::new(crate::scan::SplitRace::new()) };
+    }
+
+    /// The panel's side with the halves split (`crate::scan::SplitRace`,
+    /// as the firmware's hooks): every refresh carried, the second pass
+    /// written at the end at once.
+    fn split_start(_est: u32, frames: u32) {
+        STARTS.with(|n| n.set(n.get() + 1));
+        let mode = crate::scan::race_split(true, frames, crate::scan::second_room(frames, 1_600, 0, 7_980), 7_980);
+        SPLIT.with(|s| s.borrow_mut().begin(mode));
+    }
+
+    fn copy_rows(rows: &[usize], bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) {
+        PANEL.with(|pn| {
+            let mut pn = pn.borrow_mut();
+            for &y in rows {
+                for (x0, x1) in dirty.row_spans(y) {
+                    let r = (y * psi::W + x0) * 3..(y * psi::W + x1) * 3;
+                    pn[r.clone()].copy_from_slice(&bytes[r]);
+                }
+                dirty.clear_row(y);
+            }
+        });
+    }
+
+    fn split_pair(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) {
+        TOLD.with(|t| t.borrow_mut().push(p));
+        let (k, top) = (p & !psi::BEAM_TOP, p & psi::BEAM_TOP != 0);
+        let write = SPLIT.with(|s| {
+            let mut s = s.borrow_mut();
+            if top { s.top(k, dirty) } else { s.pair(k, dirty) }
+        });
+        if write {
+            copy_rows(&[k, k + psi::H / 2], bytes, dirty);
+        }
+    }
+
+    fn split_end(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
+        SPLIT.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.second_pass() {
+                for k in 0..psi::H / 2 {
+                    s.bottoms.give(k, dirty);
+                    copy_rows(&[k + psi::H / 2], bytes, dirty);
+                }
+            }
+        });
+        (0, 0, false)
+    }
+
+    /// Racing with the halves a refresh apart (`set_beam_split`): each
+    /// pair's top row is told as soon as it is drawn, then the pair; a
+    /// frame every refresh leaves the panel's bottom half the frame
+    /// before's (the next frame's top rows carry it up), every 2nd the
+    /// second pass puts it up; nothing is left for the blit but what still
+    /// waits, which the next blit's map takes; the bytes are the frames
+    /// drawn at once. (Called by
+    /// `a_raced_formula_writes_each_pair_as_it_is_drawn`: the hooks are
+    /// the process's.)
+    fn a_raced_formula_split_carries_its_bottom_rows_a_frame() {
+        const ROAD: &str = include_str!("../../opendmd-web/formulas/endless-road.psi");
+        set_clock(Some(slow_clock));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: split_start, pair: split_pair, end: split_end }));
+        set_beam_split(true);
+        let half = psi::W * psi::H / 2 * 3;
+        for (name, src, carry) in [
+            ("Fast sweep", "smooth\nloop 1\ngray(abs(x - phase) < 0.02)", true),
+            ("Fast sweep, every 2nd", "loop 1\ngray(abs(x - phase) < 0.02)", false),
+            ("Endless road", ROAD, false),
+        ] {
+            let mut raced = Fx::parse(&path(src)).unwrap_or_else(|| panic!("{name}"));
+            let mut plain = Fx::parse(&path(src)).unwrap();
+            let (Fx::Psi(a), Fx::Psi(b)) = (&mut raced, &mut plain);
+            a.set_seed(12_345);
+            b.set_seed(12_345);
+            // (One that never repeats: its own time; its bytes are the
+            // psi tests'.)
+            let forever = a.program().forever();
+            let (mut c, mut want) = (Canvas::new(), Canvas::new());
+            let mut before = Vec::new();
+            SPLIT.with(|s| *s.borrow_mut() = crate::scan::SplitRace::new());
+            for k in 0..20u32 {
+                let t = plain.delay() * k;
+                arm_beam(false);
+                plain.frame(t, &mut want);
+                want.dirty_mut().clear();
+                arm_beam(true);
+                TOLD.with(|t| t.borrow_mut().clear());
+                raced.frame(t, &mut c);
+                assert!(forever || c.as_bytes() == want.as_bytes(), "{name} frame {k}: the bytes");
+                if k == 0 {
+                    PANEL.with(|p| p.borrow_mut().copy_from_slice(c.as_bytes()));
+                    c.dirty_mut().clear();
+                    before = c.as_bytes().to_vec();
+                    continue;
+                }
+                let told: Vec<usize> = (0..16).flat_map(|p| [psi::BEAM_TOP | p, p]).collect();
+                assert_eq!(TOLD.with(|t| t.borrow().clone()), told, "{name} frame {k}: the rows told");
+                assert!(c.dirty().is_clean(), "{name} frame {k}: left for the blit");
+                let carried = SPLIT.with(|s| s.borrow().mode()) == crate::scan::Split::Carry;
+                assert_eq!(carried, carry, "{name} frame {k}: carried");
+                PANEL.with(|p| {
+                    let p = p.borrow();
+                    assert!(p[..half] == c.as_bytes()[..half], "{name} frame {k}: the top half");
+                    let bottom = if carried { &before[half..] } else { &c.as_bytes()[half..] };
+                    assert!(p[half..] == *bottom, "{name} frame {k}: the bottom half");
+                });
+                before = c.as_bytes().to_vec();
+            }
+            // Stopped: what still waits goes to the next blit's map.
+            SPLIT.with(|s| s.borrow_mut().bottoms.give_all(c.dirty_mut()));
+            let (bytes, dirty) = c.bytes_and_dirty_mut();
+            copy_rows(&(0..psi::H).collect::<Vec<_>>(), bytes, dirty);
+            assert!(PANEL.with(|p| p.borrow().as_slice() == c.as_bytes()), "{name}: the panel after the stop");
+        }
+        set_beam_split(false);
     }
 
     fn raced_level(fx: &Fx) -> u32 {
@@ -3441,7 +3628,7 @@ mod tests {
 
     /// The panel's end of a raced frame whose first frames after an open
     /// come in late (cold caches): `COLD` of them.
-    fn beam_end_cold() -> (i32, u32, bool) {
+    fn beam_end_cold(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
         let late = COLD.with(|c| {
             let n = c.get();
             c.set(n.saturating_sub(1));
