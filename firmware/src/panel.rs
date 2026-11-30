@@ -372,6 +372,27 @@ impl Panel {
         }
     }
 
+    /// A raced Formula's second pass (`panel_split`, every 2nd refresh or
+    /// slower): the bursts due now, between frames, from `canvas` (the
+    /// one the Formula draws into); how long until the next (`None`:
+    /// nothing left). The loop runs it in its sleep, so the pass never
+    /// takes from a frame's time.
+    pub fn beam_pass(&mut self, canvas: &mut Canvas) -> Option<Duration> {
+        let (bytes, dirty) = canvas.bytes_and_dirty_mut();
+        beam::pass_step(bytes, dirty).map(|us| Duration::from_micros(u64::from(us)))
+    }
+
+    /// A raced Formula's bottom rows wait (for its next frame or the pass).
+    pub fn beam_waiting(&self) -> bool {
+        beam::waiting()
+    }
+
+    /// Send the next `n` raced frames whole: work is coming that rows
+    /// left waiting would collide with (a settings write, a turn's end).
+    pub fn beam_whole_next(&mut self, n: u32) {
+        beam::whole_next(n);
+    }
+
     /// Push what changed on the canvas into the panel's DMA buffer, then
     /// forget it: only the pixels the canvas's [`DirtyMap`] marks are sent,
     /// row by row, one span at a time.
@@ -1269,7 +1290,25 @@ mod beam {
         r.pair(&mut io, p, bytes, dirty);
     }
 
-    /// `fx_psi::BeamHooks::end`: the frame drawn, its second pass if any.
+    /// The second pass's bursts due now ([`Racer::pass_step`]); µs to the
+    /// next (`None`: no pass, or done).
+    pub(super) fn pass_step(bytes: &[u8], dirty: &mut DirtyMap) -> Option<u32> {
+        let (r, mut io) = state();
+        r.pass_step(&mut io, bytes, dirty)
+    }
+
+    /// Bottom rows wait (for the next frame or the pass).
+    pub(super) fn waiting() -> bool {
+        state().0.waiting_any()
+    }
+
+    /// The next `n` raced frames whole ([`Racer::whole_next`]).
+    pub(super) fn whole_next(n: u32) {
+        state().0.whole_next(n);
+    }
+
+    /// `fx_psi::BeamHooks::end`: the frame drawn (its second pass, if any,
+    /// runs between frames: [`pass_step`]).
     pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool) {
         let (r, mut io) = state();
         r.end(&mut io, bytes, dirty)

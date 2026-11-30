@@ -551,6 +551,10 @@ fn seed_on_screen(eng: &opendmd_core::engine::Engine) -> Option<i32> {
 /// bottom rows were last put up for (`Panel::beam_settle`): once a turn.
 static SETTLED_TURN: AtomicU32 = AtomicU32::new(0);
 
+/// A raced Formula's frames this close to its turn's end go whole
+/// (`Panel::beam_whole_next`): the next file's open finds nothing waiting.
+const TURN_WHOLE: Duration = Duration::from_millis(50);
+
 /// Racing the beam: may this tick's Formula frame write
 /// its pairs as it draws them? Not with the panel dark, under the glow or
 /// a formula look, nor while a transition runs. (Out of line: once a tick,
@@ -2394,6 +2398,10 @@ fn main() -> Result<()> {
         // blit): a raced Formula's bottom rows waiting for its next frame
         // go up first, paced within a refresh. Once a turn's end (a kept
         // file's end stays in the past, a lingering one's frames go on).
+        // Its last frames before go whole (nothing left waiting at the end).
+        if eng.turn_end().is_some_and(|e| !off && e > tick_now && e <= tick_now + TURN_WHOLE) {
+            panel.beam_whole_next(1);
+        }
         if let Some(end) = eng.turn_end().filter(|&e| !off && e <= tick_now && !eng.is_lingering()) {
             let key = end.as_millis() as u32 | 1;
             if SETTLED_TURN.swap(key, Ordering::Relaxed) != key {
@@ -2498,11 +2506,14 @@ fn main() -> Result<()> {
                     engine: true,
                     last_frame: last_frame_at,
                 };
-                if unsaved && save_hold.due(epoch.elapsed(), display, true) {
-                    // (The write stalls the loop: a raced Formula's bottom
-                    // rows waiting for the next frame go up first.)
-                    let left = us(next_frame_at.saturating_sub(epoch.elapsed()));
-                    panel.beam_settle(eng.display_mut(&mut canvas), Budget::frame(left), true);
+                // (The write stalls the loop. With a raced Formula's bottom
+                // rows waiting, for its next frame or its second pass,
+                // its next frame goes whole first and the write waits for
+                // it: nothing waits then, as with the split off.)
+                let beam_waits = unsaved && panel.beam_waiting();
+                if beam_waits && save_hold.due(epoch.elapsed(), display, true) {
+                    panel.beam_whole_next(1);
+                } else if unsaved && save_hold.due(epoch.elapsed(), display, true) {
                     let t = uclock::now_us();
                     flush_settings(&mut nvs_config, &settings, &mut unsaved);
                     save_hold.written();
@@ -2848,6 +2859,16 @@ fn main() -> Result<()> {
         // (On time: `wake`. Before road-cost a whole-tick `thread::sleep`,
         // ~0.9 ms late on average; and of `sleep_for` from here unless the
         // next file had been stepped ahead, so publishing came on top.)
+        // A raced Formula's second pass (`panel_split`): its bursts in
+        // this sleep, never past its end (what is left then goes up with
+        // the next frame).
+        while let Some(w) = panel.beam_pass(&mut canvas) {
+            let at = uclock::after(uclock::now_us(), w);
+            if at >= planned {
+                break;
+            }
+            wake::sleep_until(waker.as_ref(), at);
+        }
         wake::sleep_until(waker.as_ref(), planned);
         woke = uclock::now_us();
         wake_us = uclock::span(planned, woke);

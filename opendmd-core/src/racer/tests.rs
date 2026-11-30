@@ -214,6 +214,30 @@ impl Player {
         mode
     }
 
+    /// Between frames, as the firmware's loop: `post` µs of its own work
+    /// after the frame, then asleep until the next frame's wake, woken
+    /// (late by up to the sim's jitter) for the second pass's bursts
+    /// ([`Racer::pass_step`]) that come before it.
+    fn between(&mut self, sim: &mut Sim, racer: &mut Racer, post: u32) {
+        sim.t += u64::from(post);
+        let from = sim.t;
+        while sim.t < self.wake {
+            let Some(w) = racer.pass_step(sim, &self.bytes, &mut self.dirty) else {
+                break;
+            };
+            let late = sim.rnd(sim.jitter + 1);
+            let at = sim.t + u64::from(w) + u64::from(late);
+            if at >= self.wake {
+                break;
+            }
+            sim.t = at;
+        }
+        assert!(self.dirty.is_clean(), "left for the blit between frames");
+        // A burst may only run a little past the wake (its spin and writes).
+        let over = sim.t.saturating_sub(self.wake.max(from));
+        assert!(over <= u64::from(PASS_SPIN_US) + 1_000 + 16 * 70, "the pass ran {over} us past the next frame's wake");
+    }
+
     /// A blit of what the map marks (a GIF's frame, the flush's): each row
     /// written as the scan leaves its pair (not the racer's: not judged).
     fn blit(&mut self, sim: &mut Sim) {
@@ -267,9 +291,13 @@ fn the_racer_puts_the_bottom_half_up_a_refresh_after_the_top() {
         for (i, &(frames, last)) in plan.iter().enumerate() {
             let n = i as u32 + 1;
             modes.push(pl.frame(&mut sim, &mut r, n, frames, last, 300, split, &mut |_, _| (0, WIDTH)));
+            pl.between(&mut sim, &mut r, 400);
         }
         let stats = r.stats;
         assert_eq!(stats.late_pairs.load(Relaxed) + stats.split_late.load(Relaxed), 0, "{split}: late");
+        assert_eq!(stats.pass_missed.load(Relaxed), 0, "{split}: a pass not done by the next frame");
+        assert_eq!(stats.late_starts.load(Relaxed), 0, "{split}: a late start");
+        assert_eq!(stats.late_after_pass.load(Relaxed), 0);
         assert_eq!(sim.under_scan(), 0, "{split}: written under the scan");
         assert_eq!(sim.backwards, 0);
         // Which refresh first shows frame n on row y.
@@ -343,6 +371,10 @@ fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
                     }
                 };
                 pl.frame(&mut sim, &mut r, n, frames, last, pre, split, &mut span);
+                // The loop's own work after the frame: now and then a long
+                // one (a settings write) that the pass must not outlast.
+                let post = if sim.rnd(10) == 0 { sim.rnd(20_000) } else { sim.rnd(1_500) };
+                pl.between(&mut sim, &mut r, post);
                 frames_run += 1;
             }
             match sim.rnd(5) {
@@ -389,4 +421,37 @@ fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
         assert!(under <= late, "seed {seed}: {under} writes under the scan, {late} counted late");
     }
     assert!(frames_run > 1_000, "only {frames_run} frames");
+}
+
+/// The loop's work coming (a settings write, a turn's end):
+/// `whole_next` sends the next frame whole, so nothing waits after it
+/// (no rows carried, no pass), counted; the frame after splits again.
+#[test]
+fn a_frame_sent_whole_for_the_loop_leaves_nothing_waiting() {
+    for (frames, mode) in [(1, Split::Carry), (2, Split::Second)] {
+        let mut sim = Sim::new(300, 5);
+        let mut r = racer(true);
+        let mut pl = Player::new(sim.t + 500);
+        let mut n = 0;
+        let mut run = |pl: &mut Player, sim: &mut Sim, r: &mut Racer| {
+            n += 1;
+            let m = pl.frame(sim, r, n, frames, 1_600, 300, true, &mut |_, _| (0, WIDTH));
+            (m, r.waiting_any() || r.pass_pending())
+        };
+        for _ in 0..12 {
+            let (m, _) = run(&mut pl, &mut sim, &mut r);
+            pl.between(&mut sim, &mut r, 300);
+            let _ = m;
+        }
+        assert_eq!(run(&mut pl, &mut sim, &mut r).0, mode);
+        r.whole_next(1);
+        pl.between(&mut sim, &mut r, 300);
+        let (m, waiting) = run(&mut pl, &mut sim, &mut r);
+        assert_eq!((m, waiting), (Split::Heavy, false), "{frames}: the frame before the work");
+        assert_eq!(r.stats.whole_for_loop.load(Relaxed), 1);
+        pl.between(&mut sim, &mut r, 20_000);
+        let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+        assert!(sim.panel == canvas, "{frames}: the panel the canvas through the work");
+        assert_eq!(run(&mut pl, &mut sim, &mut r).0, mode, "{frames}: split again after");
+    }
 }

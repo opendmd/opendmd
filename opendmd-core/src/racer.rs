@@ -49,6 +49,10 @@ pub const MARGIN_US: u32 = 30;
 pub const SECOND_IN: u32 = 8;
 pub const SECOND_OUT: u32 = 64;
 
+/// [`Racer::pass_step`] spins for a burst due within this (µs) rather
+/// than have the loop sleep and wake for it.
+pub const PASS_SPIN_US: u32 = 400;
+
 /// A pair whose top row and waiting bottom row together mark this many
 /// pixels or more goes up whole ([`Racer::pair`]): one
 /// `hub75_draw_row_pair` (~74 µs) costs less than their spans (~0.5 µs a
@@ -81,6 +85,15 @@ pub struct BeamStats {
     pub pass_write_us: AtomicU32,
     pub spin_us: AtomicU32,
     pub flushes: AtomicU32,
+    /// Bottom rows a second pass had not written when the next frame
+    /// began (they went up with its pairs, a refresh or more late).
+    pub pass_missed: AtomicU32,
+    /// Frames sent whole for the loop's sake (a settings write, a turn's
+    /// end coming: [`Racer::whole_next`]).
+    pub whole_for_loop: AtomicU32,
+    /// Starts past their window's late edge right after a frame with a
+    /// second pass (what a pass running over would cause).
+    pub late_after_pass: AtomicU32,
 }
 
 impl Default for BeamStats {
@@ -116,6 +129,9 @@ impl BeamStats {
             pass_write_us: AtomicU32::new(0),
             spin_us: AtomicU32::new(0),
             flushes: AtomicU32::new(0),
+            pass_missed: AtomicU32::new(0),
+            whole_for_loop: AtomicU32::new(0),
+            late_after_pass: AtomicU32::new(0),
         }
     }
 
@@ -125,7 +141,7 @@ impl BeamStats {
     pub fn json(&self) -> String {
         let l = |a: &AtomicU32| a.load(Relaxed);
         format!(
-            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{}}}}}"#,
+            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{}}}}}"#,
             l(&self.frames),
             l(&self.late_frames),
             l(&self.late_pairs),
@@ -150,6 +166,9 @@ impl BeamStats {
             l(&self.pass_write_us),
             l(&self.spin_us),
             l(&self.flushes),
+            l(&self.pass_missed),
+            l(&self.whole_for_loop),
+            l(&self.late_after_pass),
         )
     }
 }
@@ -222,9 +241,16 @@ pub struct Racer {
     split: bool,
     race: SplitRace,
     hyst: Hysteresis,
-    /// The clock when bottom rows were last left waiting for the next
-    /// frame ([`Split::Carry`]).
+    /// The clock when bottom rows were last left waiting (for the next
+    /// frame, or the pass).
     kept_at: u32,
+    /// The second pass still to run ([`Racer::pass_step`]): the frame's
+    /// beam.
+    pass: Option<Beam>,
+    /// The last frame had a second pass.
+    passed: bool,
+    /// Frames still to send whole for the loop ([`Racer::whole_next`]).
+    whole: u32,
 }
 
 impl Racer {
@@ -240,6 +266,9 @@ impl Racer {
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
             kept_at: 0,
+            pass: None,
+            passed: false,
+            whole: 0,
         }
     }
 
@@ -253,6 +282,9 @@ impl Racer {
         self.last_us = 0;
         self.race = SplitRace::new();
         self.hyst = Hysteresis::default();
+        self.pass = None;
+        self.passed = false;
+        self.whole = 0;
     }
 
     pub fn set_tinted(&mut self, tinted: bool) {
@@ -300,14 +332,31 @@ impl Racer {
             return false;
         }
         self.race.bottoms.give_all(dirty);
+        self.pass = None;
         self.stats.flushes.fetch_add(1, Relaxed);
         true
+    }
+
+    /// Bottom rows wait (for the next frame or the pass).
+    pub fn waiting_any(&self) -> bool {
+        !self.race.bottoms.is_empty()
+    }
+
+    /// Send the next `n` raced frames whole (nothing left waiting after
+    /// them): the loop has work coming that a pass or rows carried to the
+    /// next frame would collide with (a settings write, a turn's end).
+    pub fn whole_next(&mut self, n: u32) {
+        self.whole = self.whole.max(n);
     }
 
     /// `fx_psi::BeamHooks::begin`: can this frame be raced (the scan
     /// read)? The refresh (µs).
     pub fn begin<I: RaceIo>(&mut self, io: &mut I) -> Option<u32> {
         self.frame = None;
+        // A pass not done by now: its rows go up with this frame's pairs.
+        if self.pass.take().is_some() {
+            self.stats.pass_missed.fetch_add(self.race.bottoms.mask().count_ones(), Relaxed);
+        }
         // (Not split until `start` plans it: a frame that is not raced
         // after all sends its pairs whole, what waited with them.)
         self.race.begin(Split::Off);
@@ -360,13 +409,24 @@ impl Racer {
         // the next refresh (its start was late: the next one's may be too).
         let room = frames >= 2 && !plan.retarget && second_room(frames, last, pre_us, self.cycle());
         let second = frames >= 2 && self.split && self.hyst.next(room);
-        let mode = race_split(self.split, frames, second, self.cycle());
+        let mut mode = race_split(self.split, frames, second, self.cycle());
+        // Sent whole for the loop's work coming (it would have split).
+        let forced = self.whole > 0 && matches!(mode, Split::Carry | Split::Second);
+        self.whole = self.whole.saturating_sub(1);
+        if forced {
+            self.stats.whole_for_loop.fetch_add(1, Relaxed);
+            mode = Split::Heavy;
+        }
+        if plan.late_by > 0 && self.passed {
+            self.stats.late_after_pass.fetch_add(1, Relaxed);
+        }
+        self.passed = false;
         self.race.begin(mode);
         let count = match mode {
             Split::Carry => Some(&self.stats.carried),
             Split::Second => Some(&self.stats.second),
-            Split::Heavy => Some(&self.stats.heavy),
-            Split::Off => None,
+            Split::Heavy if !forced => Some(&self.stats.heavy),
+            _ => None,
         };
         if let Some(c) = count {
             c.fetch_add(1, Relaxed);
@@ -462,21 +522,28 @@ impl Racer {
         stats.pair_us.fetch_add(io.now_us().wrapping_sub(t), Relaxed);
     }
 
+    /// The second pass is still to run ([`Racer::pass_step`]).
+    pub fn pass_pending(&self) -> bool {
+        self.pass.is_some()
+    }
+
     /// [`Split::Second`]: the frame's bottom rows, a refresh after its top
     /// rows, in bursts as the scan leaves their pairs in the frame's
-    /// refresh ([`Beam::burst`]): a sleep of whole ticks (never past the
-    /// burst's start), then a spin on the scan for the rest. Returns the
-    /// µs waited. Twice a frame or so: out of line.
-    #[inline(never)]
-    fn second_pass<I: RaceIo>(&mut self, io: &mut I, beam: &Beam, bytes: &[u8], dirty: &mut DirtyMap) -> u32 {
+    /// refresh ([`Beam::burst`]). Run by the loop while it sleeps between
+    /// frames, never inside a frame: writes the bursts due now (a spin of
+    /// up to [`PASS_SPIN_US`] for one about to be) and says how long until
+    /// the next (µs; `None`: the pass is done, or there is none). The
+    /// next frame's start ends it ([`Racer::begin`]): what is left goes up
+    /// with that frame's pairs.
+    pub fn pass_step<I: RaceIo>(&mut self, io: &mut I, bytes: &[u8], dirty: &mut DirtyMap) -> Option<u32> {
+        let beam = self.pass?;
         let t0 = io.now_us();
         let next = beam.next();
         let write = self.write_budget();
-        let mut waited = 0;
-        let mut wrote = 0;
+        let mut out = None;
         while !self.race.bottoms.is_empty() {
             let Some(now) = io.read_scan() else {
-                // (The scan lost: the rest with the blit after the tick.)
+                // (The scan lost: the rest with the next blit.)
                 self.race.bottoms.give_all(dirty);
                 break;
             };
@@ -484,18 +551,17 @@ impl Racer {
             if group == 0 {
                 break;
             }
-            let last = 15 - group.leading_zeros() as usize;
-            let w0 = io.now_us();
-            if w >= 1_000 {
-                io.sleep_ticks(w / 1_000);
+            if w > PASS_SPIN_US {
+                out = Some(w);
+                break;
             }
+            let last = 15 - group.leading_zeros() as usize;
             let s0 = io.now_us();
-            while io.read_scan().is_some_and(|r| next.wait(last, r) > 0) && io.now_us().wrapping_sub(w0) < w + 1_000 {
+            while io.read_scan().is_some_and(|r| next.wait(last, r) > 0) && io.now_us().wrapping_sub(s0) < w + 1_000 {
                 io.spin();
             }
             let s1 = io.now_us();
             self.stats.spin_us.fetch_add(s1.wrapping_sub(s0), Relaxed);
-            waited += s1.wrapping_sub(w0);
             self.stats.bursts.fetch_add(1, Relaxed);
             for k in (0..PAIRS).filter(|k| group & (1 << k) != 0) {
                 self.race.bottoms.give(k, dirty);
@@ -505,21 +571,25 @@ impl Racer {
                     self.stats.split_late.fetch_add(1, Relaxed);
                 }
             }
-            wrote += io.now_us().wrapping_sub(s1);
+            self.stats.pass_write_us.fetch_add(io.now_us().wrapping_sub(s1), Relaxed);
         }
         self.stats.pass_us.fetch_add(io.now_us().wrapping_sub(t0), Relaxed);
-        self.stats.pass_write_us.fetch_add(wrote, Relaxed);
-        waited
+        if out.is_none() {
+            self.pass = None;
+        }
+        out
     }
 
     /// `fx_psi::BeamHooks::end`: the frame drawn; its second pass if it
     /// has one. `(err, waited, late)`.
-    pub fn end<I: RaceIo>(&mut self, io: &mut I, bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool) {
-        let Some(mut f) = self.frame.take() else {
+    pub fn end<I: RaceIo>(&mut self, io: &mut I, _bytes: &[u8], _dirty: &mut DirtyMap) -> (i32, u32, bool) {
+        let Some(f) = self.frame.take() else {
             return (0, 0, false);
         };
+        // (The pass runs between frames: `pass_step`.)
         if self.race.second_pass() {
-            f.waited += self.second_pass(io, &f.beam, bytes, dirty);
+            self.pass = Some(f.beam);
+            self.passed = true;
         }
         if !self.race.bottoms.is_empty() {
             self.kept_at = io.now_us();

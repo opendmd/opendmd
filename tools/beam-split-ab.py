@@ -27,7 +27,13 @@ burst) for off and on, and PASS/FAIL per criterion:
   not above the baseline's (+0.001); `pair_us` and `write_us` per frame
   within +0.5 ms of it; deadline misses no worse (+2); `unread` 0;
 - `flushes`: once per stop or pause at most (the settings save, the pause,
-  the skip: 3), at least once where rows wait (`smooth`).
+  the skip: 3), at least once where rows wait (`smooth`);
+- `pass_missed` 0 (a second pass never outlasts its frame gap) and
+  `late_after_pass` 0 (no start late right after a pass).
+
+The table also has the deadline misses by cause (`c_*`) and lateness
+bucket (`l_*`), off and on, and the run's misses from `misses.recent` (the
+last 8: late_ms, cause, decode, settings, wake, advance_us, step_us).
 
 The Formulas: `smooth` and `fps50` are the tutorial's Fast sweep (128 px/s),
 with and without `smooth`, the latter twice (`formula_jit` off and on);
@@ -65,7 +71,11 @@ FORMULAS = {
 }
 
 BEAM = ["frames", "late_frames", "late_pairs", "late_starts", "retargets", "waits", "pair_us", "write_us", "unread"]
-SPLIT = ["carried", "second", "heavy", "whole_pairs", "bursts", "late", "pass_us", "pass_write_us", "spin_us", "flushes"]
+SPLIT = ["carried", "second", "heavy", "whole_pairs", "bursts", "late", "pass_us", "pass_write_us", "spin_us", "flushes",
+         "pass_missed", "whole_for_loop", "late_after_pass"]
+# `misses.by_cause` and `misses.late_ms`: per cause and lateness bucket, off and on.
+CAUSES = ["open", "read", "decode", "blit", "log", "other", "wake", "settings", "transition"]
+BUCKETS = ["<5", "<20", "<50", "<100", "<250", "<500", ">=500"]
 
 
 class Device:
@@ -108,6 +118,10 @@ def snap(s):
     out = {k: beam.get(k, 0) for k in BEAM}
     out |= {"s_" + k: split.get(k, 0) for k in SPLIT}
     out["misses"] = s.get("deadline_misses") or 0
+    m = s.get("misses") or {}
+    out |= {"c_" + k: (m.get("by_cause") or {}).get(k, 0) for k in CAUSES}
+    out |= {"l_" + k: (m.get("late_ms") or {}).get(k, 0) for k in BUCKETS}
+    out["recent"] = [json.dumps(r, sort_keys=True) for r in (m.get("recent") or [])]
     out["paused"] = bool(s.get("paused"))
     f = (s.get("now_playing") or {}).get("formula") or {}
     out["refreshes"] = f.get("refreshes")
@@ -149,6 +163,8 @@ def phase(dev, path, split_on, jit, seconds, settle, dwell):
     time.sleep(2)
     b = snap(dev.status())
     d = delta(a, mid)
+    # The misses of this run among the last 8 recorded.
+    d["recent"] = [json.loads(r) for r in mid["recent"] if r not in a["recent"]]
     d["s_flushes"] = delta(a, b)["s_flushes"]
     d["events"] = events
     d["refreshes"] = mid["refreshes"]
@@ -191,6 +207,8 @@ def judge(name, want, off, on):
         check(f"{k}/frame within +0.5 ms", b <= a + 500, f"off {a:.0f}, on {b:.0f}")
     check("deadline misses no worse", on["misses"] <= off["misses"] + 2, f"off {off['misses']}, on {on['misses']}")
     check("unread 0", on["unread"] == 0 and off["unread"] == 0, f"off {off['unread']}, on {on['unread']}")
+    check("no second pass outlasting its frame gap", on["s_pass_missed"] == 0, f"{on['s_pass_missed']} rows")
+    check("no late start after a pass", on["s_late_after_pass"] == 0, str(on["s_late_after_pass"]))
     fl = on["s_flushes"]
     lo = 1 if want == "carried" else 0
     check("flushes once per stop/pause at most", lo <= fl <= on["events"], f"{fl} for {on['events']} events")
@@ -245,10 +263,15 @@ def main():
             rows = judge(n, want, off, on)
             results[n] = {"off": off, "on": on, "checks": rows}
             print(f"\n== {n} (refreshes {on['refreshes']}, frame_us {on['frame_us']})")
-            keys = ["frames"] + [k for k in BEAM if k != "frames"] + ["misses"] + ["s_" + k for k in SPLIT]
+            keys = (["frames"] + [k for k in BEAM if k != "frames"] + ["misses"] + ["s_" + k for k in SPLIT]
+                    + ["c_" + k for k in CAUSES] + ["l_" + k for k in BUCKETS])
             print(f"   {'counter':<18}{'off':>12}{'on':>12}{'off/frame':>12}{'on/frame':>12}")
             for k in keys:
                 print(f"   {k:<18}{off[k]:>12}{on[k]:>12}{per(off, k):>12.4f}{per(on, k):>12.4f}")
+            for side, d in (("off", off), ("on", on)):
+                for r in d.get("recent", []):
+                    keep = {k: r.get(k) for k in ("late_ms", "cause", "decode", "settings", "wake", "log", "other", "blit", "advance_us", "step_us", "at_s")}
+                    print(f"   miss ({side}): {keep}")
             for what, v, detail in rows:
                 print(f"   {v}  {what}: {detail}")
                 ok &= v == "PASS"
