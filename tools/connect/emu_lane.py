@@ -413,14 +413,18 @@ class Lane:
             self.expect(stat and "now_playing" in stat and stat.get("id") is not None and "heap" not in stat, "watched: status comes", json.dumps(stat)[:300])
             self.report["status_bytes"] = len(json.dumps(stat))
 
-            async def cmd(c, a_=None, ctl=None, timeout=120):
+            async def cmd(c, a_=None, ctl=None, timeout=120, rate_unnumbered=False):
+                # `rate_unnumbered`: the panel's own command rate, met before
+                # the signature is checked, is acked with no `n`: taken as
+                # this command's answer (so it is not left in the inbox for
+                # a later wait to take).
                 ctl = ctl or a
                 if c == "play":
                     self._play_mark = self.emu.mark()
                 f = ctl.frame(c, a_)
                 await ctl.send(f)
                 n = odc.loads(f[odc.COMMAND_HEAD:])["n"]
-                return await ctl.until("ack", lambda m: m.get("n") == n, timeout=timeout)
+                return await ctl.until("ack", lambda m: m.get("n") == n or (rate_unnumbered and "n" not in m and m.get("err") == "rate"), timeout=timeout)
 
             self._cmd = cmd
 
@@ -1952,11 +1956,11 @@ class Lane:
                 # A legitimate command from the lane's controller (a third
                 # key), sent again on the panel's own `rate` as a page does.
                 # (The panel's own command rate, met before the command's
-                # signature is checked, is acked with no `n`: so a short wait
-                # for this command's ack, and again, as a page does.)
+                # signature is checked, is acked with no `n`: taken as its
+                # answer, and again, as a page does.)
                 r = None
                 for _ in range(10):
-                    r = await cmd("controllers", timeout=3)
+                    r = await cmd("controllers", timeout=10, rate_unnumbered=True)
                     if r and r.get("err") != "rate":
                         break
                     await asyncio.sleep(0.3)
@@ -2010,8 +2014,17 @@ class Lane:
         await asyncio.sleep(2.5)
         s_, p_, e_ = self.published("tunnel")
         self._restart_add = (s_, p_)
-        r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 80), 1)
-        r1 = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, 2)
+        # (`busy` while the player's read-ahead holds the heap under the
+        # verify's line, `rate` within the card-read rate: again, as a page
+        # does.)
+        n_ = 0
+        for _ in range(10):
+            n_ += 1
+            r = await self.as_d("formula-add", self.add_args("tunnel", s_, p_, e_, 80), n_)
+            if not (r and r.get("err") in ("busy", "rate")):
+                break
+            await asyncio.sleep(3)
+        r1 = await self.as_d("formula-part", {"id": 80, "off": 0, "data": odc.b64url((s_ + p_)[:odc.ADD_MAX_PART])}, n_ + 1)
         part = await self._status_code("/formulas/.add-80.psi.part")
         self.expect(r and (r.get("r") or {}).get("next") == 0 and r1 and r1.get("ok") and part == 200, "an add begun just before the restart (a part in)", f"{json.dumps(r)} {json.dumps(r1)} part {part}")
 
