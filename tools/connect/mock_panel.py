@@ -102,6 +102,10 @@ class Panel:
         self.files: dict[str, tuple[bytes, bytes]] = {}
         self.add: dict | None = None
         self.add_started: list[float] = []
+        # The card-read rate (fadd::ADD_EVERY: one directory pass for an add
+        # per key in this many s), None: not kept (the round trip's default).
+        self.add_every: float | None = None
+        self.add_reads: dict[bytes, float] = {}
 
     async def register(self, http: aiohttp.ClientSession):
         async with http.post(f"{self.server}/v1/register", data=f'{{"v":{odc.VERSION},"secret_hash":"{odc.sha256(self.secret).hex()}"}}') as r:
@@ -131,8 +135,11 @@ class Panel:
             if h["next"] == a["src_size"] + a["psb_size"]:
                 return self.land()
             return {"next": h["next"]}
+        if self.add_every is not None and time.monotonic() - self.add_reads.get(k, -1e9) < self.add_every:
+            raise odc.Bad("rate")
         if h and h["k"] != k and not h.get("landed") and time.monotonic() - h["at"] < 600:
             raise odc.Bad("busy")
+        self.add_reads[k] = time.monotonic()
         target = None
         for st in [a["stem"]] + [f"{a['stem'][:38]}-{i}" for i in range(2, 10)]:
             if st in self.files:

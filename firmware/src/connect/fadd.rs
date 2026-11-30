@@ -272,6 +272,7 @@ static VERIFIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 static GAVE_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Gallery verifies run since boot (the emulator lane's flood count).
+#[cfg(feature = "connect-test")]
 pub fn verifies() -> u32 {
     VERIFIES.load(std::sync::atomic::Ordering::Relaxed)
 }
