@@ -155,6 +155,8 @@ export function picker(names, label, v, set) {
 }
 // What it is, from info(): its loop, the clock, its cost on the panel.
 const cost = (us) => (us <= 5000 ? 'light' : us <= 8000 ? 'medium' : 'heavy');
+// Within 15 % under the next rating's edge it says so (the estimate may read that much low on the panel).
+const near = (us) => (us > 4250 && us <= 5000 ? ', close to medium' : us > 6800 && us <= 8000 ? ', close to heavy' : '');
 // Its µs a frame on the panel: with the JIT where its kernel takes it (i[15]: then the tier counts it), else the VM's;
 // with its still cache (i[11], i[14] on the VM) unless it draws over a GIF (a look: i[13], i[6] on the VM, no cache).
 export const est = (i) => (i[15] === 0 ? (i[5] & 32 ? i[6] : i[14] ?? i[6]) : i[5] & 32 ? i[13] ?? i[6] : i[11] ?? i[6]);
@@ -180,7 +182,7 @@ export function tier(i, hz) {
   return `${s[0].toUpperCase()}${s.slice(1)} (${per(n)})${k ? `: ${why} starts it at ${nth(n << k)} (${per(n << k)}), faster once it can` : down ? `: ${why} opens it at this rate` : ''}`;
 }
 // (`look`: it has a look line, and as the panel's look follows the GIF's frames.)
-export const about = (i, hz, look) => i.length ? [i[5] & 8 && (i[4] ? `Loops every ${i[4] / 1000} s` : 'Goes on without repeating'), i[5] & 8 && (i[5] & 32 ? i[10] && 'Its rate line is unused over a GIF' : tier(i, hz) + (look && i[10] ? '; as a look, over GIFs, its rate line is unused' : '')), i[5] & 16 && 'Follows the clock', !(i[5] & 24) && 'Still', i[8] && `Draws ${i[9]} lines and dots a frame`, `${refused(i) ? 'too heavy' : cost(est(i))} for the panel`].filter(Boolean).join(' · ') : '';
+export const about = (i, hz, look) => i.length ? [i[5] & 8 && (i[4] ? `Loops every ${i[4] / 1000} s` : 'Goes on without repeating'), i[5] & 8 && (i[5] & 32 ? i[10] && 'Its rate line is unused over a GIF' : tier(i, hz) + (look && i[10] ? '; as a look, over GIFs, its rate line is unused' : '')), i[5] & 16 && 'Follows the clock', !(i[5] & 24) && 'Still', i[8] && `Draws ${i[9]} lines and dots a frame`, refused(i) ? 'too heavy for the panel' : `${cost(est(i))} for the panel${near(est(i))}`].filter(Boolean).join(' · ') : '';
 export const TIP = (i) => `${i[0]} steps, about ${ms(est(i))} ms a frame on the panel${vmEst(i) > est(i) ? `, ${ms(vmEst(i))} the slow way` : ''} (light: under 5 ms; medium: under 8)${refused(i) ? `; too heavy for the panel: ${ms(i[6])} ms the slow way, over its ${i[16] / 1000}` : ''}`;
 // The editor's sentence for one the panel refuses (docs/guide/editor.md: its faster path, the slow way).
 export const TOO_HEAVY = (i) => `Too heavy for the panel: drawn the slow way, it would take about ${Math.ceil(i[6] / 1000)} ms a frame, and the panel allows ${i[16] / 1000}${i[5] & 32 ? ' over GIFs' : ' (12 over GIFs)'}`;
