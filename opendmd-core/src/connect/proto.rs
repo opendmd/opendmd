@@ -1526,6 +1526,11 @@ mod tests {
         assert_eq!(r.retry_ms(t(1000)), 4000, "its wait");
         assert_eq!(ack_err(&[1; 8], Some(3), Refusal::RateFor(4000)), r#"{"t":"ack","k":"0101010101010101","n":3,"err":"rate","retry_ms":4000}"#);
         assert_eq!(ack_err(&[1; 8], None, Refusal::QuotaOf(Why::Names)), r#"{"t":"ack","k":"0101010101010101","err":"quota","why":"names"}"#);
+        // (The largest refusal, with its additive field and the largest `n`,
+        // stays well inside an ack's overhead: nothing a result's room counts on.)
+        for e in [Refusal::RateFor(u32::MAX), Refusal::QuotaOf(Why::PanelDay)] {
+            assert!(ack_err(&[0xff; 8], Some(MAX_N), e).len() < ACK_OVERHEAD, "{e:?}");
+        }
         r.answered(Some("b"), t(1000));
         // The listing's next pages are free, up to 8 in all, but only with
         // the `next` it gave.

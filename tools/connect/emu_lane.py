@@ -1951,10 +1951,13 @@ class Lane:
             if time.time() >= next_legit:
                 # A legitimate command from the lane's controller (a third
                 # key), sent again on the panel's own `rate` as a page does.
+                # (The panel's own command rate, met before the command's
+                # signature is checked, is acked with no `n`: so a short wait
+                # for this command's ack, and again, as a page does.)
                 r = None
                 for _ in range(10):
-                    r = await cmd("controllers")
-                    if not (r and r.get("err") == "rate"):
+                    r = await cmd("controllers", timeout=3)
+                    if r and r.get("err") != "rate":
                         break
                     await asyncio.sleep(0.3)
                 done.append(r)
