@@ -30,13 +30,18 @@ says which limit it likely is. A Formula over the panel's limits (neon-city's
 source is over 16,384 bytes) is skipped unless --force-too-big, which
 expects `too-big`.
 
-The controller is removed at the end whatever happens (Ctrl-C included):
-`DELETE /api/connect/controllers/<k>` on the LAN, as the device probes do.
-Nothing secret is printed: not the pairing secret, the controller's key,
-or the API key.
+The controller is removed at the end whatever happens (Ctrl-C, SIGTERM and
+SIGHUP included): `DELETE /api/connect/controllers/<k>` on the LAN, as the
+device probes do, tried 4 times (0.5, 1, 2 s apart) until `GET
+/api/connect` no longer lists it. If it is still there the run exits 2
+and prints how to remove it by hand (the curl, the API key as
+$OPENDMD_API_KEY only; the web app's Settings > Remote control). Nothing
+secret is printed: not the pairing secret, the controller's key, or the
+API key.
 
-Exit status: 0 everything asked passed; 1 a FAIL; 2 a setup error;
-3 stopped on `quota` (nothing failed).
+Exit status: 0 everything asked passed; 1 a FAIL; 2 a setup error, or
+the controller not removed; 3 stopped on `quota` (nothing failed);
+130 Ctrl-C, 143 SIGTERM, 129 SIGHUP (after the removal).
 """
 from __future__ import annotations
 
@@ -65,6 +70,10 @@ LABEL = "fadd-send"
 # Between two formula-adds that read the card or verify: the card-read rate
 # (one per key in 2 s) and the verify rate (one per key in 2 s, burst 2).
 SPACE_S = 2.2
+# The controller's removal at the end: tries, and the first wait between
+# them (doubling: 0.5, 1, 2 s).
+REMOVE_TRIES = 4
+REMOVE_BACKOFF_S = 0.5
 RED_NAMES = ("garbage-sig", "other-stem", "wrong-abi", "unknown-kid", "rev-zero", "too-big", "tampered-part")
 LIMITS = {
     "key": f"the per-key day limit: {odc.ADD_DAY_ADDS} adds started per controller key per day of the panel's uptime (in RAM: a restart resets it)",
@@ -83,6 +92,7 @@ class LanSeam:
     def __init__(self, base: str, key: str | None):
         from devlib import Panel
         self.p = Panel(base, key, timeout=10.0)
+        self.lan = self.p.base
 
     def _req(self, method, path):
         try:
@@ -120,24 +130,48 @@ class LanSeam:
 
 
 class MockSeam:
-    """The mock panel's stand-ins for the same routes."""
+    """The mock panel's stand-ins for the same routes. `need`: the API key the
+    mock panel asks for (None: it has none), checked against `key` (the one
+    the sender has) on every route, as a board's Bearer check; a mismatch is
+    a 401. `remove_fails`: the next so many removals fail (503)."""
 
-    def __init__(self, panel):
+    lan = "http://<mock-panel>"
+
+    def __init__(self, panel, key: str | None = None, need: str | None = None):
         self.panel = panel
+        self.key, self.need = key, need
+        self.authed = 0  # (routes that passed the key check with a key: the test's proof the key was used)
+        self.remove_fails = 0
         self.secrets: list[str] = []  # (the test checks none is printed)
 
+    def _auth(self, method, path):
+        if self.need is not None:
+            if self.key != self.need:
+                raise RuntimeError(f"{method} {path}: 401 the API key is missing or wrong")
+            self.authed += 1
+
     async def open_pairing(self) -> str:
+        self._auth("POST", "/api/connect/pair")
         s = await self.panel.open_pairing()
         self.secrets.append(s)
         return s
 
     async def close_pairing(self):
+        self._auth("DELETE", "/api/connect/pair")
         self.panel.window = None
 
     async def controllers(self) -> list[str]:
+        self._auth("GET", "/api/connect")
         return [k.hex() for k in self.panel.keys]
 
     def remove_now(self, k: str) -> str:
+        try:
+            self._auth("DELETE", f"/api/connect/controllers/{k}")
+        except RuntimeError:
+            return "failed (401)"
+        if self.remove_fails > 0:
+            self.remove_fails -= 1
+            return "failed (503)"
         kb = bytes.fromhex(k)
         if kb not in self.panel.keys:
             return "not there (404)"
@@ -273,21 +307,40 @@ class Sender:
             await asyncio.sleep(1.0 + i)
         raise RuntimeError("attach failed (panel offline, or the relay does not know the key yet)")
 
-    async def remove(self) -> str:
+    async def remove(self, tries: int = REMOVE_TRIES, backoff: float = REMOVE_BACKOFF_S) -> str:
+        """The LAN removal, tried `tries` times (waits `backoff`, doubling,
+        between them) until the list no longer has the key. `self.removed`:
+        it is gone (checked on the list)."""
+        self.removed = False
         if not self.paired or self.ctl is None:
+            self.removed = True
             return "nothing to remove"
         try:
             if self.ctl.ws is not None and not self.ctl.ws.closed:
                 await self.ctl.ws.close()
         except Exception:  # noqa: BLE001
             pass
-        how = await self.seam.remove(self.ctl.k.hex())
-        try:
-            left = self.ctl.k.hex() in await self.seam.controllers()
-        except Exception:  # noqa: BLE001
-            left = None
-        self.removed = how == "removed" and left is False
-        return how + ("" if left is None else ("; still listed!" if left else "; not listed any more"))
+        k = self.ctl.k.hex()
+        hows, left = [], None
+        for i in range(tries):
+            if i:
+                await asyncio.sleep(backoff * 2 ** (i - 1))
+            try:
+                how = await self.seam.remove(k)
+            except Exception as e:  # noqa: BLE001
+                how = f"failed ({type(e).__name__})"
+            try:
+                left = k in await self.seam.controllers()
+            except Exception:  # noqa: BLE001
+                left = None
+            hows.append(how)
+            if left is False:
+                self.removed = True
+                break
+        tried = f" after {len(hows)} tries ({', '.join(hows)})" if len(hows) > 1 else ""
+        if self.removed:
+            return f"{hows[-1]}; not listed any more{tried}"
+        return f"NOT removed{tried or ' (' + hows[-1] + ')'}; {'still listed' if left else 'the list could not be read'}"
 
     # Commands ------------------------------------------------------------------
     async def cmd(self, c, a=None, timeout=None):
@@ -430,6 +483,15 @@ def describe(res) -> str:
     return s
 
 
+def by_hand(lan: str, k: str, key_env: str) -> str:
+    """How to remove controller `k` by hand (the API key as the variable's
+    name only: never its value)."""
+    return (f"REMOVE IT BY HAND: controller {LABEL} (key id {k}) is still on the panel. Either\n"
+            f"  curl -fsS -X DELETE -H \"Authorization: Bearer ${key_env}\" {lan}/api/connect/controllers/{k}\n"
+            f"  (leave out the -H if the panel has no API key), or in the panel's web app: {lan}/#settings/remote,\n"
+            f"  the linked devices: Remove beside \"{LABEL}\" (docs/api.md, Remote control).")
+
+
 def quota_limit(sender: Sender, res) -> str:
     if sender.started >= odc.ADD_DAY_ADDS:
         return LIMITS["key"]
@@ -519,6 +581,8 @@ async def run(opts, http, server: str, seam, say=print) -> tuple[int, dict]:
         try:
             if s.paired:
                 say(f"controller {LABEL}: {await s.remove()}")
+                if not s.removed:
+                    say(by_hand(getattr(seam, "lan", "http://<panel>"), s.ctl.k.hex(), opts.key_env))
             else:
                 try:
                     await seam.close_pairing()
@@ -538,6 +602,9 @@ async def run(opts, http, server: str, seam, say=print) -> tuple[int, dict]:
         + (", resume " + ("PASS" if rep["resume"]["pass"] else "FAIL") if rep["resume"] else ""))
     if status == 0 and rep["fails"]:
         status = 1
+    if s.paired and not rep["removed"]:
+        status = 2  # (a controller left on the panel is never a pass)
+        say(f"FADD-SEND ERROR: the controller {LABEL} could not be removed (see REMOVE IT BY HAND above)")
     say("FADD-SEND " + {0: "PASS", 1: "FAIL", 2: "ERROR", 3: "STOPPED (quota)"}[status])
     return status, rep
 
@@ -682,8 +749,15 @@ async def mock_main(opts, say=print):
             panel = Panel(base)
             task = asyncio.create_task(panel.run(http))
             await asyncio.wait_for(panel.connected.wait(), 5)
-            code, _ = await run(opts, http, base, MockSeam(panel), say)
-            task.cancel()
+            # The sender's API key as on a board ($OPENDMD_API_KEY or
+            # --key-env); $FADD_MOCK_PANEL_KEY, the mock panel's own (unset:
+            # it has none), for the test.
+            seam = MockSeam(panel, key=os.environ.get(opts.key_env) or None, need=os.environ.get("FADD_MOCK_PANEL_KEY") or None)
+            try:
+                code, _ = await run(opts, http, base, seam, say)
+            finally:
+                task.cancel()
+                say(f"mock panel: {len(panel.keys)} controllers left")
             return code
     finally:
         await runner.cleanup()
@@ -705,12 +779,38 @@ def main():
         parser().error("nothing to do: --only, --all, --first, --resume-test or --red")
 
     def say(*a, **kw):
-        print(*a, **kw, flush=True)
+        print(*a, **{**kw, "flush": True})
     try:
-        sys.exit(asyncio.run(mock_main(opts, say) if opts.mock else board_main(opts, say)))
+        sys.exit(asyncio.run(on_signals(mock_main(opts, say) if opts.mock else board_main(opts, say), say)))
     except KeyboardInterrupt:
-        print("\ninterrupted (the controller's removal ran in the run's finally)")
+        print("\ninterrupted (the controller's removal ran in the run's finally)", flush=True)
         sys.exit(130)
+
+
+async def on_signals(coro, say):
+    """SIGTERM and SIGHUP (`timeout`, a closed terminal) as Ctrl-C: the run
+    is cancelled, its finally removes the controller; then 128 + the signal."""
+    import signal
+    loop, task, got = asyncio.get_running_loop(), asyncio.current_task(), []
+
+    def stop(sig):
+        if not got:
+            say(f"\n{signal.Signals(sig).name}: stopping (removing the controller first)")
+        got.append(sig)
+        task.cancel()
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        loop.add_signal_handler(sig, stop, sig)
+    try:
+        return await coro
+    except asyncio.CancelledError:
+        if not got:
+            raise
+        task.uncancel()
+        say(f"stopped by {signal.Signals(got[0]).name} (the controller's removal ran in the run's finally)")
+        return 128 + got[0]
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            loop.remove_signal_handler(sig)
 
 
 if __name__ == "__main__":

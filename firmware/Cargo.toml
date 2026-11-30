@@ -166,6 +166,10 @@ psi-probe = ["psi", "opendmd-core/psi-stats", "opendmd-core/psi-compiler"]
 # lines in /filelist-psi-probe.txt); tools/psi-refresh.py reads them.
 # `make fw-release FW_RELEASE_FEATURES=psi-probe,psi-refresh DIST=...`.
 psi-refresh = ["psi-probe", "jit"]
+# Emulator images of the refresh probe only: the heap cut up with a 2 KB
+# wall every OPENDMD_PROBE_LARGEST B (default 40960) before the rows, as a
+# test board's is with WiFi and the httpd at work (refresh.rs). Test-only.
+emu-probe-heap = ["psi-refresh"]
 # The paint probe (src/paint_probe.rs): the paint steps, the overlay and
 # `under(x, y)` timed against the cost model, once at boot (`psi-probe:
 # paint:` lines, /filelist-paint-probe.txt). No compiler (build.rs compiles

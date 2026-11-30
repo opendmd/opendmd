@@ -2746,16 +2746,48 @@ pub(crate) mod jit2 {
     /// trialed), the JIT on and then off: frame p50/p90/max, the pixels
     /// marked for the blit.
     pub(crate) fn effect(name: &str, src: &str, opts: &str, canvas: &mut Canvas) -> Option<(u32, u32, bool)> {
+        let psb = build(name, src)?;
+        effect_psb(name, &psb, opts, canvas)
+    }
+
+    /// `src` compiled on the heap as it is now (see [`effect_psb`]), or why not, said.
+    pub(crate) fn build(name: &str, src: &str) -> Option<Vec<u8>> {
+        let (h, big) = (heap(), crate::state::largest_free_block());
+        match psi::build(src) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                say!(error, "psi-probe: jit2: example {name}: did not compile here: {} (heap {h} B free, largest block {big} B)", e.msg);
+                None
+            }
+        }
+    }
+
+    /// [`effect`] from the program's bytes. Compiled once, on the heap as it is before either run (the
+        // compiler's working memory is the biggest the row takes; probe4's
+        // Neon city compiled again for its VM run after the JIT run had cut
+        // the heap's largest block from 94 to 41 KB, and failed): the
+        // program's bytes kept for both runs, each opening its own from them.
+    pub(crate) fn effect_psb(name: &str, psb: &[u8], opts: &str, canvas: &mut Canvas) -> Option<(u32, u32, bool)> {
         let mut row = Vec::new();
         let mut kept = false;
         for jit in [true, false] {
             fx_psi::set_jit(jit);
             fx_psi::set_still_gate(None);
             let h0 = heap();
-            let Some(mut fx) = Fx::parse(&fx_psi::path(src, opts)) else {
-                say!(error, "psi-probe: jit2: example {name}: did not open");
+            let big0 = crate::state::largest_free_block();
+            // (The path, the program's bytes in base64, only while it opens.)
+            let opened = Fx::parse(&fx_psi::path_of(psb, opts));
+            let Some(mut fx) = opened else {
+                say!(error, "psi-probe: jit2: example {name}: did not open ({} B of program; heap {h0} B free, largest block {big0} B)", psb.len());
                 break;
             };
+            // (Both runs, and every probe run, with the golden frames' seed:
+            // a Formula that reads `seed` (Neon city's rain, Time gate) is
+            // the same picture each time, not a new one at each open, which
+            // moved Neon city at Rain 1 ±6 % between probe5 and probe6.)
+            if let Fx::Psi(ref mut p) = fx {
+                p.set_seed(psi::golden::SEED);
+            }
             let delay = fx.delay();
             let n = fx.loop_frames();
             for k in 0..12 {

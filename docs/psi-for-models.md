@@ -764,7 +764,9 @@ a multiply).
 ## 13. The cost model
 
 The panel's processor runs each step for 4,096 pixels; the estimate is
-`(45 + Σ per-pixel step costs) ns × 4096` (+ ~10 µs per per-row step),
+`(45 + Σ per-pixel step costs) ns × 4096` (+ each per-row step's ~0.4 µs a
+row, 32 rows: ~13 µs a frame on the VM, ~10 with the JIT; + each per-frame
+step's ~0.4 µs, once),
 then × 1.15 for what playing it adds (the copy to the panel, the picture
 under a look), where every colour costs 120 to write when it varies per
 pixel (about 5 when it is one value along a row), so `gray(x)` is 165.
@@ -814,7 +816,7 @@ multiplies (exactly the division: `/` gives the same at every level).
 | `under(x, y)` (each channel; the JIT's ~75) | 275 | | | |
 | `digit` `glyph` | 240 | | `bit` | 55 |
 | `pick` (values the same for every pixel) | 100 | | `pick` of per-pixel values | its compares and selects |
-| a sprite's pixel, `s[u, v]` | 120 | | | |
+| a sprite's pixel, `s[u, v]` | 315 | | | |
 | each extra layer | its colour + 190 (multiply 245, screen 300, max/min 180; with coverage add 575, multiply 630, screen 600, max/min 450, over 390) | | showing the picture under | free |
 
 **The draw stage** adds, a frame: ~420 ns for each step each time it runs
@@ -886,7 +888,8 @@ and the colour `pal(P, c ? A : B)` (~190 saved with `* k` of a row value,
 - **noise at a whole z** (`noise(x, y, 0)`, any whole constant third
   value) is ~470 ns, half the 855 of a moving one.
 
-Ratings: **light ≤ 5 ms**, **medium ≤ 8 ms**, **heavy** beyond (drawn every 4th refresh or less often; `smooth` needs ≤ 5 ms
+Ratings: **light ≤ 5 ms**, **medium ≤ 8 ms**, **heavy** beyond, each said "close to" the next within 15 % of its edge (the
+estimate is the worst frame at any setting, and can read up to ~15 % under the panel) (heavy: drawn every 4th refresh or less often; `smooth` needs ≤ 5 ms
 for every refresh, else it is drawn every 2nd; the panel refuses past 40 ms on the VM, 12 ms for a look). The worked
 examples here are ≤ 10 ms; example 35 rates heavy. Division by a constant is a
 multiply. One `noise` or `len` is fine; four are heavy. Per-pixel `px`

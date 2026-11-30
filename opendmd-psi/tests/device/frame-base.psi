@@ -1,0 +1,4 @@
+loop 8
+-- psi-refresh calibration: the frame-step rows' base (one frame step)
+f0 = t + 0.01
+gray(x + f0*0.001)

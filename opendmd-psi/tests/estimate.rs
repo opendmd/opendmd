@@ -85,6 +85,17 @@ fn the_estimate_is_within_15_percent_of_the_device() {
             bad.push(name.to_string());
         }
     }
+    // Frame steps: what each chain adds over its base (`frame_ns`).
+    let base = compile(measured::FRAME_STEPS_BASE.0).unwrap().esp32_us() as f64;
+    for &(name, src, us) in measured::FRAME_STEPS {
+        let est = compile(src).unwrap().esp32_us() as f64 - base;
+        let m = (us - measured::FRAME_STEPS_BASE.1) as f64 * 1.15;
+        let r = est / m;
+        rows.push(format!("{name:<30} measured {m:>5.0} est {est:>5.0} over the base ({:+.0} %)", (r - 1.0) * 100.0));
+        if !(0.85..=1.15).contains(&r) {
+            bad.push(name.to_string());
+        }
+    }
     // Draw loops as lanes: what each loop adds over the one-dot base.
     // (Without the fused compares: the rows predate them.)
     let est_of = |src: &str| {
@@ -108,11 +119,14 @@ fn the_estimate_is_within_15_percent_of_the_device() {
     // The examples as compiled now (VM frames, s2probe-a's speed2 rows).
     // (Not held, said: Starfield's direct frame, 192 lines of ~3 px in a
     // lane loop, fell 15 % (2,078 -> 1,762 µs) between s2probe-b and
-    // psi-refresh with its estimate the same (2,393), while its real-path
-    // frame, `EFFECTS`, is within 11 % of it. The draw stage's lane rows,
-    // `DRAW_LANES` (2026-10-28), are not measured again yet: until they
-    // are, which of the lane costs moved is not known, so the model is not
-    // retuned to this one row.)
+    // psi-refresh with its estimate the same, while its real-path frame,
+    // `EFFECTS`, is within 10 % of it. `DRAW_LANES` measured again
+    // (probe4, 2026-11-30: within 6 % now, `LANE_TURN_NS` refitted) and
+    // psi-refresh's `CAL_INK` lines (3, 12, 25 px, and 3 px with ends the
+    // estimate can't see: within 0-8 %) leave what is over in Starfield
+    // itself: its lines' ends are worked out per star (6 px counted where
+    // ~3.4 are drawn) and ~15 % of its heads are off the panel, their
+    // lines skipped: what the estimate cannot see.)
     const NOT_HELD: &[&str] = &["Starfield"];
     for &(name, src, us) in measured::SPEED2 {
         let est = est_of(src) as u32;
@@ -121,7 +135,7 @@ fn the_estimate_is_within_15_percent_of_the_device() {
         rows.push(format!(
             "{name:<30} measured {us:>5} est {est:>5} ({:+.0} %){}",
             (r - 1.0) * 100.0,
-            if held { "" } else { " (not held: the draw stage's lane rows not measured again)" }
+            if held { "" } else { " (not held: its lines' lengths and skips are the data's)" }
         ));
         if held && !(0.85..=1.15).contains(&r) {
             bad.push(name.to_string());
@@ -268,10 +282,127 @@ fn the_paint_and_under_estimates_fit_the_spare() {
         // and under-shake's rows show.)
         row(format!("under {name}"), us * 105 / 100, p.esp32_us(), 0.15);
     }
-    for &(name, src, vm, jit) in measured::PAINT_FORMULAS {
+    // The Formulas as the board played them: at their controls' defaults
+    // (the probe opens them so), each frame's estimate as the panel's
+    // governor takes it (`tier_us_frame`, `vm_us_frame`: its scenes by the
+    // rows each is on, the draw stage's `if` arms taken), the median of
+    // the frames the probe timed. (Not `esp32_us`: that is the worst any
+    // frame and any setting can be, the panel's limit, which a Formula
+    // with scenes, `if`s or a control that turns a part off is never near
+    // at its defaults.)
+    let mut statics = Vec::new();
+    for &(name, src, opts, vm, jit) in measured::PAINT_FORMULAS {
         let p = opendmd_psi::compile(src).unwrap();
-        row(format!("formula {name} (vm)"), vm, p.esp32_us(), 0.15);
-        row(format!("formula {name} (jit)"), jit, p.esp32_us_jit(), 0.20);
+        let (fvm, fjit) = frame_estimates(&p, opts);
+        row(format!("formula {name} (vm)"), vm, fvm, 0.15);
+        row(format!("formula {name} (jit)"), jit, fjit, 0.20);
+        if !opts.is_empty() {
+            statics.push((name, vm, jit, p.esp32_us(), p.tier_us(false)));
+        }
+    }
+    // The static estimate (the worst any frame and any setting can be: the
+    // panel's limit and the editor's rating) against the rows measured at
+    // a setting of their own (Neon city at Rain 1): never under by more
+    // than the same tolerances; held on one side only, as it may be far
+    // over a lighter setting. (The rows at their defaults were measured
+    // without the still cache, which the rating counts on.)
+    for (name, vm, jit, svm, stier) in statics {
+        for (what, us, est, tol) in [("vm", vm, svm, 0.15), ("tier", jit, stier, 0.20)] {
+            let r = est as f64 / us as f64;
+            rows.push(format!("formula {name} static ({what}) measured {us:>6} est {est:>6} ({:+.0} %, held at -{:.0} % only)", (r - 1.0) * 100.0, tol * 100.0));
+            if r < 1.0 - tol {
+                bad.push(format!("formula {name} static {what}"));
+            }
+        }
+    }
+    println!("{}", rows.join("\n"));
+    assert!(bad.is_empty(), "outside: {bad:?}\n{}", rows.join("\n"));
+}
+
+/// `p`'s per-frame estimates (VM, and the panel's tier: the JIT's where it
+/// takes the program), without the still cache, at the controls `opts`
+/// gives (the rest at their defaults): the median over the frames a probe's effect row times (300,
+/// 20 ms apart, after 12). For a Formula without scenes or `if`s outside
+/// its draw loops, `esp32_us` and `esp32_us_jit` exactly.
+fn frame_estimates(p: &opendmd_psi::Program, opts: &str) -> (u32, u32) {
+    use opendmd_psi::{golden, scene_rows, Scratch, OWN};
+    // (`opts`: `a=`, `b=`, `c=` as a path gives them, 0 to 1.)
+    let mut given = [None; 3];
+    for kv in opts.split('&').filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').expect("opts: k=v");
+        let i = usize::from(k.as_bytes()[0] - b'a');
+        given[i] = Some((v.parse::<f64>().unwrap() * 65536.0).round() as i32);
+    }
+    let [a, b, c] = p.meta().values(given);
+    let (mut vm, mut tier) = (Vec::new(), Vec::new());
+    let mut s = Scratch::<128>::new();
+    for k in 12..312u64 {
+        let mut inp = golden::inputs(0);
+        (inp.a, inp.b, inp.c) = (a, b, c);
+        inp.set_ms(p, k * 20);
+        let ran = scene_rows(p, &mut s, &inp, &OWN);
+        // (`look`: without the still cache, as the rows were measured and
+        // as `esp32_us` / `esp32_us_jit` count them.)
+        vm.push(p.vm_us_frame(true, &ran));
+        tier.push(p.tier_us_frame(true, &ran));
+    }
+    vm.sort_unstable();
+    tier.sort_unstable();
+    (vm[vm.len() / 2], tier[tier.len() / 2])
+}
+
+/// psi-refresh probe6's fit and hold rows (tests/measured.rs `STORE`,
+/// `ROW_STEPS`, `WIDE_STEPS`, `INK`, `SCENES`, `SCENES_REAL`,
+/// `NEON_PARTS`): each against the estimate compiled as the board ran it,
+/// the VM's direct frames ×1.15 within ±15 %, the real path's frames
+/// against the frame's own estimate within ±15 % (VM) and ±20 % (JIT).
+#[test]
+fn the_calibration_rows_hold() {
+    let measured_as = |src: &str, runs: bool, narrow: bool, cmp: bool| {
+        let mut p = opendmd_psi::Program::default();
+        opendmd_psi::compile_measured(src, &mut p, runs, narrow, cmp).unwrap();
+        p
+    };
+    let (mut rows, mut bad) = (Vec::new(), Vec::new());
+    let mut row = |what: String, us: u32, est: u32, tol: f64, held: bool| {
+        let r = est as f64 / us as f64;
+        rows.push(format!(
+            "{what:<34} measured {us:>6} est {est:>6} ({:+.0} %){}",
+            (r - 1.0) * 100.0,
+            if held { "" } else { " (not held, see NEON_PARTS)" }
+        ));
+        if held && !(1.0 - tol..=1.0 + tol).contains(&r) {
+            bad.push(what);
+        }
+    };
+    let x = |us: u32| (us as f64 * 1.15) as u32;
+    for &(name, src, us) in measured::STORE {
+        row(format!("store {name}"), x(us), measured_as(src, true, true, true).esp32_us_still(), 0.15, true);
+    }
+    for &(name, src, us) in measured::ROW_STEPS {
+        row(format!("rows {name}"), x(us), measured_as(src, false, false, false).esp32_us(), 0.15, true);
+    }
+    for &(name, src, us) in measured::WIDE_STEPS {
+        row(format!("wide {name}"), x(us), measured_as(src, false, false, false).esp32_us(), 0.15, true);
+    }
+    for &(name, src, us) in measured::INK {
+        row(format!("ink {name}"), x(us), measured_as(src, true, true, false).esp32_us_still(), 0.15, true);
+    }
+    for &(name, src, us) in measured::SCENES {
+        row(format!("scenes {name}"), x(us), frame_estimates(&measured_as(src, true, true, true), "").0, 0.15, true);
+    }
+    for &(name, src, vm, jit) in measured::SCENES_REAL {
+        let (fv, fj) = frame_estimates(&opendmd_psi::compile(src).unwrap(), "");
+        row(format!("real {name} (vm)"), vm, fv, 0.15, true);
+        row(format!("real {name} (jit)"), jit, fj, 0.20, true);
+    }
+    // (Neon city's parts' JIT figures printed, not held: the JIT's ~0.7 ms
+    // short on Neon city is the parts' too (-22 to -26 %), its row stage and
+    // store reads on the kernel not measured apart yet; probe7's rows.)
+    for &(name, src, vm, jit) in measured::NEON_PARTS {
+        let (fv, fj) = frame_estimates(&opendmd_psi::compile(src).unwrap(), "");
+        row(format!("neon {name} (vm)"), vm, fv, 0.15, true);
+        row(format!("neon {name} (jit)"), jit, fj, 0.20, false);
     }
     println!("{}", rows.join("\n"));
     assert!(bad.is_empty(), "outside: {bad:?}\n{}", rows.join("\n"));
@@ -407,7 +538,8 @@ const MEASURED_AT: &[(&str, &str, &str)] = &[
     ("EFFECTS Wireframe cube", "opendmd-web/formulas/wireframe-cube.psi", "41a642a"),
     ("JIT_EFFECTS Endless road", "opendmd-web/formulas/endless-road.psi", "1c04f6e"),
     ("CONSOLEB Storm front", "opendmd-web/formulas/storm-front.psi", "b51f789"),
-    ("PAINT_FORMULAS Neon city", "opendmd-web/formulas/neon-city.psi", "3c1e207"),
+    ("PAINT_FORMULAS Neon city", "opendmd-web/formulas/neon-city.psi", "f28a2bc"),
+    ("PAINT_FORMULAS Neon city (rain 1)", "opendmd-web/formulas/neon-city.psi", "f28a2bc"),
 ];
 
 /// A Formula's source as the player sees it: comments, blank lines and
@@ -534,7 +666,7 @@ fn stale_board_measurements() {
     for &(n, s, b, k, _) in measured::LOOKS {
         inline.push((format!("{n} ({b} {k} %)"), s));
     }
-    for &(n, s, _, _) in measured::PAINT_FORMULAS {
+    for &(n, s, _, _, _) in measured::PAINT_FORMULAS {
         inline.push((n.to_string(), s));
     }
     for (name, src) in inline {

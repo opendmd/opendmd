@@ -366,12 +366,15 @@ fn the_examples_are_light_enough_for_the_panel() {
             30
         };
         assert!(own <= most, "{}: too long for an example", e.name);
-        // (As the player draws it: with its still cache, when it has one.)
+        // (As the player draws it: with its still cache, when it has one,
+        // and the JIT where its kernel takes it: the tier, `tier_us`, which
+        // the gallery's 10 ms counts (docs/psi-for-models.md), not the VM's
+        // figure; the VM's is held by the panel's own limit, 40 ms.)
         assert!(
-            p.esp32_us_still() <= 10_000,
+            p.tier_us(false) <= 10_000,
             "{}: ~{} µs a frame on the panel",
             e.name,
-            p.esp32_us_still()
+            p.tier_us(false)
         );
         // A slider it reads is declared (a `control` line: its name,
         // label and default), not named in a comment.
@@ -471,7 +474,9 @@ fn every_example_as_a_look() {
     // front: its slow clouds are drawn every frame in a look, two noises a
     // pixel. Wormhole run: ~4.7 ms with its still cache (the sky's haze
     // and stars, the wormhole's distance), ~12.9 without.)
-    const TOO_HEAVY: &[&str] = &["Storm front", "Time gate", "Tunnel", "Wormhole run"];
+    // (Rift patrol since its sprite reads cost what a test board measured,
+    // probe6, 2026-11-30: 315 ns a pixel, not 120: ~13 ms as a look.)
+    const TOO_HEAVY: &[&str] = &["Rift patrol", "Storm front", "Time gate", "Tunnel", "Wormhole run"];
     let mut heavy = Vec::new();
     let mut chosen = Vec::new();
     for e in crate::examples() {

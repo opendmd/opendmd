@@ -1,0 +1,342 @@
+-- author: OpenDMD
+-- licence: CC0-1.0
+name "Neon city"
+-- (psi-refresh: Neon city with its scenes as plain values)
+about "A night drive through a neon megacity under a storm: neon towers, air traffic, lightning, and rain if you want it"
+control lightning 0..1 = .5 "Lightning" -- 0: none; 1: a storm overhead
+control rain 0..1 = 0 "Rain"            -- 0: a dry storm (the road still wet); 1: a downpour at its height
+loop forever
+smooth
+
+-- Neon city: Endless road's pseudo-3D road, through a megacity at night.
+-- Dark towers crowd the road, tall enough to leave the top of the panel,
+-- with a hazy violet row behind them and a magenta glow over it all;
+-- each tower is lined with neon, a lit roof or a lit edge, in its own
+-- colour (some changing), one carries a holo screen, and the wet road
+-- catches the haze. Lights cross the sky: traffic between the towers,
+-- an aircraft high up. Four lanes, a dashed cyan middle line and neon kerbs;
+-- the car is dark, with a red light bar and a cyan glow under it. It
+-- storms: lightning, behind the towers:
+-- the sky and the far row flicker a cold blue, the near towers stand
+-- black against them, and most strikes show their bolt, forked, coming
+-- down on a roof. The Rain control brings rain with it, in great
+-- sheets that sweep across the city, near and far, in showers that swell
+-- and ease. Each play starts elsewhere, in another city.
+
+-- Colours: the sky's ramp from the top down to the haze; the towers (far,
+-- near, a lit window); the street (pavement, dry and wet asphalt, each
+-- with its stripe's, lane line, kerb); then what is painted: the rain,
+-- the car (its own colours are the sprite's), the neon
+palette city = black #000, #05020c, #0a0418, #140626, #220a36, #380e44,
+  #6a1658, #a02870, farTower #3a1450, nearTower #08060e, window #90e8ff,
+  pavement #120c1c, #1a1224, asphalt #0e0a16, #130e1c, wet #2a0e30,
+  #34123a, lane #8090b0, kerb #e0207a, rain #6878a8, car #303850,
+  glass #5878a8, red #ff2030, violet #a040ff, magenta #ff40ff,
+  pink #ff2a9a, cyan #20f0ff, white #fff
+
+-- The colours the pixels read, as 32 entries: the city's, each where
+-- the colour line finds it, and in seven of the entries between them
+-- (which only the painted neon uses in `city`) the rain's: first a near
+-- streak (the colour a pixel gets when its number is past the last the
+-- colour line knows), then a far streak over the sky, over the far row
+-- and over a near tower, and a middle one over the sky, over the far row
+-- and over the dark of the towers and the street
+palette drenched = #5a6490, #05020c, #0a0418, #140626, #220a36, #380e44, #1e2040, #6a1658, #a02870, #3a1450, #08060e, #90e8ff, #4a3e6c, #120c1c, #1a1224, #0e0a16, #130e1c, #2a0e30, #34123a, #14142a, #8090b0, #e0207a, #30325a, #5c5286, #2a2e4a, #000, #000, #000, #000, #000, #000, #000
+
+-- The same entries as a downpour has them: the sky lifted a little, the
+-- far row faded towards it, the dark of the towers a little grey, the
+-- lit windows dimmer, the pavement and the asphalt shining
+palette soaked = #5a6490, #080616, #0e0a22, #181030, #24143c, #361a46, #1e2040, #5a2056, #863070, #3a2c54, #0c0c18, #80c8e4, #4a3e6c, #181226, #221830, #12101e, #181426, #38184a, #462056, #14142a, #8090b0, #e0207a, #30325a, #5c5286, #2a2e4a, #000, #000, #000, #000, #000, #000, #000
+
+-- The same entries as lightning lights them: the sky's ramp a cold blue,
+-- the far row lit from behind, the wet asphalt catching a little of it;
+-- the near towers and the street stay as they are, and the rain in
+-- front of the sky turns pale
+palette struck = #7078a8, #2a3a78, #34448a, #404e98, #4e58a4, #6060ac, #5064ac, #8a5cac, #b060a8, #6c70c4, #08060e, #90e8ff, #8088d0, #120c1c, #1a1224, #0e0a16, #130e1c, #2c2048, #382a54, #141a30, #8090b0, #e0207a, #6478bc, #8e96de, #283048, #000, #000, #000, #000, #000, #000, #000
+
+-- The weather's own colours, painted: the bolt, then its afterimage
+-- fading; and the lights
+-- of what flies over the city: two lanes of traffic (each way its own
+-- colour, the far lane dimmer), one that passes close, and an aircraft's
+-- beacon
+palette storm = bolt #fff, #8c96c4, #474e78,
+  fly #b07828, #a01c30, #ffc050, #ff3040, #ffe8b0, #ff5060, beacon #b01828
+
+-- Across the road, left to right, in 30ths of its half width (the middle
+-- at 31): 3 kerb, 1 asphalt, 2 a lane line, 4 the middle line; past
+-- either end 0, the pavement
+table across = 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3
+
+-- Powers of two: a tower's windows are this many random bits
+table twos = 1, 2, 4, 8, 16, 32, 64
+
+-- The car from behind: dark, a glass window, a red light bar, a cyan
+-- glow under it
+sprite car {
+  key . 0, C #303850, G #5878a8, R #ff2030, X #20f0ff
+  .........CCCCCCCCCCCC.........
+  .......CGGGGGGGGGGGGGGC.......
+  ....CCCCCCCCCCCCCCCCCCCCCC....
+  .CRRRRRRRRRRRRRRRRRRRRRRRRRRC.
+  .CCCCCCCCCCCCCCCCCCCCCCCCCCCC.
+  .CCCCCCCCCCCCCCCCCCCCCCCCCCCC.
+  ..CCCCC................CCCCC..
+  XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+}
+
+-- How far we have driven, in bends (from somewhere else each play);
+-- the road's heading here, and where its middle would be if it ran
+-- straight on (each row and each thing on it adds its bend)
+driven = t*.15 + seed*1000
+heading = noise(driven, 0, 0)
+straight = 64 - heading*2000
+
+-- The car's left edge, negated: it slides out in bends
+carLeft = (heading - noise(driven + .03, 0, 0))*80 - 48
+
+-- The two rows of towers turn with the road, the near one faster (the
+-- near row repeats every 176 columns; `seed` picks another city)
+nearShift = heading*-90
+
+-- The towers in view (the first one's number, and where its first
+-- column is less its number*8)
+firstTower = floor(nearShift/8)
+towerLeft = .9999 - nearShift
+
+-- Showers come and go (a drizzle at least, up to a downpour), wetting
+-- the road. `wet` is how much of the rain falls now (none with the Rain
+-- control at 0); `rained` is the seconds it has rained, counted off the
+-- neon's clock.
+shower = clamp(noise(t/20 + seed*50, 4, 0)*2.5 - .6, .3, 1)
+wet = rain * (.4 + shower*.6)
+fall = t*4
+falls = floor(fall)%1280
+fallPart = frac(fall)
+rained = (falls + fallPart) * .25
+
+-- The neon's colour changes, 1.5 a second, and the holo screen's, 3 a
+-- second, counted off the rain's falls
+turn = floor((falls + fallPart) * .375)
+holo = floor((falls + fallPart) * .75)
+
+-- Lightning, as weather: every 2.5 seconds are a slot that may hold one
+-- strike, likelier the harder it rained as the slot began and the higher
+-- the control, and one slot in each three is all but sure of its own
+-- (from the control's middle up), so the sky is never quiet for long.
+-- Each strikes at its own moment in the first half of its slot, so two
+-- are never less than 1.3 s apart. `since` is the seconds since it
+-- struck: below 0 before it, and all through a slot without one.
+slots = t/2.5
+slot = floor(slots)%4096
+sure = slot%3 == floor(hash(floor(slot/3), seed + 11) * 3)
+chance = lightning * (clamp(noise(slot/8 + seed*50, 4, 0)*2.5 - .6, .3, 1)*.8 + .3 + sure*2)
+since = hash(slot, seed + 1) < chance ? (frac(slots) - .05 - hash(slot, seed + 2)*.45) * 2.5 : -1
+
+-- How brightly it lights the sky, in 25ths of a second from the strike:
+-- a flash, a dip and a second flash, then the afterglow dying away over
+-- half a second (one strike in three flickers a third time); each strike
+-- of its own strength
+table flicker = 1, .3, .2, .85, .5, .38, .3, .24, .19, .15, .11, .08, .05,
+  .03, .01, 0
+tick = clamp(since*25, -1, 15)
+third = (hash(slot, seed + 3) < .34) * (floor(tick) == 7) * .3
+glow = (since >= 0) * (.6 + hash(slot, seed + 4)*.4) * (mix(flicker[tick], flicker[tick + 1], frac(tick)) + third)
+
+-- The scene's colours this frame: the city's, towards the struck ones by
+-- the glow (worked out once a frame: the pixels pay nothing for it)
+palette lit = tween(tween(drenched, soaked, wet*1.4), struck, glow)
+
+-- The bolt comes down on a near tower in view: of three picked across
+-- the panel, the one with the lowest roof (`roof`, its row), and only
+-- when that leaves some sky over it; else the strike is sheet lightning,
+-- the flicker alone. It shows for the two flashes, then as an afterimage
+-- until the afterglow has all but gone.
+fn roofOf(id) = 31 - floor(hash(id%22, seed)*13 + 21.9999)
+towerA = firstTower + 1 + floor(hash(slot, seed + 5) * 5)
+towerB = firstTower + 6 + floor(hash(slot, seed + 6) * 5)
+towerC = firstTower + 11 + floor(hash(slot, seed + 7) * 5)
+roofA = roofOf(towerA)
+roofB = roofOf(towerB)
+roof = max(max(roofA, roofB), roofOf(towerC))
+target = roofA == roof ? towerA : (roofB == roof ? towerB : towerC)
+forked = since >= 0 and since < .44 and roof > 5
+
+draw {
+  -- The rain, as ink: one field of streaks over the whole scene, 92
+  -- at most, from far to near by number (`deep`, 0 to 1): the far ones
+  -- fine, short, dim and slow, in front of the towers but no lower than
+  -- the horizon; the near ones long, bright and fast; three brightnesses
+  -- in all. Each is a thin line along the wind's slant
+  -- (`slant`: columns across for each row down, gusting), of a length of
+  -- its own, and falls from above the panel at a column of its own each
+  -- fall. It always rains thinly; and masses of denser rain drift
+  -- through (`thick`: 0 between them to 1 in the middle of one,
+  -- feathered both sides), the nearest four times as fast as the
+  -- furthest, sliding with the skyline as the road bends. A streak falls
+  -- if the rain was dense enough where it came in at the top, so none
+  -- appears in mid-air.
+  slant = .1 + noise(driven, 8, 0)*.25
+  if wet > 0 {
+    for k < 92 {
+      deep = k*0.010870
+      at = rained*2.4 + k*.618
+      into = at - floor(at)
+      luck = hash(floor(at), k)
+      odd = frac(luck*64)
+      long = (1.5 + deep*deep*13) * (.7 + odd)
+      dropY = into*(20 + deep*42) - 3
+      pace = 1 + deep*3
+      thick = max(1 - abs(frac((luck*156 - rained*9*pace + into*3.75*pace + heading*-90) * .005) - .5)*4, 0)
+      line(luck*156 + (dropY*slant - 14 - slant*16), dropY, luck*156 + (dropY*slant - 14 - slant*16) - long*slant, dropY - long, (odd < (.25 + thick) * (wet*3.3 - deep*1.1)) * (.25 + deep*.75))
+    }
+  }
+
+  -- Painted, back to front, over the pixels: the bolt, the traffic, the
+  -- car, then the neon and the holo screen, which nothing covers.
+
+  -- The bolt: from the top of the panel down to just over the roof, in
+  -- three jagged strokes and a short fork off the first bend. It keeps to
+  -- the eight columns over its tower, where only the sky and the far row
+  -- are behind it, so it is never in front of a near tower. White for the
+  -- two flashes, then its afterimage in two fading steps.
+  if forked {
+    left = floor(target*8 + towerLeft)
+    side = hash(slot, seed + 8) < .5 ? 1 : -1
+    bendX = left + 3.5 + side*(1.5 + hash(slot, seed + 9))
+    kinkX = left + 3.5 - side*(.5 + hash(slot, seed + 10)*1.5)
+    flashed = storm.bolt + ((since >= .2) + (since >= .32))*storm.step
+    line(bendX - side*hash(slot, seed + 12)*2, 0, bendX, roof*.4, pal(storm, flashed))
+    line(bendX, roof*.4, kinkX, roof*.72, pal(storm, flashed))
+    line(kinkX, roof*.72, left + 3, roof - 1, pal(storm, flashed))
+    line(bendX, roof*.4, bendX + side*1.6, roof*.4 + 2.5, pal(storm, flashed))
+  }
+
+  -- Traffic over the city, as lights a pixel across. One passes close,
+  -- in front of the towers, now and then: its row and its way are each
+  -- pass's own, and it comes in at one edge and leaves at the other
+  -- (`zipX` is its head; it is off the panel most of the time).
+  zipAt = rained*.06 + .5
+  zipLuck = hash(floor(zipAt), seed + 9)
+  zipWay = zipLuck < .5 ? 1 : -1
+  zipX = 63.5 + zipWay*(frac(zipAt)*1170 - 164 - zipLuck*900)
+  zipY = 2 + floor(frac(zipLuck*16)*8)
+
+  -- An aircraft, high and slow, behind everything: a red beacon, and a
+  -- white strobe every second and a quarter. It is hidden where a tower of
+  -- either row stands in front of it (worked out as the pixels do).
+  airAt = rained*.02 + .3
+  airX = floor(frac(airAt)*330 - 100)
+  airY = hash(floor(airAt), seed + 13) < .5
+  airNear = airX + nearShift
+  airTop = max((airNear%8 < 7) * (22 + hash(floor(airNear/8)%22, seed)*13), 25 + hash(seed, floor((airX + nearShift*.44) / 6))*9)
+
+  -- The aircraft, where no tower hides it
+  if 31 - airY >= airTop {
+    pset(airX, airY, pal(storm, frac(rained*.8) < .07 ? storm.bolt : storm.beacon))
+  }
+
+  -- Two lanes of traffic behind the near towers, the far one higher,
+  -- slower and dimmer: in each, one light at a time crosses the panel,
+  -- one way or the other (each way keeps to its own row), and is hidden
+  -- while a near tower stands in front of it, showing again in the gaps
+  for k < 2 {
+    at = rained*(.035 + k*.04) + k*.37
+    luck = hash(floor(at), k + seed)
+    over = (at - floor(at))*450 - 100 - luck*220
+    flyX = floor(luck < .5 ? over : 127 - over)
+    nearAt = flyX + nearShift
+    if 29 - k*3 + (luck < .5) >= (nearAt%8 < 7) * (22 + hash(floor(nearAt/8)%22, seed)*13) {
+      pset(flyX, 2 + k*3 - (luck < .5), pal(storm, storm.fly + (k*2 + (luck >= .5))*storm.step))
+    }
+  }
+
+  -- The one that passes close, with a short trail
+  line(zipX, zipY, zipX - zipWay*2, zipY, pal(storm, storm.fly + (4.5 - zipWay*.5)*storm.step))
+
+  -- The car
+  spr(car, 1 - carLeft, 24)
+
+  -- Neon on the near row's towers, worked out as the pixels do (tower
+  -- `id` has the columns where floor((px + nearShift)/8) is `id`, the
+  -- last of each eight a gap, and its top row just under 22 + its height),
+  -- so each sits on its own tower and moves with it: along the roof of
+  -- every other one, down the right-hand edge of the rest (and of any
+  -- whose roof is above the panel); each tower its own colour, a third of
+  -- them changing
+  neonLeft = firstTower*8 + floor(towerLeft)
+  for k < 17 {
+    id = firstTower + k
+    left = neonLeft + k*8
+    top = floor(hash(id%22, seed)*13 + 21.9999)
+    edge = id%2 or top > 31
+    line(edge ? left + 6 : left, 31 - top, left + 6, edge ? 11 : 31 - top, pal(city, city.violet + (id + turn%4*(id%3 < 1))%4*city.step))
+  }
+
+  -- One tower carries a holo screen across its face, under its roof
+  -- (when it is tall enough for one): bands of colour (and white) scrolling down it,
+  -- now and then one dropping out
+  screenX = floor((156.9999 - nearShift) % 176) - 20
+  screenTop = floor(hash(17, seed)*13 + 19.9999)
+  if screenTop > 23 {
+    for k < 4 {
+      if hash(k, holo) > .2 {
+        line(screenX + 1, 31 - screenTop + k, screenX + 5, 31 - screenTop + k, pal(city, city.violet + (holo - k)%5*city.step))
+      }
+    }
+  }
+}
+
+-- Each row below the horizon looks ahead: the road's half width there, a
+-- light or dark stripe, and where across the road each column is (in the
+-- table's 30ths, from the road's middle there, bent to the noise that
+-- far on); from the horizon up, the sky's shade, and which row of
+-- windows this is (every other row from row 20)
+below = (31 - py) < 19
+halfWidth = below * 3.6 * (19.5 - (31 - py))
+stripe = frac(54/max(halfWidth, 1.3) + t*10) < .5
+scale = below ? clamp(30/halfWidth, 0, 9) : 0
+start = below ? 40 - (straight + noise(driven + .1125/(19.5 - (31 - py)), 0, 0)*2000)*scale : -99
+skyRow = below ? 99 : (31 - py)
+windowRow = ((31 - py) - 20)/2 + (31 - py)%2*20
+
+-- Each column: the near tower here (7 columns and a gap, its roof at row
+-- 22-35: some leave the panel) and the far one (6 wide, roof at 25-34,
+-- never below the near one's); the near tower's windows, three columns
+-- of them, and which are lit (a random number of as many bits as it has
+-- rows of them)
+nearAt = px + nearShift
+nearHeight = hash(floor(nearAt/8)%22, seed)*13
+nearTop = (nearAt%8 < 7) * (22 + nearHeight)
+farTop = max(25 + hash(seed, floor((px + nearShift*.44) / 6))*9, nearTop)
+windows = bit(42, nearAt%8)*floor(hash(floor(nearAt), seed)*twos[nearHeight/2])
+
+-- What each pixel shows: below the horizon, what is across the road
+-- there; above it, the towers: 0 sky, 1 the far row, 2 the near row, 3 a
+-- lit window (each worked out only on its own rows: the towers above
+-- the horizon, the road below it). Each number's colour is the street's
+-- below the horizon (the asphalt wet near the horizon, where it shows
+-- the haze) and the sky's above it; what is painted goes over it (the
+-- road's cyan lines are the window's colour). The colours are the city's
+-- as the lightning has them this frame.
+towers = (skyRow < farTop) + (skyRow < nearTop) + bit(windows, windowRow)
+road = across[px*scale + start]
+
+-- The rain is ink (see the draw block): 1 of 3 is a far streak, 2 a
+-- middle one, 3 a near one. It is read only while it rains.
+veil = ink(3)*5
+fn shown() {
+  pal(lit, pick(road + towers + veil,
+      below ? city.pavement + stripe*city.step : (33 - (31 - py)) / 2 * city.step,
+      below ? ((31 - py) > 12 - shower*6 ? city.wet : city.asphalt) + stripe*city.step : city.farTower,
+      below ? (stripe ? city.lane : city.asphalt) : city.nearTower,
+      below ? (stripe ? city.kerb : city.window) : city.window, stripe ? city.window : city.asphalt,
+      below ? city.pavement + stripe*city.step : .1935,
+      below ? ((31 - py) > 12 - shower*6 ? city.wet : city.asphalt) + stripe*city.step : .3871,
+      below ? (stripe ? city.lane : city.asphalt) : .6129,
+      below ? (stripe ? city.kerb : city.window) : city.window, stripe ? city.window : city.asphalt,
+      below ? .7742 : .7097, below ? .7742 : .7419, below ? (stripe ? city.lane : city.asphalt) : .7742,
+      below ? (stripe ? city.kerb : city.window) : city.window, stripe ? city.window : city.asphalt))
+}
+shown()

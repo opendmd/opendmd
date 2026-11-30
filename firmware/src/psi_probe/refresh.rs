@@ -103,6 +103,63 @@ const CAL_RINGS: (&str, &str) = ("-", "loop 4\n-- r: the distance from the middl
 const CAL_P0_BIG: (&str, &str) = ("-", include_str!("../../../opendmd-psi/tests/device/p0-big.psi"));
 const CAL_P0_TWEEN: (&str, &str) = ("-", include_str!("../../../opendmd-psi/tests/device/p0-tween.psi"));
 
+// What the estimate does not cost yet or guesses (2026-11-30, Neon city
+// 13-20 % under at its defaults): frame steps (`ops[..frame_end]`, not
+// in `estimate_with` at all), scenes on their own rows, the length of an
+// ink line whose ends are unknown (12 px assumed). Rows to fit them from;
+// `CAL_*`, in no table until there is a model for them.
+macro_rules! device {
+    ($stem:literal) => {
+        ("-", include_str!(concat!("../../../opendmd-psi/tests/device/", $stem, ".psi")))
+    };
+}
+const FRAME_BASE: (&str, &str) = device!("frame-base");
+const FRAME_ADD: (&str, &str) = device!("frame-add-128");
+const FRAME_SIN: (&str, &str) = device!("frame-sin-128");
+const FRAME_HASH: (&str, &str) = device!("frame-hash-128");
+const FRAME_NOISE: (&str, &str) = device!("frame-noise-64");
+const SCENES_NONE: (&str, &str) = device!("scenes-none");
+const SCENES_ROWS: (&str, &str) = device!("scenes-rows");
+// Neon city's fixed ~0.5 ms the estimate misses on the VM at every
+// setting (and ~0.25 more with the JIT), bisected (2026-11-30): it
+// without its draw block, and with its scenes as plain values; the store
+// reads it makes a pixel (a table entry, a sprite's pixel); a chain of
+// row steps; wide frame steps against their narrow twins; and the JIT's
+// side of the scenes and of P0b-4's guards (the real path, JIT on and off).
+const NEON_NODRAW: (&str, &str) = device!("neon-nodraw");
+const NEON_NOSCENES: (&str, &str) = device!("neon-noscenes");
+const STORE_TAB: (&str, &str) = device!("store-tab");
+const STORE_SPR: (&str, &str) = device!("store-spr");
+const ROW_CHAIN: (&str, &str) = device!("row-chain-64");
+const FRAME_WIDE: (&str, &str) = device!("frame-wide-14");
+const FRAME_NARROW: (&str, &str) = device!("frame-narrow-14");
+const GUARDS_NONE: (&str, &str) = device!("guards-none");
+const GUARDS_ROWS: (&str, &str) = device!("guards-rows");
+// The JIT's side of Neon city's miss (~0.7 ms, its parts' too): the row
+// chain, the store reads and a 16-way pick on the real path, JIT on and
+// off (probe7).
+const PICK_16: (&str, &str) = device!("pick-16");
+const INK_3: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 12, 5 + t) } }\ngray(ink)");
+const INK_12: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)");
+const INK_25: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 34, 5 + t) } }\ngray(ink)");
+const INK_3_UNKNOWN: (&str, &str) = ("-", "draw { for k < 256 { line(k % 100, 5, k % 100 + 2, 5 + t) } }\ngray(ink)");
+// measured.rs `DRAW_LANES` (2026-10-28) again, its sources as they are
+// there, and its base (`DRAW_LANES_BASE`).
+const LANES_BASE: (&str, &str) = ("-", "draw { dot(-1, -1, t) }\ngray(ink)");
+const LANES: [(&str, (&str, &str)); 8] = [
+    ("lanes: 1024 dots off", ("-", "draw { for k < 1024 { dot(-1, -1, t) } }\ngray(ink)")),
+    ("lanes: +add", ("-", "draw { for k < 1024 { dot(-1, -1, k + t) } }\ngray(ink)")),
+    ("lanes: +hash", ("-", "draw { for k < 1024 { dot(-1, -1, hash(k, t)) } }\ngray(ink)")),
+    ("lanes: dot on panel x1024", ("-", "draw { for k < 1024 { dot(k % 128, 5 + t) } }\ngray(ink)")),
+    ("lanes: line 12 x256", ("-", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)")),
+    ("lanes: line 100 x64", ("-", "draw { for k < 64 { line(10, 5, 109, 5 + t) } }\ngray(ink)")),
+    ("lanes: laned mod cmp sin", ("-", "draw { for k < 1024 { dot(-1, -1, sin(k*0.01 + t) + (k % 7 >= 3) + (k % 5 != 1)) } }\ngray(ink)")),
+    ("lanes: eval noise digit sqrt step", ("-", "draw { for k < 1024 { dot(-1, -1, noise(k*0.1, t, 0.5) + digit(k % 10, 1, 2) + sqrt(k + t) + step(0.5, frac(k*0.3))) } }\ngray(ink)")),
+];
+/// Compiled as the player does (runs, narrowed, fused compares), the VM
+/// directly: the scenes' rows.
+const PLAYER: How = How::Vm { runs: true, narrow: true, cmp: true, still: true, under: false, loop_ms: 0 };
+
 const STEP: How = How::Vm { runs: false, narrow: false, cmp: false, still: false, under: false, loop_ms: 8000 };
 const SPEED: How = How::Vm { runs: true, narrow: true, cmp: false, still: true, under: false, loop_ms: 0 };
 const REAL: How = How::Effect("");
@@ -119,6 +176,18 @@ const fn look(table: &'static str, name: &'static str, f: (&'static str, &'stati
 /// least cut up then).
 const ROWS: &[Row] = &[
     row("PAINT_FORMULAS", "Neon city", NEON, REAL),
+    // (Its second control, Rain, at 1: the rain field's cost.)
+    row("PAINT_FORMULAS", "Neon city (rain 1)", NEON, How::Effect("b=1")),
+    row("CAL_JIT_PARTS", "row chain 64", ROW_CHAIN, REAL),
+    row("CAL_JIT_PARTS", "table entry a pixel", STORE_TAB, REAL),
+    row("CAL_JIT_PARTS", "sprite pixel a pixel", STORE_SPR, REAL),
+    row("CAL_JIT_PARTS", "pick 16 a pixel", PICK_16, REAL),
+    row("NEON_PARTS", "no draw block", NEON_NODRAW, REAL),
+    row("NEON_PARTS", "no scenes", NEON_NOSCENES, REAL),
+    row("SCENES_REAL", "scenes none", SCENES_NONE, REAL),
+    row("SCENES_REAL", "scenes rows", SCENES_ROWS, REAL),
+    row("SCENES_REAL", "guards none", GUARDS_NONE, REAL),
+    row("SCENES_REAL", "guards rows", GUARDS_ROWS, REAL),
     row("JIT_EFFECTS", "Endless road", ROAD, REAL),
     row("JIT_EFFECTS", "Time gate", TIME_GATE, REAL),
     row("JIT_EFFECTS", "Wireframe cube", CUBE, REAL),
@@ -167,6 +236,31 @@ const ROWS: &[Row] = &[
     row("CAL_STEPS", "sin (+add)", CAL_SIN, STEP),
     row("CAL_STEPS", "noise (+mul)", CAL_NOISE, STEP),
     look("CAL_LOOKS", "Rings", CAL_RINGS, "screen", 40, How::LookVm),
+    row("DRAW_LANES_BASE", "base", LANES_BASE, SPEED),
+    row("DRAW_LANES", LANES[0].0, LANES[0].1, SPEED),
+    row("DRAW_LANES", LANES[1].0, LANES[1].1, SPEED),
+    row("DRAW_LANES", LANES[2].0, LANES[2].1, SPEED),
+    row("DRAW_LANES", LANES[3].0, LANES[3].1, SPEED),
+    row("DRAW_LANES", LANES[4].0, LANES[4].1, SPEED),
+    row("DRAW_LANES", LANES[5].0, LANES[5].1, SPEED),
+    row("DRAW_LANES", LANES[6].0, LANES[6].1, SPEED),
+    row("DRAW_LANES", LANES[7].0, LANES[7].1, SPEED),
+    row("FRAME_STEPS_BASE", "frame base", FRAME_BASE, STEP),
+    row("FRAME_STEPS", "frame add 128", FRAME_ADD, STEP),
+    row("FRAME_STEPS", "frame sin 128", FRAME_SIN, STEP),
+    row("FRAME_STEPS", "frame hash 128", FRAME_HASH, STEP),
+    row("FRAME_STEPS", "frame noise 64", FRAME_NOISE, STEP),
+    row("STORE", "table entry a pixel", STORE_TAB, PLAYER),
+    row("STORE", "sprite pixel a pixel", STORE_SPR, PLAYER),
+    row("ROW_STEPS", "row chain 64", ROW_CHAIN, STEP),
+    row("WIDE_STEPS", "wide 14", FRAME_WIDE, STEP),
+    row("WIDE_STEPS", "narrow 14", FRAME_NARROW, STEP),
+    row("SCENES", "scenes none", SCENES_NONE, PLAYER),
+    row("SCENES", "scenes rows", SCENES_ROWS, PLAYER),
+    row("INK", "line 3 x256", INK_3, SPEED),
+    row("INK", "line 12 x256", INK_12, SPEED),
+    row("INK", "line 25 x256", INK_25, SPEED),
+    row("INK", "line 3 unknown x256", INK_3_UNKNOWN, SPEED),
 ];
 
 fn fnv64(b: &[u8]) -> u64 {
@@ -251,13 +345,30 @@ fn vm_row(r: &Row, under: &[u8], out: &mut [u8]) -> Result<String, String> {
 
 /// The real path (effect or look), JIT on and off: the row's number is
 /// the JIT's (`EFFECTS`: the VM's), then both.
-fn real_row(r: &Row, canvas: &mut Canvas) -> Result<String, String> {
+/// The last effect row's program, by its source's address and length: the next row of
+/// the same Formula (Neon city at another Rain) opens it again instead of
+/// compiling it on a heap the rows before have cut up.
+type Built = Option<((usize, usize), Vec<u8>)>;
+
+fn real_row(r: &Row, canvas: &mut Canvas, built: &mut Built) -> Result<String, String> {
     for c in &fx_psi::RATE_FRAMES {
         c.store(0, Ordering::Relaxed);
     }
     let got = match r.how {
-        How::Effect(opts) => jit2::effect(r.name, r.src, opts, canvas),
+        How::Effect(opts) => {
+            let key = (r.src.as_ptr() as usize, r.src.len());
+            if built.as_ref().is_none_or(|b| b.0 != key) {
+                // (The last one let go before this one is compiled.)
+                *built = None;
+                *built = jit2::build(r.name, r.src).map(|b| (key, b));
+            }
+            match built {
+                Some((_, psb)) => jit2::effect_psb(r.name, psb, opts, canvas),
+                None => None,
+            }
+        }
         How::LookPath => {
+            *built = None;
             // (As jit2::timings builds its looks: a look's own file for
             // `over 100`, the blend set on it otherwise.)
             let src = if r.blend == "over" && r.k == 100 {
@@ -273,7 +384,12 @@ fn real_row(r: &Row, canvas: &mut Canvas) -> Result<String, String> {
         return Err(format!("did not open or ran short ({} B free, largest block {} B)", heap(), crate::state::largest_free_block()));
     };
     let us = if r.table == "EFFECTS" { vm } else { jit };
-    Ok(format!("us={us} jit={jit} vm={vm} kernel={}", u8::from(kernel)))
+    // (The controls it was played at, when not its defaults: `opts=b=1`.)
+    let opts = match r.how {
+        How::Effect(o) if !o.is_empty() && r.table != "EFFECTS" => format!(" opts={o}"),
+        _ => String::new(),
+    };
+    Ok(format!("us={us} jit={jit} vm={vm} kernel={}{opts}", u8::from(kernel)))
 }
 
 /// The golden picture the looks are drawn over, made the first time.
@@ -305,23 +421,58 @@ pub(super) fn probe(start: Instant, stack0: u32) {
     }
     fx_psi::set_still_gate(Some(crate::still_gate));
     fx_psi::set_jit_gate(Some(crate::jit_gate));
+    // (An emulator image's cut-up heap, the `emu-probe-heap` feature's
+    // only: the heap taken in 2 KB blocks, then all given back but one
+    // every N B (`OPENDMD_PROBE_LARGEST` at build time, 40,960 if unset):
+    // the heap as much as before, its largest block under N, as probe4's
+    // board had it after Neon city's first run (73,696 B free, largest
+    // 40,960).)
+    #[cfg(feature = "emu-probe-heap")]
+    {
+        let n = option_env!("OPENDMD_PROBE_LARGEST").and_then(|v| v.parse::<usize>().ok()).unwrap_or(40_960);
+        let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(256);
+        while heap() > 4096 && blocks.len() < 256 {
+            let mut b = Vec::new();
+            if b.try_reserve_exact(2048).is_err() {
+                break;
+            }
+            b.resize(2048, 1);
+            blocks.push(b);
+        }
+        let every = (n / 2048).max(2);
+        let mut kept = 0usize;
+        for (i, b) in blocks.into_iter().enumerate() {
+            if i % every == every - 1 {
+                core::mem::forget(b);
+                kept += 2048;
+            }
+        }
+        say!(info, "psi-probe: refresh: emu-probe-heap: {kept} B kept, a 2 KB wall every {} B: heap {} B free, largest {} B", every * 2048, heap(), crate::state::largest_free_block());
+    }
+    // (Each buffer only while its rows need it: the canvas for the real
+    // path's rows, which come first; the frame and the picture under the
+    // looks for the VM's, taken once the canvas is let go.)
     let mut canvas = Some(Canvas::new());
     let mut under: Option<Vec<u8>> = None;
-    let mut out = vec![0u8; psi::W * psi::H * 3];
+    let mut out: Vec<u8> = Vec::new();
+    let mut built: Built = None;
     let mut results = Vec::with_capacity(ROWS.len());
     let mut failed = 0u32;
     for r in ROWS {
         let t0 = Instant::now();
+        let (h0, big0) = (heap(), crate::state::largest_free_block());
         let got = match r.how {
             How::Vm { under: over, .. } => {
-                canvas = None;
+                (canvas, built) = (None, None);
+                out.resize(psi::W * psi::H * 3, 0);
                 vm_row(r, if over { picture(&mut under) } else { &[] }, &mut out)
             }
             How::LookVm => {
-                canvas = None;
+                (canvas, built) = (None, None);
+                out.resize(psi::W * psi::H * 3, 0);
                 vm_row(r, picture(&mut under), &mut out)
             }
-            How::Effect(_) | How::LookPath => real_row(r, canvas.get_or_insert_with(Canvas::new)),
+            How::Effect(_) | How::LookPath => real_row(r, canvas.get_or_insert_with(Canvas::new), &mut built),
         };
         let line = match got {
             Ok(values) => {
@@ -344,7 +495,7 @@ pub(super) fn probe(start: Instant, stack0: u32) {
             }
         };
         say!(info, "{line}");
-        say!(info, "psi-probe: refresh: heap {} B free (largest {} B) after {} {}", heap(), crate::state::largest_free_block(), r.table, r.name);
+        say!(info, "psi-probe: refresh: heap {h0} B free (largest {big0} B) before {} {}, {} B (largest {} B) after", r.table, r.name, heap(), crate::state::largest_free_block());
     }
     say!(info, "psi-probe: refresh rows: {} measured, {failed} failed, of {}", results.len(), ROWS.len());
     say!(info,

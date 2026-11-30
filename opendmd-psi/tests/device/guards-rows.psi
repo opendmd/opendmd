@@ -1,0 +1,16 @@
+-- psi-refresh: P0b-4's guards case, three scenes on rows py < 16
+loop 8
+u = frac(x + t/8)
+scene s1 when py < 16 {
+  b1a = sin(u*1.7 + y)*0.3
+  b1b = sin(y*1.3 + u)*0.3
+}
+scene s2 when py < 16 {
+  b2a = sin(u*2.7 + y)*0.3
+  b2b = sin(y*2.3 + u)*0.3
+}
+scene s3 when py < 16 {
+  b3a = sin(u*3.7 + y)*0.3
+  b3b = sin(y*3.3 + u)*0.3
+}
+gray(frac(u*0.1 + b1a + b1b + b2a + b2b + b3a + b3b))

@@ -16,8 +16,13 @@ follows the clock, how often the panel draws it (every refresh, every 2nd
 or every 4th, with about how many a second: your panel's own figure when
 one is connected), and how hard it is for the panel: **light**, **medium**
 or **heavy**: light is an estimate of 5 ms a frame or less, medium 8 ms
-or less. On a computer, hover over that line to see the estimate in
-milliseconds a frame. The preview draws its frames at about the moments the panel would,
+or less. When the estimate is close to the next rating (within 15 % of
+it), the line says so, as in "light for the panel, close to medium": the
+estimate can be that much under what the panel really takes. The rating
+is for the Formula's heaviest frame at any setting of its controls, so a
+Formula with a control that adds work (more rain, more stars) is rated as
+if that control were all the way up. On a computer, hover over that line
+to see the estimate in milliseconds a frame. The preview draws its frames at about the moments the panel would,
 as far as your screen's own refresh allows.
 
 The rating is for the way the panel usually draws the Formula. A heavy
