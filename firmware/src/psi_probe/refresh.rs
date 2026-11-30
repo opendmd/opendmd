@@ -103,6 +103,44 @@ const CAL_RINGS: (&str, &str) = ("-", "loop 4\n-- r: the distance from the middl
 const CAL_P0_BIG: (&str, &str) = ("-", include_str!("../../../opendmd-psi/tests/device/p0-big.psi"));
 const CAL_P0_TWEEN: (&str, &str) = ("-", include_str!("../../../opendmd-psi/tests/device/p0-tween.psi"));
 
+// What the estimate does not cost yet or guesses (2026-11-30, Neon city
+// 13-20 % under at its defaults): frame steps (`ops[..frame_end]`, not
+// in `estimate_with` at all), scenes on their own rows, the length of an
+// ink line whose ends are unknown (12 px assumed). Rows to fit them from;
+// `CAL_*`, in no table until there is a model for them.
+macro_rules! device {
+    ($stem:literal) => {
+        ("-", include_str!(concat!("../../../opendmd-psi/tests/device/", $stem, ".psi")))
+    };
+}
+const FRAME_BASE: (&str, &str) = device!("frame-base");
+const FRAME_ADD: (&str, &str) = device!("frame-add-128");
+const FRAME_SIN: (&str, &str) = device!("frame-sin-128");
+const FRAME_HASH: (&str, &str) = device!("frame-hash-128");
+const FRAME_NOISE: (&str, &str) = device!("frame-noise-64");
+const SCENES_NONE: (&str, &str) = device!("scenes-none");
+const SCENES_ROWS: (&str, &str) = device!("scenes-rows");
+const INK_3: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 12, 5 + t) } }\ngray(ink)");
+const INK_12: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)");
+const INK_25: (&str, &str) = ("-", "draw { for k < 256 { line(10, 5, 34, 5 + t) } }\ngray(ink)");
+const INK_3_UNKNOWN: (&str, &str) = ("-", "draw { for k < 256 { line(k % 100, 5, k % 100 + 2, 5 + t) } }\ngray(ink)");
+// measured.rs `DRAW_LANES` (2026-10-28) again, its sources as they are
+// there, and its base (`DRAW_LANES_BASE`).
+const LANES_BASE: (&str, &str) = ("-", "draw { dot(-1, -1, t) }\ngray(ink)");
+const LANES: [(&str, (&str, &str)); 8] = [
+    ("lanes: 1024 dots off", ("-", "draw { for k < 1024 { dot(-1, -1, t) } }\ngray(ink)")),
+    ("lanes: +add", ("-", "draw { for k < 1024 { dot(-1, -1, k + t) } }\ngray(ink)")),
+    ("lanes: +hash", ("-", "draw { for k < 1024 { dot(-1, -1, hash(k, t)) } }\ngray(ink)")),
+    ("lanes: dot on panel x1024", ("-", "draw { for k < 1024 { dot(k % 128, 5 + t) } }\ngray(ink)")),
+    ("lanes: line 12 x256", ("-", "draw { for k < 256 { line(10, 5, 21, 5 + t) } }\ngray(ink)")),
+    ("lanes: line 100 x64", ("-", "draw { for k < 64 { line(10, 5, 109, 5 + t) } }\ngray(ink)")),
+    ("lanes: laned mod cmp sin", ("-", "draw { for k < 1024 { dot(-1, -1, sin(k*0.01 + t) + (k % 7 >= 3) + (k % 5 != 1)) } }\ngray(ink)")),
+    ("lanes: eval noise digit sqrt step", ("-", "draw { for k < 1024 { dot(-1, -1, noise(k*0.1, t, 0.5) + digit(k % 10, 1, 2) + sqrt(k + t) + step(0.5, frac(k*0.3))) } }\ngray(ink)")),
+];
+/// Compiled as the player does (runs, narrowed, fused compares), the VM
+/// directly: the scenes' rows.
+const PLAYER: How = How::Vm { runs: true, narrow: true, cmp: true, still: true, under: false, loop_ms: 0 };
+
 const STEP: How = How::Vm { runs: false, narrow: false, cmp: false, still: false, under: false, loop_ms: 8000 };
 const SPEED: How = How::Vm { runs: true, narrow: true, cmp: false, still: true, under: false, loop_ms: 0 };
 const REAL: How = How::Effect("");
@@ -119,6 +157,8 @@ const fn look(table: &'static str, name: &'static str, f: (&'static str, &'stati
 /// least cut up then).
 const ROWS: &[Row] = &[
     row("PAINT_FORMULAS", "Neon city", NEON, REAL),
+    // (Its second control, Rain, at 1: the rain field's cost.)
+    row("PAINT_FORMULAS", "Neon city (rain 1)", NEON, How::Effect("b=1")),
     row("JIT_EFFECTS", "Endless road", ROAD, REAL),
     row("JIT_EFFECTS", "Time gate", TIME_GATE, REAL),
     row("JIT_EFFECTS", "Wireframe cube", CUBE, REAL),
@@ -167,6 +207,26 @@ const ROWS: &[Row] = &[
     row("CAL_STEPS", "sin (+add)", CAL_SIN, STEP),
     row("CAL_STEPS", "noise (+mul)", CAL_NOISE, STEP),
     look("CAL_LOOKS", "Rings", CAL_RINGS, "screen", 40, How::LookVm),
+    row("DRAW_LANES_BASE", "base", LANES_BASE, SPEED),
+    row("DRAW_LANES", LANES[0].0, LANES[0].1, SPEED),
+    row("DRAW_LANES", LANES[1].0, LANES[1].1, SPEED),
+    row("DRAW_LANES", LANES[2].0, LANES[2].1, SPEED),
+    row("DRAW_LANES", LANES[3].0, LANES[3].1, SPEED),
+    row("DRAW_LANES", LANES[4].0, LANES[4].1, SPEED),
+    row("DRAW_LANES", LANES[5].0, LANES[5].1, SPEED),
+    row("DRAW_LANES", LANES[6].0, LANES[6].1, SPEED),
+    row("DRAW_LANES", LANES[7].0, LANES[7].1, SPEED),
+    row("CAL_FRAME", "frame base", FRAME_BASE, STEP),
+    row("CAL_FRAME", "frame add 128", FRAME_ADD, STEP),
+    row("CAL_FRAME", "frame sin 128", FRAME_SIN, STEP),
+    row("CAL_FRAME", "frame hash 128", FRAME_HASH, STEP),
+    row("CAL_FRAME", "frame noise 64", FRAME_NOISE, STEP),
+    row("CAL_SCENES", "scenes none", SCENES_NONE, PLAYER),
+    row("CAL_SCENES", "scenes rows", SCENES_ROWS, PLAYER),
+    row("CAL_INK", "line 3 x256", INK_3, SPEED),
+    row("CAL_INK", "line 12 x256", INK_12, SPEED),
+    row("CAL_INK", "line 25 x256", INK_25, SPEED),
+    row("CAL_INK", "line 3 unknown x256", INK_3_UNKNOWN, SPEED),
 ];
 
 fn fnv64(b: &[u8]) -> u64 {
@@ -273,7 +333,12 @@ fn real_row(r: &Row, canvas: &mut Canvas) -> Result<String, String> {
         return Err(format!("did not open or ran short ({} B free, largest block {} B)", heap(), crate::state::largest_free_block()));
     };
     let us = if r.table == "EFFECTS" { vm } else { jit };
-    Ok(format!("us={us} jit={jit} vm={vm} kernel={}", u8::from(kernel)))
+    // (The controls it was played at, when not its defaults: `opts=b=1`.)
+    let opts = match r.how {
+        How::Effect(o) if !o.is_empty() && r.table != "EFFECTS" => format!(" opts={o}"),
+        _ => String::new(),
+    };
+    Ok(format!("us={us} jit={jit} vm={vm} kernel={}{opts}", u8::from(kernel)))
 }
 
 /// The golden picture the looks are drawn over, made the first time.
