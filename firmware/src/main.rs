@@ -1268,6 +1268,8 @@ fn main() -> Result<()> {
                     only_set,
                     reply,
                 } => {
+                    // This application's place in order (`Applied::seq`).
+                    let seq = state::next_apply_seq();
                     // Only the playlist asked (Remote control): this task's
                     // own settings now, with it (a copy, on the display
                     // core: a playlist change is rare and rebuilds anyway).
@@ -1301,7 +1303,7 @@ fn main() -> Result<()> {
                             },
                         );
                         state::spend(next);
-                        let _ = reply.send(outcome);
+                        let _ = reply.send(outcome.map(|a| Applied { seq, ..a }));
                         continue;
                     }
                     let next = *next;
@@ -1446,6 +1448,13 @@ fn main() -> Result<()> {
                         Ok(()) => {
                             let look_changed = next.look_formula != settings.look_formula;
                             settings = next;
+                            // Remote control's playlist, in force now: into
+                            // the shared copy at once (its handler writes
+                            // nothing; a refused one never gets there).
+                            #[cfg(feature = "connect")]
+                            if only_set {
+                                state::share_applied(&shared_settings, seq, None, Some(&settings.set));
+                            }
                             // (The handler puts its copy in the shared
                             // settings once this replies: no clone and no
                             // lock here, on the display core.)
@@ -1555,7 +1564,7 @@ fn main() -> Result<()> {
                                     engine.as_ref().map_or(0, |e| e.catalog_len()),
                                 ))
                             };
-                            let _ = reply.send(outcome);
+                            let _ = reply.send(outcome.map(|a| Applied { seq, ..a }));
                         }
                     }
                 }
@@ -1743,6 +1752,10 @@ fn main() -> Result<()> {
                     if !sched.off() && ptest.is_none() {
                         panel.set_brightness(sched.brightness(&settings));
                     }
+                    // In force now: into the shared copy at once (a u8,
+                    // one short lock), stamped so an earlier LAN change
+                    // committed after it does not put the old one back.
+                    state::share_applied(&shared_settings, state::next_apply_seq(), Some(v), None);
                     remote_dirty = Some(Instant::now());
                     // A planned restart meanwhile writes them first.
                     SETTINGS_UNSAVED.store(true, Ordering::Relaxed);
@@ -2160,7 +2173,9 @@ fn main() -> Result<()> {
                 if let Err(e) = nvs_config.save(&settings) {
                     log::error!("clearing the set in NVS failed ({e:#}); the default plays for this boot only");
                 }
-                *shared_settings.lock().unwrap() = settings.clone();
+                // (The shared copy's playlist only: whatever else a LAN
+                // change put there stays.)
+                state::share_applied(&shared_settings, state::next_apply_seq(), None, Some(""));
                 settings_card::save_soon(shared_settings.clone());
             }
             // Still what should play? A schedule rule, Follow RePlayOS or
@@ -2286,7 +2301,7 @@ fn main() -> Result<()> {
                         // at once rather than retrying a manifest that is not
                         // there.
                         if heal_missing_set(&mut settings, &mut nvs_config) {
-                            *shared_settings.lock().unwrap() = settings.clone();
+                            state::share_applied(&shared_settings, state::next_apply_seq(), None, Some(&settings.set));
                             settings_card::save_soon(shared_settings.clone());
                             last_build_try = None;
                             continue;
@@ -3046,6 +3061,7 @@ fn rebuild_context(
                 index: Some(IndexSource::Loaded),
                 index_ms: started.elapsed().as_millis() as u64,
                 overrides: ov.len(),
+                seq: 0,
             })
         }
         Ok(_) => Err(format!("{} is empty", ctx.index)),
@@ -3961,6 +3977,7 @@ fn finish_build(
                     index: Some(source),
                     index_ms: ms,
                     overrides: ov.len(),
+                    seq: 0,
                 })
             }
         }

@@ -484,6 +484,42 @@ class Lane:
             cfg = (await self.http("GET", "/api/config"))[1] or {}
             self.expect(code == 200 and r and r.get("ok") and cfg.get("brightness") == 60 and cfg.get("dwell_max") == dwell,
                         "a LAN config change racing a remote brightness: both kept", f"PUT {code}, ack {r}, brightness {cfg.get('brightness')}, dwell_max {cfg.get('dwell_max')} (want {dwell})")
+            # Both orders of a remote brightness and a LAN one, made certain
+            # by the test hooks: whichever the player applied last is what
+            # the shared copy (GET /api/config, the card's copy) keeps.
+            # (a) The remote one applied first, its answer held
+            # (remote_delay) while the LAN's is applied and committed: the
+            # remote answer's late end must not put its value back.
+            await asyncio.sleep(1.2)
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("brightness", {"v": 50})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"brightness": 52})
+            r = await a.ack(f)
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("brightness") == 52,
+                        "a remote brightness, then a LAN one while the remote's answer is held: the LAN's (applied last) kept",
+                        f"held {bool(held)}, PUT {code}, ack {r}, brightness {cfg.get('brightness')} (want 52)")
+            # (b) The LAN one applied first, its commit held (commit_delay)
+            # while the remote one is applied: the LAN commit must not put
+            # its older value over the one in force, and says the one in force.
+            await asyncio.sleep(1.2)
+            await self.http("POST", "/api/test/clock?commit_delay=3000")
+            mark = self.emu.mark()
+            put = asyncio.create_task(self.http("PUT", "/api/config", {"brightness": 54}))
+            held = await self.seen(re.compile(r"clock-test: this settings change waits"), mark)
+            r = await cmd("brightness", {"v": 56})
+            code, body = await put
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: brightness=(\d+)"), mark)
+            self.expect(bool(held) and code == 200 and r and r.get("ok") and cfg.get("brightness") == 56 and (body or {}).get("brightness") == 56
+                        and logged and logged[-1][1].group(1) == "56",
+                        "a LAN brightness, then a remote one before the LAN's commit: the remote's (applied last) kept, the LAN answer and log say it",
+                        f"held {bool(held)}, PUT {code} {(body or {}).get('brightness')}, ack {r}, brightness {cfg.get('brightness')} (want 56), logged {[m.group(1) for _, m in logged]}")
             path = ((await self.status()).get("now_playing") or {}).get("next") or ((await self.status()).get("now_playing") or {}).get("path")
             if path and path.startswith("/gifs/"):
                 r = await cmd("play", {"path": path})
@@ -543,7 +579,7 @@ class Lane:
             mark = self.emu.mark()
             f = a.frame("playlist", {"set": sets[0]})
             await a.ws.send_bytes(f)
-            held = await self.seen(re.compile(r"clock-test: this remote setting waits"), mark)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
             code, _ = await self.http("PUT", "/api/config", {"dwell_max": dwell2})
             n_f = odc.loads(f[odc.COMMAND_HEAD:])["n"]
             r = await a.until("ack", lambda m: m.get("n") == n_f, timeout=60)
@@ -556,6 +592,26 @@ class Lane:
             await asyncio.sleep(1.2)
             r = await cmd("playlist", {"set": ""})
             await self.wait("back on the main list again", lambda: self._manifest("filelist"), 300)
+            # A remote playlist the player refuses, a LAN change of another
+            # field committed while its answer is held: the refused playlist
+            # is never in the shared copy (so never in the LAN change's
+            # commit, its log line, GET /api/config or the card's copy).
+            await asyncio.sleep(1.2)
+            dwell3 = dwell2 + 1
+            await self.http("POST", "/api/test/clock?remote_delay=3000")
+            mark = self.emu.mark()
+            f = a.frame("playlist", {"set": "lane-refused-set"})
+            await a.ws.send_bytes(f)
+            held = await self.seen(re.compile(r"clock-test: this remote setting's answer waits"), mark)
+            code, _ = await self.http("PUT", "/api/config", {"dwell_max": dwell3})
+            r = await a.ack(f)
+            await asyncio.sleep(0.5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            logged = self.emu.find(re.compile(r"config applied: .* set='([^']*)'"), mark)
+            self.expect(bool(held) and code == 200 and r and (r.get("err") == "bad-arg" or (r.get("r") or {}).get("pending")) and cfg.get("set") in ("", None) and cfg.get("dwell_max") == dwell3
+                        and logged and logged[-1][1].group(1) == "",
+                        "a refused remote playlist, a LAN change committed while its answer is held: the playlist never in the shared copy or the LAN commit",
+                        f"held {bool(held)}, PUT {code}, ack {r}, set {cfg.get('set')!r}, dwell_max {cfg.get('dwell_max')} (want {dwell3}), logged {[m.group(1) for _, m in logged]}")
             await asyncio.sleep(1.2)
             r = await cmd("controllers")
             ctls = (r or {}).get("r") or []

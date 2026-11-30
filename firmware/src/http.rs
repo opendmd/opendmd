@@ -1778,7 +1778,12 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
     server.route("/api/test/clock", Method::Post, |req| {
         if let Some(ms) = query_param(req.query(), "remote_delay").and_then(|v| v.parse::<u32>().ok()) {
             crate::connect::remote_delay(ms);
-            log::warn!("clock-test: the next remote setting waits {ms} ms before the player on purpose (connect-test)");
+            log::warn!("clock-test: the next remote setting's answer waits {ms} ms on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
+        if let Some(ms) = query_param(req.query(), "commit_delay").and_then(|v| v.parse::<u32>().ok()) {
+            COMMIT_DELAY_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
+            log::warn!("clock-test: the next settings change waits {ms} ms before its commit on purpose (connect-test)");
             return req.json(r#"{"ok":true}"#);
         }
         #[cfg(all(feature = "connect-formula-add", feature = "connect-test"))]
@@ -3774,7 +3779,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         let named = Named::NONE
             .with(Named::LOOK, patch.look_formula.is_some())
             .with(Named::BOOT, patch.boot_formula.is_some())
-            .with(Named::BRIGHTNESS, patch.brightness.is_some() || patch.max_brightness.is_some())
+            .with(Named::BRIGHTNESS, patch.brightness.is_some())
             .with(Named::SET, patch.set.is_some());
 
         let (tx, rx) = mpsc::channel();
@@ -3806,7 +3811,17 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 // The fields this request did not name, as in force (Remote
                 // control's brightness or playlist meanwhile): what the log,
                 // the answer and the shared copy say.
-                let shared = commit_config(&c.settings, shared, named);
+                // (The emulator's lane: something applied after this
+                // request, before its commit.)
+                #[cfg(feature = "connect-test")]
+                {
+                    let ms = COMMIT_DELAY_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    if ms > 0 {
+                        log::warn!("clock-test: this settings change waits {ms} ms before its commit on purpose (connect-test)");
+                        std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+                    }
+                }
+                let shared = commit_config(&c.settings, shared, named, applied.seq);
                 let saved_brightness = shared.brightness;
                 info!(
                     "config applied: brightness={}, look={}, glow={}, dwell={}..{}s, shuffle={}, platforms='{}', set='{}', transition={}, attract='{}', panel_sync={} (split {})",
@@ -3879,17 +3894,28 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         }))
     }
 
+/// The emulator's Connect image only: the next `PUT /api/config` waits
+/// this long (ms) between the player's answer and its commit (`POST
+/// /api/test/clock?commit_delay=N`).
+#[cfg(feature = "connect-test")]
+static COMMIT_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The settings the main task applied become the shared ones (what
 /// `GET /api/config` reads), then the card's copy (`settings_card`): after
 /// `PUT /api/config` and Remote control's brightness and playlist alike,
-/// on CPU0. The fields the request did not name (`named`) are the shared
-/// copy's as they are now ([`crate::state::keep_unnamed`]). The settings in
-/// force come back (what the request's log line and answer say).
+/// on CPU0. The Formulas the request did not name (`named`) are the shared
+/// copy's as they are now ([`crate::state::keep_unnamed`]); its brightness
+/// and playlist go in only if it named them and nothing the main task
+/// applied after it (`seq`: Remote control's) is there already
+/// ([`crate::state::commit_applied`]). The settings in force come back
+/// (what the request's log line and answer say).
 #[optimize(size)]
-pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, named: crate::state::Named) -> Box<Settings> {
+pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, named: crate::state::Named, seq: u32) -> Box<Settings> {
+    use crate::state::Named;
     {
         let mut live = settings.lock().unwrap();
-        crate::state::keep_unnamed(&mut shared, &live, named);
+        crate::state::keep_unnamed(&mut shared, &live, named.with(Named::BRIGHTNESS, true).with(Named::SET, true));
+        crate::state::commit_applied(&mut shared, &live, named, seq);
         live.clone_from(&shared);
     }
     // Durable at once on the card (CPU0; `settings_card`).

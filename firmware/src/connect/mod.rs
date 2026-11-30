@@ -68,8 +68,8 @@ pub fn fadd_under_way() -> bool {
     fadd::add_held()
 }
 
-/// The emulator's Connect image: the next remote setting waits `ms`
-/// between the shared copy and the player (`POST /api/test/clock?remote_delay=N`).
+/// The emulator's Connect image: the next remote setting's answer waits
+/// `ms` once the player has answered (`POST /api/test/clock?remote_delay=N`).
 #[cfg(feature = "connect-test")]
 pub fn remote_delay(ms: u32) {
     dispatch::REMOTE_DELAY_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);

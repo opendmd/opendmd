@@ -1425,16 +1425,14 @@ impl Client {
         match p.rx.try_recv() {
             Ok(answer) => {
                 let p = self.pending.take().expect("held");
-                if let Some(after) = super::dispatch::settle(&self.link, p, answer) {
+                if let Some(after) = super::dispatch::settle(p, answer) {
                     self.save_card_after(after);
                 }
             }
             Err(crate::chan::TryRecvError::Empty) if p.until > Instant::now() => {}
             Err(_) => {
                 log::warn!("connect: a remote setting was never answered by the player");
-                if let Some(p) = self.pending.take() {
-                    super::dispatch::unsettle(&self.link, &p);
-                }
+                self.pending = None;
                 crate::state::drop_spent();
             }
         }
