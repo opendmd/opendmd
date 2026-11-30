@@ -9,7 +9,7 @@
 //! rewrites those blocks). The site draws every ```psi block of its Psi
 //! pages (the site repo's tools/site.py PSI_PAGES, psiref.js): each one compiles and
 //! lights something, and each ```psi-bad block (shown, never drawn) fails; every
-//! ```psi block of the guide's Psi pages (Make a Formula, How Psi thinks)
+//! ```psi block of the guide's Psi pages (Make a Formula, How Formulas work)
 //! is a whole, named Formula that lights the panel well.
 #![cfg(not(target_arch = "wasm32"))]
 
