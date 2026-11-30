@@ -173,6 +173,19 @@ pub fn forget_crashes() {
     guard(1).store(crashes_word(0), Relaxed);
 }
 
+/// A remote add landed a Formula (`connect::fadd`): a new source with a
+/// current `.psb`, or (`refill`) a source's `.psb` made current: the
+/// status's counts follow, as the mount pass would count them.
+#[cfg(feature = "connect-formula-add")]
+pub fn note_added(refill: bool) {
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let c = last.get_or_insert_with(Counts::default);
+    if !refill {
+        c.sources += 1;
+    }
+    c.current = (c.current + 1).min(c.sources);
+}
+
 /// `,"card_formulas":{…}` for `/api/status` (null before a card mounted).
 pub fn status_json() -> String {
     match *LAST.lock().unwrap_or_else(|p| p.into_inner()) {

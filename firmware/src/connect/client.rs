@@ -102,6 +102,11 @@ const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 const RAN: Duration = Duration::from_secs(60);
 /// After a ping, wait this long right there for its pong.
 const PONG_WAIT: Duration = Duration::from_millis(300);
+/// After a command, the worker turns this often for [`ACTIVE`]: a
+/// controller's next command (an add's next part, sent on the last ack)
+/// is read within this, not after the worker's idle second.
+const ACTIVE_POLL: Duration = Duration::from_millis(20);
+const ACTIVE: Duration = Duration::from_secs(5);
 /// Status while watched: at most this often on change, and at least this
 /// often anyway.
 #[cfg(esp32s3)]
@@ -240,6 +245,13 @@ pub struct Client {
     /// config commands stop (one card write for a drag), or at the
     /// session's end.
     pub(super) card_due: Option<Instant>,
+    /// The last command's arrival: the worker turns every [`ACTIVE_POLL`]
+    /// for [`ACTIVE`] after it.
+    active_at: Option<Instant>,
+    /// This turn's start, and the last turn's end (the worker's sleep
+    /// between: how long a frame could have waited to be read).
+    woke_at: Instant,
+    slept_at: Option<Instant>,
     /// Each key's last accepted command this boot.
     pub(super) last_use: Vec<(KeyId, Instant)>,
     /// Guests' `pair` messages for the next top-level turn.
@@ -335,6 +347,9 @@ impl Client {
             #[cfg(feature = "connect-formula-add")]
             land_run: None,
             card_due: None,
+            active_at: None,
+            woke_at: Instant::now(),
+            slept_at: None,
             last_use: Vec::new(),
             pair_reqs: Vec::new(),
             announced: None,
@@ -365,6 +380,8 @@ impl Client {
             },
         };
         let w = at.map_or(Duration::from_secs(1), |t| t.saturating_duration_since(Instant::now()).clamp(busy, Duration::from_secs(1)));
+        // (Commands coming: turned often, so the next is read at once.)
+        let w = if self.active_at.is_some_and(|t| t.elapsed() < ACTIVE) { w.min(ACTIVE_POLL) } else { w };
         if self.pending.is_some() || !self.paired_due.is_empty() || self.pair_store.is_some() {
             return w.min(Duration::from_millis(200));
         }
@@ -384,6 +401,7 @@ impl Client {
     #[optimize(size)]
     #[inline(never)]
     pub fn tick(&mut self, online: bool) {
+        self.woke_at = Instant::now();
         self.turn(online);
         // Pairing, at the top level (never under the read path).
         self.pairing();
@@ -399,6 +417,7 @@ impl Client {
             #[cfg(feature = "connect-test")]
             lite(|l| l.stack_unused = l.stack_unused.min(unused));
         }
+        self.slept_at = Some(Instant::now());
     }
 
     #[optimize(size)]
@@ -1291,6 +1310,8 @@ impl Client {
         let f = f.as_slice();
         let Some(sess) = self.sess.as_mut() else { return Ok(()) };
         let limits = proto::Limits { max_brightness: self.link.settings.lock().unwrap().max_brightness };
+        self.active_at = Some(Instant::now());
+        let gap_ms = self.slept_at.map_or(0, |s| self.woke_at.saturating_duration_since(s).as_millis() as u32);
         let t = now_us();
         #[cfg(feature = "connect-formula-add")]
         let checked = sess.check_adds(&self.keys, &limits, f, core_now(), &mut self.adds);
@@ -1317,6 +1338,7 @@ impl Client {
         };
         #[cfg(feature = "connect-test")]
         stack_probe("check", kind);
+        let t_run = now_us();
         let ack = match checked {
             Ok(acc) => {
                 self.note_use(acc.k);
@@ -1337,10 +1359,14 @@ impl Client {
         // What the command changed (keys, name): taken in now, so the next
         // frame is checked against the list as it is.
         let _ = self.sync_shared();
+        let t_ack = now_us();
         if let Some(a) = ack {
             let conn = self.conn.as_mut().expect("held");
             conn.text(&a)?;
         }
+        let (run_us, ack_us) = ((t_ack - t_run) as u32, (now_us() - t_ack) as u32);
+        tele(|t| t.note_timing(gap_ms, us, run_us, ack_us));
+        let _ = (gap_ms, run_us, ack_us);
         Ok(())
     }
 

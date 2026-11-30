@@ -1006,6 +1006,17 @@ it) or `PSRAM largest block` (an ESP32-S3 whose TLS lives in PSRAM),
 then what there is and what a handshake needs, e.g. `internal largest
 block 6 KB < 8 KB`.
 
+Builds that take Formulas added by remote (`connect-formula-add`, test
+images only) add `fadd` `{verify_us, verify_stack_left, verify_largest,
+land_stack_left, land_largest, verifies, gave_up}`: the last gallery
+verify's time and its task's stack left unused, the last landing task's
+stack left, the internal heap's largest free block as each began (B), the
+verifies run and those given up (the heap gate, or no answer within a
+second). A measuring build (`connect-measure`) adds to `commands`
+`last` `{waited_ms, check_us, run_us, ack_us}` (the worker's sleep before
+the turn that read the command, its check, its run, its ack's send) and
+`run_max_us`, `ack_max_us`.
+
 ### PUT /api/connect
 
 `{"enabled": bool}` and/or `{"name": "…"}`; anything else is a `400`

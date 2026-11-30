@@ -294,6 +294,30 @@ static LAST_VERIFY_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 static LAST_VERIFY_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static VERIFIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static GAVE_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The last landing task's stack left unused, and the largest free block
+/// as it began (B).
+static LAST_LAND_LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_LAND_LARGEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The largest free block as the last verify began (B).
+static LAST_VERIFY_LARGEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `,"fadd":{…}` for Connect's status: the gallery verify's time and its
+/// task's stack left, the landing task's stack left, the largest free block
+/// as each began, the verifies run and those given up (the heap gate, or
+/// no answer in time).
+pub fn status_fields() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    format!(
+        r#","fadd":{{"verify_us":{},"verify_stack_left":{},"verify_largest":{},"land_stack_left":{},"land_largest":{},"verifies":{},"gave_up":{}}}"#,
+        LAST_VERIFY_US.load(Relaxed),
+        LAST_VERIFY_LEFT.load(Relaxed),
+        LAST_VERIFY_LARGEST.load(Relaxed),
+        LAST_LAND_LEFT.load(Relaxed),
+        LAST_LAND_LARGEST.load(Relaxed),
+        VERIFIES.load(Relaxed),
+        GAVE_UP.load(Relaxed),
+    )
+}
 
 /// Gallery verifies run since boot (the emulator lane's flood count).
 #[cfg(feature = "connect-test")]
@@ -425,6 +449,7 @@ fn run_verify(job: Box<fadd::VerifyJob>) -> Option<Result<Signed, Refusal>> {
         GAVE_UP.fetch_add(1, Relaxed);
         return None;
     }
+    LAST_VERIFY_LARGEST.store(crate::state::largest_free_block() as u32, Relaxed);
     let t = std::time::Instant::now();
     // SAFETY: a query about the calling task (the network worker).
     let prio = unsafe { esp_idf_sys::uxTaskPriorityGet(core::ptr::null_mut()) };
@@ -762,7 +787,9 @@ impl Client {
     /// dropped: [`fadd::Adds::landing_done`]), and its answer.
     fn land_finish(&mut self, (landing, left): (Landing, u32)) -> Done {
         log::info!("formula-add: checked and landed on a task of its own ({left} B of its stack left)");
+        LAST_LAND_LEFT.store(left, std::sync::atomic::Ordering::Relaxed);
         let h = self.adds.held.as_ref();
+        let refill = h.is_some_and(|h| h.refill);
         let (stem, kid, rev) = (h.map(|h| h.target.clone()).unwrap_or_default(), h.map_or(0, |h| h.signed().kid()), h.map_or(0, |h| h.signed().rev()));
         let now = core_now();
         let (out, answer) = match landing {
@@ -785,6 +812,7 @@ impl Client {
                     log::warn!("formula-add: /formulas/{stem}.psb could not be given its source's date: the next start may prepare it again (a signed add of the same Formula puts it back)");
                 }
                 crate::fatidx::note_written(&format!("{}/{stem}.psi", dir()));
+                crate::card_formulas::note_added(refill);
                 // (A board measurement: the network worker's stack never
                 // used yet, with the add's checks and landing on it.)
                 // SAFETY: a read of the calling task's own high-water mark.
@@ -836,6 +864,7 @@ impl Client {
         let ((src_len, src_sha), (psb_len, psb_sha)) = ((signed.src().0, *signed.src().1), (signed.psb().0, *signed.psb().1));
         let job = move || {
             let _claim = claim;
+            LAST_LAND_LARGEST.store(crate::state::largest_free_block() as u32, std::sync::atomic::Ordering::Relaxed);
             // The bytes as the card holds them, against the signature.
             let Some(src) = source_read(&src_part).filter(|_| !fails_on_purpose(At::Card)) else { return Landing::CardFault };
             let psb_back = (psb.len() as u32, fadd::sha256_of(&psb[..]).unwrap_or_default());

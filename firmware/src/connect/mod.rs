@@ -683,8 +683,12 @@ fn lite_fields() -> String {
     let stack = format!(r#","stack_unused":{}"#, l.stack_unused);
     #[cfg(not(feature = "connect-test"))]
     let stack = "";
+    #[cfg(feature = "connect-formula-add")]
+    let fadd = fadd::status_fields();
+    #[cfg(not(feature = "connect-formula-add"))]
+    let fadd = "";
     format!(
-        r#""state":{},"since_s":{},"opened":{},"reconnects":{},"resumed":{},"handshake_ms":{},"refused":{},"too_old":{},"watched":{},"last_error":{},"last_error_s":{},"waiting":{}{stack}"#,
+        r#""state":{},"since_s":{},"opened":{},"reconnects":{},"resumed":{},"handshake_ms":{},"refused":{},"too_old":{},"watched":{},"last_error":{},"last_error_s":{},"waiting":{}{stack}{fadd}"#,
         json_string(l.state),
         l.since_s,
         l.opened,

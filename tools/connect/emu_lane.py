@@ -2107,6 +2107,25 @@ class Lane:
         self.expect(bool(held) and ok_b and (r or {}).get("r") == {"done": True, "stem": stem} and await self.parts_of(70) is None,
                     "another key's add and part while a landing holds: busy with retry_ms, nothing begun; the landing lands", f"{json.dumps(rb)} {json.dumps(rbp)} then {json.dumps(r)}")
         await clean()
+        # Throughput: the parts back to back, each sent on the last's ack (as
+        # a page sends them): the worker turns often after a command, so
+        # each ack comes within a few of its polls, not after its idle
+        # second (an emulated second is about a third of one here).
+        r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 73), src, psb, parts=False)
+        stream = src + psb
+        lat = []
+        for off in range(0, len(stream), odc.ADD_MAX_PART):
+            t0 = time.time()
+            x = await cmd("formula-part", {"id": 73, "off": off, "data": odc.b64url(stream[off: off + odc.ADD_MAX_PART])})
+            lat.append(time.time() - t0)
+            if not (x and x.get("ok")):
+                break
+        mean = sum(lat) / max(1, len(lat))
+        self.report["part_ack_wall_s"] = {"parts": len(lat), "mean": round(mean, 3), "max": round(max(lat or [0]), 3)}
+        self.expect(x and (x.get("r") or {}).get("done") and mean < 0.25,
+                    "throughput: parts sent back to back, each on the last's ack: the mean ack well under the worker's idle second",
+                    f"{len(lat)} parts, mean {mean * 1000:.0f} ms, max {max(lat or [0]) * 1000:.0f} ms wall")
+        await clean()
         # Its key removed mid-landing (key E): the landing ends as it would
         # (landed), the add gone with the key, no part file.
         self.key_e = nacl.signing.SigningKey(hashlib.sha256(b"emu-lane add key E").digest())
