@@ -98,14 +98,30 @@ export async function put(f) {
   }
   let file = f.file;
   if (!file) {
-    // (A new one never lands on a name taken on the card: FAT matches names in any case, and a compiled file
-    // with no source, a gallery add's half, takes its name too. The next free `-2`, `-3`, … as a gallery add does.)
+    // A new one never replaces a file: written only where none is (the panel answers 409 if one is, even one
+    // this page hasn't seen: another browser's, a gallery add's), else the next free `-2`, `-3`, … as a gallery
+    // add does. Names the list already shows as taken are skipped first: FAT matches them in any case, and a
+    // compiled file with no source (a gallery add's half) takes its name too.
     const s = slug(f.name || ''), used = new Set([...cache.map((x) => x.file.toLowerCase()), ...[...built].map((p) => p.replace(/\.psb$/, '.psi'))]);
-    file = `${DIR}/${s}.psi`;
-    for (let n = 2; used.has(file.toLowerCase()); n++) file = `${DIR}/${s}-${n}.psi`;
+    const at = (n) => `${DIR}/${s}${n > 1 ? '-' + n : ''}.psi`;
+    let n = 1;
+    for (let k = 0; ; k++, n++) {
+      while (used.has(at(n).toLowerCase())) n++;
+      file = at(n);
+      try { await app.src.writeFile(file, f.src, { createNew: true }); break; } catch (e) {
+        if (e.status !== 409 || k >= 20) throw e;
+      }
+    }
+    // (Its compiled file follows the name the source won; if that fails the new source goes again: no Formula
+    // half made.)
+    try { await compile(file, f.src); } catch (e) {
+      await app.src.deleteFile(file).catch(() => {});
+      throw e;
+    }
+  } else {
+    await app.src.writeFile(file, f.src);
+    await compile(file, f.src);
   }
-  await app.src.writeFile(file, f.src);
-  await compile(file, f.src);
   const rec = { id: file, file, name: f.name, src: f.src, a: f.a, b: f.b, c: f.c };
   keepVals(rec);
   const k = cache.findIndex((x) => x.file === file);
@@ -119,6 +135,8 @@ export async function drop(f) {
   if (!card) { store.set('psi.mine', local().filter((x) => x.id !== f.id)); cache = local(); return; }
   await app.src.deleteFile(f.file);
   await app.src.deleteFile(psb(f.file)).catch(() => {});
+  built.delete(psb(f.file).toLowerCase());
+  checked.delete(psb(f.file).toLowerCase());
   cache = cache.filter((x) => x.file !== f.file);
 }
 

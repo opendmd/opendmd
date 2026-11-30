@@ -425,6 +425,9 @@ async function arrived(f) {
   for (const k of 'abc') if (f[k] != null) vals[k] = f[k];
   const had = mine().find((x) => x.src === src || x.src === f.src);
   if (had) { toast(`“${name}” is already under Your formulas`, 'ok'); return { ...had, ...vals }; }
+  // (Another text with a name one of yours has: numbered, its name line to match, never two of one name.)
+  const nm = freeName(name, namesBut(null)), ns = nm !== name && T(() => P.declare(src, 'name', 0, `name "${declText(nm, MAX_NAME)}"`), '');
+  if (ns && ctlOf({ src: ns })?.name === declText(nm, MAX_NAME)) return arrived({ ...f, name: nm, src: ns });
   const rec = await S.put({ name, src, ...vals });
   toast(`“${name}” is saved ${S.onCard() ? 'on your panel' : 'in this browser'}, under Your formulas`, 'ok');
   return rec;
@@ -466,10 +469,16 @@ function choose(text, opts, at) {
   return new Promise((res) => {
     const r = at?.getBoundingClientRect?.() || { left: innerWidth / 2 - 125, bottom: 120 };
     let k = -1;
-    const el = h('div.menu', { id: 'psi-choose', role: 'alertdialog', 'aria-label': text }, h('p', { style: 'margin:4px 8px' }, text),
-      opts.map((t, i) => h('button.mi' + (i ? '' : '.pri'), { id: 'psi-choose-' + i, onclick: () => { k = i; closeMenu(); } }, t)));
+    const bs = opts.map((t, i) => h('button.mi' + (i ? '' : '.pri'), { id: 'psi-choose-' + i, onclick: () => { k = i; closeMenu(); } }, t));
+    // (Tab stays in it; the last button is Cancel where there is one.)
+    const el = h('div.menu', { id: 'psi-choose', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': text,
+      onkeydown: (e) => { if (e.key !== 'Tab') return; const i = bs.indexOf(document.activeElement), n = e.shiftKey ? (i <= 0 ? bs.length - 1 : i - 1) : (i + 1) % bs.length; e.preventDefault(); bs[n].focus(); } },
+    h('p', { style: 'margin:4px 8px' }, text), bs);
+    // (A "Saved ✓" from before is not news beside the question.)
+    for (const t of document.querySelectorAll('#psi-ed .tick')) t.textContent = '';
     el.onclose = () => res(k);
     popup(el, r.left, r.bottom + 4);
+    bs[0].focus({ preventScroll: true });
   });
 }
 // Your Formulas' names, as compared (case aside), but `self`'s (its id).
@@ -486,7 +495,9 @@ function freeName(name, taken, always) {
 // One of yours as a copy, saved beside it (js/fstore.js: a name of its own on the panel, its `name` line to
 // match): what referred to the original keeps to it. The copy's record.
 async function duplicate(f, name) {
-  const src = T(() => P.declare(f.src, 'name', 0, `name "${declText(name, MAX_NAME)}"`), '') || f.src;
+  const src = T(() => P.declare(f.src, 'name', 0, `name "${declText(name, MAX_NAME)}"`), '');
+  // (Never a copy that still says the original's name.)
+  if (!src || ctlOf({ src })?.name !== declText(name, MAX_NAME)) throw new Error('its name couldn’t be written into the copy');
   const rec = await S.put({ name, src, a: f.a, b: f.b, c: f.c });
   hist((m) => m.keep(hkey(rec), rec, 's'));
   return rec;
@@ -1269,32 +1280,67 @@ function editor() {
   // asks first: a new Formula (the original left as it was) or the same one renamed (what refers to it follows).
   // `how`: 'new' (Save a copy, or Save as new: a new one, the editor on it), 'rename', else as it comes.
   // A name another of yours has is never taken silently: a numbered one is offered.
+  // (One save at a time: Save, Save a copy and the saves before a playlist line, the look or the start-up show
+  // are off while one runs and a moment after (a double tap is one tap), and one asked for meanwhile is dropped.)
+  let saving = false;
   async function save(how) {
+    if (saving) throw new Error('not saved');
     if (!ready()) throw new Error('it doesn’t work yet');
-    const f = B.draft;
+    saving = true;
+    for (const b of [saveB, copyB]) if (b) b.disabled = true;
+    try { return await saving1(how); } finally {
+      setTimeout(() => {
+        saving = false;
+        for (const b of [saveB, copyB]) if (b) b.disabled = false;
+      }, 600);
+    }
+  }
+  // The prompt by what the user pressed: that button if it is on screen (an implicit save: a playlist line, the
+  // look, the start-up show), else Save, brought into view.
+  function anchor() {
+    const a = document.activeElement?.closest?.('button');
+    if (a && a !== saveB && a.isConnected && a.offsetParent && el.contains(a)) return a;
+    saveB.scrollIntoView({ block: 'nearest' });
+    return saveB;
+  }
+  async function saving1(how) {
+    const f = B.draft, n0 = name.value, src0 = ta.value;
     f.name = name.value.trim() || `My formula ${mine().length + 1}`;
     const was = f.id != null ? (f.was ?? f.name) : null;
     if (!how && was != null && f.name !== was) {
-      const k = await choose(`Save as a new Formula, or rename “${was}”?`, ['Save as new', `Rename “${was}”`], saveB);
-      if (k < 0) throw new Error('not saved');
+      const k = await choose(`Save as a new Formula, or rename “${was}”?`, ['Save as new', `Rename “${was}”`, 'Cancel'], anchor());
+      if (k < 0 || k > 1) { f.name = n0.trim() || f.name; throw new Error('not saved'); }
       how = k ? 'rename' : 'new';
     }
     const fresh = how === 'new' || f.id == null;
     // (A copy with the name it had: the next free number. Another of yours with this name: asked.)
-    if (how === 'new' && f.name === was) f.name = freeName(f.name, namesBut(null), true);
-    const taken = namesBut(fresh ? null : f.id), n2 = freeName(f.name, taken);
-    if (n2 !== f.name) {
-      const k = await choose(`Another of your Formulas is called “${f.name}”.`, [`Save it as “${n2}”`, 'Cancel'], saveB);
+    let nm = how === 'new' && f.name === was ? freeName(f.name, namesBut(null), true) : f.name;
+    const n2 = freeName(nm, namesBut(fresh ? null : f.id));
+    if (n2 !== nm) {
+      const k = await choose(`Another of your Formulas is called “${nm}”.`, [`Save it as “${n2}”`, 'Cancel'], anchor());
       if (k !== 0) throw new Error('not saved');
-      f.name = n2;
+      nm = n2;
     }
+    f.name = nm;
     name.value = f.name;
     // The name is its `name` line (written on the field's change: here too, in case none came).
     nameIn();
     const src = ta.value, k0 = hkey(f);
+    // The text as it was opened (or last saved), kept first, so what is replaced can be had back.
+    const opened = f.id != null && !fresh && f.base ? f.base.slice(0, f.base.lastIndexOf('\n\0')) : null;
     let r;
     const done = said(async () => {
-      const rec = await S.put(fresh ? { name: f.name, src, a: f.a, b: f.b, c: f.c } : { id: f.id, file: f.file, name: f.name, src, a: f.a, b: f.b, c: f.c });
+      let rec;
+      try {
+        rec = await S.put(fresh ? { name: f.name, src, a: f.a, b: f.b, c: f.c } : { id: f.id, file: f.file, name: f.name, src, a: f.a, b: f.b, c: f.c });
+      } catch (e) {
+        // Nothing half made (js/fstore.js takes a new one's source away again): the name and text as they were,
+        // so trying again asks the same and numbers the same.
+        f.name = n0.trim();
+        name.value = n0;
+        if (ta.value !== src0) edit(src0);
+        throw e;
+      }
       if (fresh && f.id != null) {
         // A new one from one of yours: its own Earlier versions from here (the original keeps its own).
         f.id = rec.id;
@@ -1304,7 +1350,11 @@ function editor() {
         hist((m) => m.keep(hkey(f), { ...f, src }, 's'));
       } else {
         f.id = rec.id;
-        hist((m) => { m.move(k0, hkey(f)); m.keep(hkey(f), { ...f, src }, 's'); });
+        hist((m) => {
+          m.move(k0, hkey(f));
+          if (opened != null && opened !== src) m.keep(hkey(f), { ...f, name: was ?? f.name, src: opened }, 'o');
+          m.keep(hkey(f), { ...f, src }, 's');
+        });
       }
       f.was = f.name;
       if (copyB) copyB.hidden = false;
@@ -1327,8 +1377,8 @@ function editor() {
       PS?.drop(live);
       B.draft = f;
       f.base ??= sig(f);
-      // (One of yours: the name it was saved with, to tell a rename.)
-      if (f.id != null) f.was ??= f.name;
+      // (One of yours: the name it was saved with, to tell a rename; a draft kept before there was one, its record's.)
+      if (f.id != null) f.was ??= mine().find((x) => x.id === f.id)?.name ?? f.name;
       if (copyB) copyB.hidden = f.id == null;
       name.value = f.name || '';
       ta.value = f.src;
