@@ -7535,7 +7535,8 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     examples = bundled()
     tiles = page.eval_on_selector_all("#psi-ex .psi-tile", "els => els.map(e => e.dataset.name)")
     more = page.get_attribute("#psi-more", "href")
-    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile canvas')].filter(c => {
+    # (A look's thumbnail is over black, as on a panel with nothing under it: never a stock picture. It may be dark.)
+    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile:not(:has(.psi-badge)) canvas')].filter(c => {
         const d = c.getContext('2d').getImageData(0, 0, 128, 32).data; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 90) return false; return true; }).length""")
     # One card, Bundled: the ten the panel comes with (those that draw over a
     # GIF have the look badge), and More Formulas: the online gallery.
@@ -7544,7 +7545,7 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     badged = page.eval_on_selector_all("#psi-ex .psi-tile:has(.psi-badge)", "els => els.map(e => e.dataset.name)")
     check(len(psi) == 1 and tiles == [e["name"] for e in examples] and len(tiles) == 10 and badged == over and len(over) == 5 and dark == 0
           and page.locator("#psi-ex-over").count() == 0 and more == "https://opendmd.dev/formulas/",
-          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every thumbnail lit ({dark} dark); More Formulas -> {more}")
+          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every thumbnail but a look's lit ({dark} dark); More Formulas -> {more}")
     wait_lit(page, "#psi-panel", "formulas: the first example in Details")
     a = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(300)
@@ -8691,9 +8692,10 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
 
 
 def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
-    """Formulas over a GIF: an example that draws over one plays over the
-    sample picture, then over a GIF picked from the playlist (decoded by
-    pkg-art) and changes with it; Show over the panel's GIF sends
+    """Formulas over a GIF: an example that draws over one plays over black
+    (never a stock picture), the line beside it saying part of it is see-through; then
+    over a GIF picked from the playlist (decoded by pkg-art), named, and
+    changes with it; ✕ puts it back over black; Show over the panel's GIF sends
     `"over":true` and takes it off again; Set as the panel's look (it
     declares `look`) sets the config, Settings › Panel lists it and None
     clears it; Save as GIF over the GIF."""
@@ -8704,22 +8706,40 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     page.goto(base + "/#formulas")
     open_formulas(page)
     page.click("#psi-ex .psi-tile[data-name='Old photo']")
-    wait_lit(page, "#psi-panel", "formulas over: Old photo in Details")
-    check(page.is_visible("#psi-under") and page.inner_text("#psi-under-name") == "a sample picture"
+    page.wait_for_function("+document.querySelector('#psi-panel').dataset.frames > 3", timeout=20000)
+    page.wait_for_timeout(300)
+    black = lambda: page.evaluate("""() => { const c = document.querySelector('#psi-panel'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 150) n++; return n; }""")
+    say = page.inner_text("#psi-under-say")
+    dim = black()
+    check(page.is_visible("#psi-under") and say == "Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here."
+          and page.is_hidden("#psi-under-clear") and dim < 50
           and page.inner_text("#psi-show") == "Show over the panel’s GIF" and page.inner_text("#psi-look") == "Set as the panel’s look"
           and page.is_visible("#psi-ex .psi-tile[data-name='Old photo'] .psi-badge"),
-          f"formulas over: drawn over the sample, Show over the panel’s GIF, Set as the panel’s look (it declares `look`) ({page.inner_text('#psi-show')!r})")
+          f"formulas over: drawn over black ({dim} bright px), said: {say!r}; Show over the panel’s GIF, Set as the panel’s look (it declares `look`) ({page.inner_text('#psi-show')!r})")
+    shot(page, "formulas-over-black", "laptop")
     s0 = canvas_sum(page, "#psi-panel")
     page.click("#psi-under-pick")
     page.wait_for_selector("#psi-glist .mi", timeout=10000)
     first = page.inner_text("#psi-glist .mi >> nth=0")
     page.click("#psi-glist .mi >> nth=0")
-    page.wait_for_function(f"document.querySelector('#psi-under-name').textContent == {json.dumps(first)}", timeout=30000)
+    page.wait_for_function(f"document.querySelector('#psi-under-name')?.textContent == {json.dumps(first)}", timeout=30000)
     page.wait_for_timeout(500)
     s1 = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(700)
     s2 = canvas_sum(page, "#psi-panel")
-    check(s1 != s0, f"formulas over: a GIF from the playlist ('{first}') is under it now ({s0} -> {s1}, then {s2})")
+    check(s1 != s0 and page.inner_text("#psi-under-say") == f"Drawn over {first}" and page.is_visible("#psi-under-clear"),
+          f"formulas over: a GIF from the playlist ('{first}') is under it now, and named ({s0} -> {s1}, then {s2}; {page.inner_text('#psi-under-say')!r})")
+    shot(page, "formulas-over-gif", "laptop")
+    # ✕: over black again, then the same GIF back for what follows.
+    page.click("#psi-under-clear")
+    page.wait_for_timeout(500)
+    check(page.inner_text("#psi-under-say").startswith("Part of this Formula is see-through") and black() < 50,
+          f"formulas over: ✕ puts it back over black ({black()} bright px)")
+    page.click("#psi-under-pick")
+    page.wait_for_selector("#psi-glist .mi", timeout=10000)
+    page.click("#psi-glist .mi >> nth=0")
+    page.wait_for_function(f"document.querySelector('#psi-under-name')?.textContent == {json.dumps(first)}", timeout=30000)
     # On the panel: over its GIF, then off again. (Over the GIF until the
     # playlist moves on, as on the firmware: the mock's 4 s dwell ending
     # between the play and the status read took it off, `formula_look`

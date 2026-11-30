@@ -1,11 +1,11 @@
 // Formulas' "Show on panel" (imported by js/formulas.js on a device): the
 // formula, compiled, becomes the panel's live item (POST /api/play/formula,
-// the compiled bytes as the body, so its length never rides on a path)
-// until the playlist moves on; changes made meanwhile follow it there as
-// live edits (`live=1`: the device swaps the formula in place, or says
-// 409 once it has moved on), ~200 ms apart, one request at a time, the
-// latest only. A formula that draws over a GIF goes over the panel's GIF
-// instead (`over=1`, until the playlist moves on; pressed again, off).
+// the compiled bytes as the body, so its length never rides on a path),
+// kept there until something else plays (docs/api.md); changes made meanwhile
+// follow it there as live edits (`live=1`: the device swaps the formula in
+// place, or says 409 once it has moved on), ~200 ms apart, one request at a
+// time, the latest only. A formula that draws over a GIF goes over the panel's
+// GIF instead (`over=1`, until the playlist moves on; pressed again, off).
 
 import { app } from './state.js';
 import { toast, emit } from './util.js';

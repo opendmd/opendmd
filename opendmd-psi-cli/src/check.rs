@@ -800,9 +800,11 @@ fn q(v: f64) -> i32 {
     q16((v.clamp(-32767.0, 32767.0) * 10000.0).round() as i32, 10000)
 }
 
-/// The web app's sample picture (js/psikit.js: a sky, a sun and hills),
-/// what the editor draws an over-the-GIF formula over: 128 × 32 RGB, top
-/// row first.
+/// A stock picture (a sky, a sun and hills) the contact sheet draws an
+/// over-the-GIF formula over, so a look can be judged from the sheet: a
+/// developer's tool only. The web app, the site and the gallery's
+/// thumbnails never show it (they draw such a formula over black, as the
+/// panel plays it on its own). 128 × 32 RGB, top row first.
 fn sample() -> Vec<u8> {
     let mut p = vec![0u8; W * H * 3];
     for i in 0..W * H {

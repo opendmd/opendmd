@@ -6,8 +6,8 @@
 // firmware's crate: the panel's frames byte for byte) through the LED
 // preview (`Preview.showRgb`); on a device, Show on panel (js/psishow.js).
 // A formula that reads what is under it (`ur ug ub ul`, layers that let it
-// show through) is drawn over a GIF: one picked from the Library or a file
-// (decoded by pkg-art), else a sample picture; on a device it can be shown
+// show through) is drawn over a GIF picked from the Library or a file
+// (decoded by pkg-art), else over black, as the panel plays one on its own; on a device it can be shown
 // over the panel's GIF. A Formula's settings (js/fsheet.js: its name, about,
 // controls and look, as edits of its declaration lines) make it one that
 // can be the panel's look (js/looks.js). The site's Formula page (/f/)
@@ -17,7 +17,7 @@ import { app } from './state.js';
 import { PanelPreview } from './preview.js';
 import { h, clear, on, store, toast, debounce, saver, base, SITE, drawn } from './util.js';
 import { popup, closeMenu, actions } from './overrides.js';
-import { controls, control, fit, Q, about, TIP, est, refused, TOO_HEAVY, marks, sample, declText, fetchFormula, READY, REMIX, MAX_NAME, MAX_PATH, MAX_SRC, compiler } from './psikit.js';
+import { controls, control, fit, Q, about, TIP, est, refused, TOO_HEAVY, marks, declText, fetchFormula, READY, REMIX, MAX_NAME, MAX_PATH, MAX_SRC, compiler } from './psikit.js';
 import * as S from './fstore.js';
 import { load } from './wasm.js';
 
@@ -96,16 +96,17 @@ const nameOf = (f) => ctlOf(f)?.name || f.name || '';
 const isOver = (f) => !!(info(f.src)[5] & 32);
 
 // --- What is under: the GIF picked (`U`: its name, RGB frames and when each
-// ends), else a sample picture (js/psikit.js: a sky, a sun and hills).
+// ends), else black, as on the panel when it plays one by itself (fx_psi: nothing
+// under it). Never a picture the user didn't pick.
 let U = null;
+const BLACK = new Uint8Array(12288);
 function underAt(ms) {
-  if (!U) return sample();
+  if (!U) return BLACK;
   const t = ms % U.total;
   let k = 0;
   while (U.end[k] <= t) k++;
   return U.f[k];
 }
-const underName = () => (U ? U.name : 'a sample picture');
 const underSet = [];
 function setUnder(u) {
   U = u;
@@ -132,7 +133,7 @@ async function loadGif(name, bytes) {
     setUnder({ name, f, end, total: t });
   } catch (e) { toast(`Couldn’t read that GIF: ${e.message || e}`, 'bad'); }
 }
-// Which GIF: one of the playlist's (the Library's titles), a file, or the sample.
+// Which GIF: one of the playlist's (the Library's titles), a file, or none (black).
 async function pickGif(btn) {
   const r = btn.getBoundingClientRect();
   const q = h('input', { type: 'search', id: 'psi-gq', placeholder: 'Find a GIF', 'aria-label': 'Find a GIF' });
@@ -146,17 +147,23 @@ async function pickGif(btn) {
   q.oninput = show;
   popup(h('div.menu.wide', { id: 'psi-gif-pick', role: 'dialog', 'aria-label': 'Draw it over a GIF' }, h('div.mh', 'Draw it over a GIF'), app.src && q, app.src && list,
     h('button.mi', { id: 'psi-gif-file', onclick: () => file.click() }, 'A GIF from this computer…'), file,
-    U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'The sample picture')), r.left, r.bottom + 4);
+    U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'No GIF')), r.left, r.bottom + 4);
   if (app.src) {
     const text = await app.text(app.activePath).catch(() => '');
     all = (text ? app.wasm.parseManifest(text) : []).filter((e) => !drawn(e.path)).map((e) => ({ t: e.title || base(e.path), p: e.path }));
     show();
   }
 }
-// The row that says what a formula is drawn over, with the picker.
+// The row under a see-through formula's preview (it reads what is under it, or lets it show through):
+// what it is drawn over, with the picker; with no GIF picked, why it looks as it does.
 function overRow(id) {
-  const name = h('b', { id: id + '-name' }), el = h('div.row.cap', { id, hidden: true }, 'Drawn over ', name, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'));
-  const upd = () => { name.textContent = underName(); };
+  const say = h('span', { id: id + '-say' }), name = h('b', { id: id + '-name' });
+  const clr = h('button.sm', { id: id + '-clear', 'aria-label': 'Draw it over black again', title: 'No GIF', onclick: () => setUnder(null) }, '✕');
+  const el = h('div.row.cap.psi-under', { id, hidden: true }, say, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'), clr);
+  const upd = () => {
+    if (U) { name.textContent = U.name; clear(say, 'Drawn over ', name); } else say.textContent = 'Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here.';
+    clr.hidden = !U;
+  };
   underSet.push(upd);
   upd();
   return el;
@@ -191,7 +198,7 @@ async function toList(f, btn, keep) {
 }
 const plBtn = (id, f, keep) => app.src && h('button', { id, onclick: (e) => toList(f(), e.currentTarget, keep) }, 'Add to playlist…');
 
-const NOTE = () => (app.device ? 'Show on panel plays it there until the playlist moves on (one that draws over a GIF, over the panel’s GIF); save it as a GIF to keep it.' : 'Formulas play here in the browser. Save one as a GIF to play it on an OpenDMD panel.');
+const NOTE = () => (app.device ? 'Show on panel keeps it on the panel until something else plays (one that draws over a GIF: over the panel’s GIF, until the next one).' : 'Formulas play here in the browser. Save one as a GIF to play it on an OpenDMD panel.');
 
 let PS = null;
 // An error's code and the reference's entry for it (js/psierr.js, imported

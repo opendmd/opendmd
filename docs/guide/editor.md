@@ -58,9 +58,12 @@ Under the preview are the controls for time.
 If you edit while the preview is paused, it draws the new text at the
 same moment of the loop.
 
-A Formula that draws over a GIF is shown over a sample picture. **Pick a
+A Formula that draws over a GIF (part of it is see-through, or it reads
+the picture under it) is shown over black, as the panel shows it when it
+plays on its own, and the line under the preview says so. **Pick a
 GIF…** draws it over one of the GIFs in your playlist or a GIF file from
-your computer, moving as the GIF does.
+your computer, moving as the GIF does; the line then names it, and **✕**
+goes back to black.
 
 ## When something is wrong
 
