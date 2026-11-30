@@ -386,7 +386,8 @@ pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
     // scenes and its lines are within 0-8 % on probe4's CAL_SCENES and
     // CAL_INK rows (the VM's); what is left is on the JIT's side, and the
     // rain's cost is "Neon city (rain 1)", probe5's.)
-    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4647, 4116),
+    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4683, 4203),
+    ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 6107, 5215),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,

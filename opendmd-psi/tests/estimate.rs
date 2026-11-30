@@ -452,6 +452,7 @@ const MEASURED_AT: &[(&str, &str, &str)] = &[
     ("JIT_EFFECTS Endless road", "opendmd-web/formulas/endless-road.psi", "1c04f6e"),
     ("CONSOLEB Storm front", "opendmd-web/formulas/storm-front.psi", "b51f789"),
     ("PAINT_FORMULAS Neon city", "opendmd-web/formulas/neon-city.psi", "f28a2bc"),
+    ("PAINT_FORMULAS Neon city (rain 1)", "opendmd-web/formulas/neon-city.psi", "f28a2bc"),
 ];
 
 /// A Formula's source as the player sees it: comments, blank lines and
