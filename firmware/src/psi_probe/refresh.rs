@@ -311,13 +311,30 @@ fn vm_row(r: &Row, under: &[u8], out: &mut [u8]) -> Result<String, String> {
 
 /// The real path (effect or look), JIT on and off: the row's number is
 /// the JIT's (`EFFECTS`: the VM's), then both.
-fn real_row(r: &Row, canvas: &mut Canvas) -> Result<String, String> {
+/// The last effect row's program, by its source's address: the next row of
+/// the same Formula (Neon city at another Rain) opens it again instead of
+/// compiling it on a heap the rows before have cut up.
+type Built = Option<(usize, Vec<u8>)>;
+
+fn real_row(r: &Row, canvas: &mut Canvas, built: &mut Built) -> Result<String, String> {
     for c in &fx_psi::RATE_FRAMES {
         c.store(0, Ordering::Relaxed);
     }
     let got = match r.how {
-        How::Effect(opts) => jit2::effect(r.name, r.src, opts, canvas),
+        How::Effect(opts) => {
+            let key = r.src.as_ptr() as usize;
+            if built.as_ref().is_none_or(|b| b.0 != key) {
+                // (The last one let go before this one is compiled.)
+                *built = None;
+                *built = jit2::build(r.name, r.src).map(|b| (key, b));
+            }
+            match built {
+                Some((_, psb)) => jit2::effect_psb(r.name, psb, opts, canvas),
+                None => None,
+            }
+        }
         How::LookPath => {
+            *built = None;
             // (As jit2::timings builds its looks: a look's own file for
             // `over 100`, the blend set on it otherwise.)
             let src = if r.blend == "over" && r.k == 100 {
@@ -370,23 +387,55 @@ pub(super) fn probe(start: Instant, stack0: u32) {
     }
     fx_psi::set_still_gate(Some(crate::still_gate));
     fx_psi::set_jit_gate(Some(crate::jit_gate));
+    // (An emulator image's cut-up heap: `OPENDMD_PROBE_LARGEST=N` at build
+    // time takes the heap in 2 KB blocks, then gives back all but one
+    // every N B, kept: the heap as much as before, its largest block under
+    // N, as probe4's board had it after Neon city's first run (73,696 B
+    // free, largest 40,960).)
+    if let Some(n) = option_env!("OPENDMD_PROBE_LARGEST").and_then(|v| v.parse::<usize>().ok()) {
+        let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(256);
+        while heap() > 4096 && blocks.len() < 256 {
+            let mut b = Vec::new();
+            if b.try_reserve_exact(2048).is_err() {
+                break;
+            }
+            b.resize(2048, 1);
+            blocks.push(b);
+        }
+        let every = (n / 2048).max(2);
+        let mut kept = 0usize;
+        for (i, b) in blocks.into_iter().enumerate() {
+            if i % every == every - 1 {
+                core::mem::forget(b);
+                kept += 2048;
+            }
+        }
+        say!(info, "psi-probe: refresh: ballast {kept} B kept, a 2 KB wall every {} B: heap {} B free, largest {} B (OPENDMD_PROBE_LARGEST={n})", every * 2048, heap(), crate::state::largest_free_block());
+    }
+    // (Each buffer only while its rows need it: the canvas for the real
+    // path's rows, which come first; the frame and the picture under the
+    // looks for the VM's, taken once the canvas is let go.)
     let mut canvas = Some(Canvas::new());
     let mut under: Option<Vec<u8>> = None;
-    let mut out = vec![0u8; psi::W * psi::H * 3];
+    let mut out: Vec<u8> = Vec::new();
+    let mut built: Built = None;
     let mut results = Vec::with_capacity(ROWS.len());
     let mut failed = 0u32;
     for r in ROWS {
         let t0 = Instant::now();
+        let (h0, big0) = (heap(), crate::state::largest_free_block());
         let got = match r.how {
             How::Vm { under: over, .. } => {
-                canvas = None;
+                (canvas, built) = (None, None);
+                out.resize(psi::W * psi::H * 3, 0);
                 vm_row(r, if over { picture(&mut under) } else { &[] }, &mut out)
             }
             How::LookVm => {
-                canvas = None;
+                (canvas, built) = (None, None);
+                out.resize(psi::W * psi::H * 3, 0);
                 vm_row(r, picture(&mut under), &mut out)
             }
-            How::Effect(_) | How::LookPath => real_row(r, canvas.get_or_insert_with(Canvas::new)),
+            How::Effect(_) | How::LookPath => real_row(r, canvas.get_or_insert_with(Canvas::new), &mut built),
         };
         let line = match got {
             Ok(values) => {
@@ -409,7 +458,7 @@ pub(super) fn probe(start: Instant, stack0: u32) {
             }
         };
         say!(info, "{line}");
-        say!(info, "psi-probe: refresh: heap {} B free (largest {} B) after {} {}", heap(), crate::state::largest_free_block(), r.table, r.name);
+        say!(info, "psi-probe: refresh: heap {h0} B free (largest {big0} B) before {} {}, {} B (largest {} B) after", r.table, r.name, heap(), crate::state::largest_free_block());
     }
     say!(info, "psi-probe: refresh rows: {} measured, {failed} failed, of {}", results.len(), ROWS.len());
     say!(info,

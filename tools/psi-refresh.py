@@ -303,14 +303,16 @@ def git(repo: Path, *args: str) -> str:
 def cmd_apply(a) -> int:
     repo = Path(a.repo).resolve()
     res = json.loads(Path(a.results).read_text())
-    if not res.get("done") or res.get("failed"):
-        print("the results are not a finished probe with no failed rows", file=sys.stderr)
+    # (With --only, a failed row not named is no matter.)
+    failed = [f for f in res.get("failed", []) if not a.only or f"{f['table']} {f['name']}" + (f" {f['look']}" if f["look"] not in ("-", None) else "") in a.only]
+    if not res.get("done") or failed:
+        print("the results are not a finished probe with no failed rows" + (f" (failed: {[f['name'] for f in failed]})" if failed else ""), file=sys.stderr)
         return 1
     # (A whole run of a probe build, unless --partial: every row the
     # report says it measured, and a firmware version that says probe.)
     if not a.partial:
         why = []
-        if res.get("of") is None or len(res["rows"]) != res["of"]:
+        if res.get("of") is None or len(res["rows"]) + len(res.get("failed", [])) != res["of"]:
             why.append(f"{len(res['rows'])} rows, the report says {res.get('of')}")
         if "probe" not in (res.get("firmware") or ""):
             why.append(f"firmware {res.get('firmware')!r} is not a probe build")
