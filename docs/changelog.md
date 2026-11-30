@@ -38,6 +38,10 @@ Formulas that never repeat get their full turn in a playlist.
   now called **Each GIF or Formula stays**.
 - A setting you change while a Formula is on the panel is saved within a
   minute, so cutting the power no longer loses it.
+- The editor's light / medium / heavy is closer to what the panel really
+  takes, and says when a Formula is close to the next rating ("light for the
+  panel, close to medium"). Rift patrol is now too heavy to play as a look
+  over your GIFs; it plays as before on its own.
 
 ## 1.1.0-beta.4 · 2026-11-26
 

@@ -377,18 +377,17 @@ pub const PAINT_FORMULAS: &[(&str, &str, &str, u32, u32)] = &[
     ("under-shake", include_str!("device/under-shake.psi"), "", 5312, 2563),
     // (Neon city: the gallery's as it is now, its air traffic, the skyline
     // and the street as scenes and the rain field included, at its defaults
-    // (Lightning 0.5, Rain 0) and at Rain 1, by psi-refresh probe5
-    // (1.1.0-beta.4.probe5, 2026-11-30): the real path, JIT off and on. The
-    // other rows here stay at their own runs'. Against the per-frame
-    // estimate at each setting (frame steps costed, `frame_ns`): VM -11 %
-    // and -8 %, JIT -18 % and -14 %. The rain itself is modelled within
-    // 1-3 % (Rain 0 -> 1: VM +1,424 µs measured, +1,437 estimated; JIT
-    // +1,012, +1,047); what is missing is about the same at both
-    // settings: ~510 µs on the VM and ~750 with the JIT, two thirds of it
-    // shared (a stage both run the same way) and ~250 µs the JIT's own.
-    // The next probe's rows bisect it.)
-    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4683, 4203),
-    ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 6107, 5215),
+    // (Lightning 0.5, Rain 0) and at Rain 1, by psi-refresh probe7
+    // (1.1.0-beta.4.probe7, 2026-11-30): the real path, JIT off and on, with
+    // the golden frames' seed (probe5's and probe6's had a new seed each
+    // open: ±6 % at Rain 1). The other rows here stay at their own runs'.
+    // Against the per-frame estimate at each setting: the VM within 5 %
+    // since row steps cost the board's (`row_ns`); the JIT's ~0.7 ms short
+    // at both settings, which its parts show too (NEON_PARTS) and the row
+    // kernel's own cost does not explain (probe7's row chain on the real
+    // path: ~55 ns a step a row): not yet found.)
+    ("Neon city", include_str!("../../opendmd-web/formulas/neon-city.psi"), "", 4635, 4251),
+    ("Neon city (rain 1)", include_str!("../../opendmd-web/formulas/neon-city.psi"), "b=1", 5691, 5150),
 ];
 
 // Frame steps (psi-refresh probe6, 1.1.0-beta.4.probe6, 2026-11-30, the
@@ -446,10 +445,11 @@ pub const SCENES_REAL: &[(&str, &str, u32, u32)] = &[
     ("guards rows", include_str!("device/guards-rows.psi"), 4552, 2838),
 ];
 // and Neon city without its draw block and with its scenes as plain
-// values, on the real path, VM and JIT (its own rows: PAINT_FORMULAS).
+// values, on the real path, VM and JIT (its own rows: PAINT_FORMULAS);
+// these two from probe7, with the golden frames' seed.
 pub const NEON_PARTS: &[(&str, &str, u32, u32)] = &[
-    ("no draw block", include_str!("device/neon-nodraw.psi"), 3556, 3186),
-    ("no scenes", include_str!("device/neon-noscenes.psi"), 5783, 4987),
+    ("no draw block", include_str!("device/neon-nodraw.psi"), 3528, 3093),
+    ("no scenes", include_str!("device/neon-noscenes.psi"), 5782, 5147),
 ];
 
 /// P0b-4 and the guards a row on a test board (paint80-01e06, 2026-11-04,

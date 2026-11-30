@@ -2938,8 +2938,14 @@ pub(crate) const NOISE_FLAT_NS: u32 = 565;
 /// for the chain's, which -13 % leaves within its rows; the look Old TV
 /// (13 row steps, +15 % at 360) holds it there. It was 10 µs a frame,
 /// ~310 ns a row, for every row step. (With the JIT the row stage is the
-/// kernel's: still 10 µs, the P0b-4 road's rows' fit; the JIT's own row
-/// cost is probe7's `CAL_JIT_PARTS`.)
+/// kernel's: still 10 µs a step a frame. probe7's row chain on the real
+/// path says the row kernel itself is ~55 ns a step a row (1,221 µs, where
+/// 10 µs reads +83 %), and the P0b-4 road's direct kernel frames fit
+/// either; but the Formulas measured on the real path with the JIT (Neon
+/// city, Endless road, Rotozoom floor, Time gate, the Megacity sketch) go
+/// 15-26 % under with it, even with the kernel's helper calls a row at the
+/// VM's cost: the 10 µs carries a cost of theirs not yet found, so it
+/// stays until a probe finds it.)
 pub(crate) fn row_ns(c: u8) -> u32 {
     ROW_STEP_NS + value_ns(c)
 }
