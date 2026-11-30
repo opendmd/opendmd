@@ -507,35 +507,11 @@ pub fn check_file_as(slug: &str, bytes: &[u8], trusted: bool) -> Result<Entry, V
     })
 }
 
-/// The picture a formula that draws over a GIF (`Program::over`: it reads
-/// `ur ug ub ul`, or its layers let what is under show through) is previewed
-/// over: the web app's sample (js/psikit.js `sample()`, a sky, a sun and
-/// hills; psi-check has a copy too), 128 × 32 RGB888, top row first.
-pub fn sample() -> Vec<u8> {
-    let mut p = vec![0u8; W * H * 3];
-    for i in 0..W * H {
-        let (x, y) = ((i % W) as f64, (i / W) as f64);
-        let (xi, yi) = (i % W, i / W);
-        let c = if y > 23.0 - 4.0 * (x / 13.0).sin() - 2.0 * (x / 5.0).sin() {
-            [30, (110 + (xi * 7 + yi * 13) % 50) as u8, 40]
-        } else if (x - 98.0).powi(2) + 1.5 * (y - 10.0).powi(2) < 50.0 {
-            [255, 215, 80]
-        } else {
-            [
-                (40 + yi * 6) as u8,
-                (60 + yi * 4) as u8,
-                (170 - yi * 3) as u8,
-            ]
-        };
-        p[i * 3..i * 3 + 3].copy_from_slice(&c);
-    }
-    p
-}
-
 /// One 128 × 32 RGB888 frame at `ms` into the loop, the controls at their
 /// defaults (its `control` lines') and the clock at [`CLOCK`]; a formula
-/// that draws over a GIF is drawn over [`sample`], as the web app's editor
-/// shows it.
+/// that draws over a GIF (`Program::over`) is drawn over black, as the panel
+/// plays it with nothing under it and as the web app's editor shows it until
+/// a GIF is picked (never over a stock picture).
 pub fn frame(prog: &Program, ms: u32) -> Vec<u8> {
     let mut inputs = Inputs {
         hour: CLOCK.0,
@@ -548,14 +524,13 @@ pub fn frame(prog: &Program, ms: u32) -> Vec<u8> {
     inputs.set_ms(prog, u64::from(ms));
     let mut scratch: Box<Scratch<128>> = Box::new(Scratch::new());
     let mut out = vec![0u8; W * H * 3];
-    let under = prog.over().then(sample);
     render_rows_ink(
         prog,
         &mut scratch,
         Some(&mut opendmd_psi::Ink::boxed()),
         &inputs,
         &OWN,
-        under.as_deref(),
+        None,
         u32::MAX,
         &mut out,
     );

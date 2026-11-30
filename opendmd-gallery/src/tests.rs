@@ -288,13 +288,14 @@ fn the_examples_pass() {
             .unwrap_or_else(|ps| panic!("{slug}: {ps:?}"));
         assert_eq!(e.author, "OpenDMD");
         // Its thumbnail is lit (as the site's site-smoke checks the gallery page: some
-        // pixel's r + g + b over 90); one that draws over a GIF is drawn
-        // over the sample picture, not black.
+        // pixel's r + g + b over 90), but one that draws over a GIF: over black,
+        // as on a panel with nothing under it, a look may be dark.
         let prog = compile(&e.src).unwrap();
         let f = frame(&prog, thumb_ms(e.loop_ms));
         assert!(
-            f.chunks(3)
-                .any(|p| p.iter().map(|&v| u32::from(v)).sum::<u32>() > 90),
+            prog.over()
+                || f.chunks(3)
+                    .any(|p| p.iter().map(|&v| u32::from(v)).sum::<u32>() > 90),
             "{slug}: its thumbnail is dark"
         );
         assert_eq!(prog.over(), e.look.is_some(), "{slug}: over a GIF, and a look line");
@@ -306,22 +307,16 @@ fn the_examples_pass() {
     assert!(over >= 8, "the examples that draw over a GIF: {over}");
 }
 
-/// A formula that draws over a GIF is previewed over the sample picture
-/// (the web app's, byte for byte as its js/psikit.js draws it); one that
-/// doesn't, over nothing.
+/// A formula that draws over a GIF is previewed over black, as the panel
+/// plays it with nothing under it: never over a stock picture.
 #[test]
-fn over_the_sample() {
-    let s = sample();
-    assert_eq!(s.len(), W * H * 3);
-    // A pixel of each part: the sky (top left), the sun, the hills.
-    assert_eq!(&s[..3], &[40, 60, 170]);
-    assert_eq!(&s[(10 * W + 98) * 3..][..3], &[255, 215, 80]);
-    assert_eq!(s[(31 * W) * 3], 30);
+fn over_black() {
     let shown = compile("rgb(ur, ug, ub)").unwrap();
     assert!(shown.over());
-    let f = frame(&shown, 0);
-    let close = f.iter().zip(&s).all(|(a, b)| a.abs_diff(*b) <= 1);
-    assert!(close, "rgb(ur, ug, ub) is the sample");
+    assert!(frame(&shown, 0).iter().all(|&v| v == 0), "rgb(ur, ug, ub) over nothing is black");
+    let half = compile("rgb(1, 1, 1, 0.5)").unwrap();
+    assert!(half.over());
+    assert!(frame(&half, 0).iter().all(|&v| (126..=129).contains(&v)), "half white over black");
     let own = compile("rgb(0, 0, 0)").unwrap();
     assert!(!own.over());
     assert!(frame(&own, 0).iter().all(|&v| v == 0));

@@ -17,9 +17,11 @@ export function h(spec, attrs, ...kids) {
     attrs = null;
   }
   for (const [k, v] of Object.entries(attrs || {})) {
+    // (spellcheck: false is meant, not skipped: an attribute, as the property can't be set off by a string.)
+    if (k === 'spellcheck' && v != null) { el.setAttribute(k, String(!!v)); continue; }
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'style' || k.startsWith('data-') || k.startsWith('aria-') || k === 'for') el.setAttribute(k, v);
+    else if (k === 'style' || k.startsWith('data-') || k.startsWith('aria-') || k === 'for' || k === 'autocorrect' || k === 'translate') el.setAttribute(k, v);
     else el[k] = v;
   }
   add(el, kids);
@@ -67,6 +69,10 @@ export const drawn = (p) => p[0] == '@' || isFormula(p);
 // A playlist line the player skips, so the editor drops it: the clock's or
 // the scrolling text's (`@clock…`, `@text?…`), which are gone.
 export const gone = (p) => /^@(clock|text)(\?|$)/.test(p);
+
+// What a field that holds Psi (code, a control's name or values) asks of the browser and its add-ons:
+// no spell check, autocorrect, capitals, suggestions, translation or Grammarly.
+export const CODE = { spellcheck: false, autocorrect: 'off', autocapitalize: 'off', autocomplete: 'off', translate: 'no', 'data-gramm': 'false', 'data-gramm_editor': 'false', 'data-enable-grammarly': 'false' };
 
 export const store = {
   get(key, fallback) {

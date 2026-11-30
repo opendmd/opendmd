@@ -10,8 +10,13 @@ and press **Remix** for a bundled one or **Edit** for one of yours.
 
 ## The preview
 
-The preview is at the top, and on a phone it stays in view while you
-scroll. The line under it says how long the loop is, or that the Formula
+The preview is at the top, and it stays in view while you scroll down
+the code: on a computer with the sliders beside it, on a phone by itself,
+with the line under it cut to one line (tap it for the rest). The pin
+button at the end of its time controls turns that off and on again; the
+browser remembers your choice. When the code has an error, the error's
+line stays in view under the preview too. The line under the preview
+says how long the loop is, or that the Formula
 follows the clock, how often the panel draws it (every refresh, every 2nd
 or every 4th, with about how many a second: your panel's own figure when
 one is connected), and how hard it is for the panel: **light**, **medium**
@@ -45,14 +50,20 @@ Under the preview are the controls for time.
 - **‹** and **›** step a frame back or on. With the preview selected, the
   `,` and `.` keys do the same.
 - The slider drags through the loop, or through the first 10 seconds of a
-  Formula that goes on without repeating. `t` is shown beside it.
+  Formula that goes on without repeating. `t` is shown beside it (on a
+  phone, under it).
+- The pin keeps the preview in view while you scroll, or lets it scroll
+  away with the page.
 
 If you edit while the preview is paused, it draws the new text at the
 same moment of the loop.
 
-A Formula that draws over a GIF is shown over a sample picture. **Pick a
+A Formula that draws over a GIF (part of it is see-through, or it reads
+the picture under it) is shown over black, as the panel shows it when it
+plays on its own, and the line under the preview says so. **Pick a
 GIF…** draws it over one of the GIFs in your playlist or a GIF file from
-your computer, moving as the GIF does.
+your computer, moving as the GIF does; the line then names it, and **✕**
+goes back to black.
 
 ## When something is wrong
 
@@ -63,6 +74,11 @@ dimmed.
 - **Line N** at the start of the message takes you to the line.
 - **Fix it** appears when the message suggests a fix, such as "did you
   mean `t`", and writes it in.
+
+A Formula that works can still say something you didn't mean. A comma
+straight before a `+`, as in `hsv(0.7, + y*0.4, 0.2)`, starts a new value,
+so the call gets one more than you meant: the editor says so in grey in
+the same place, with **Fix it** to take the comma out.
 - The code at the end, such as **E201**, opens the language reference's
   entry for that error.
 

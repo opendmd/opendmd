@@ -7,7 +7,7 @@
 // Blend and Amount, the panel's word, Set as the panel's look) is
 // js/looks.js'.
 
-import { h, clear, toast } from './util.js';
+import { h, clear, toast, CODE } from './util.js';
 import { popup, closeMenu } from './overrides.js';
 import { controls as decl, control, declText } from './psikit.js';
 
@@ -64,7 +64,7 @@ export async function sheet(x, btn) {
     err.textContent = c ? '' : 'Fix the formula first: its settings show once it works';
     add.disabled = !c || c.own >= 3;
     clear(ctls, (c?.controls || []).slice(0, c?.own).map((k, j) => {
-      const ch = k.kind == 'choice', inp = (id, v, ph, w = '72px') => h('input', { type: 'text', id: `psi-set-c${j}-${id}`, value: v, placeholder: ph, style: `width:${w}`, 'aria-label': ph });
+      const ch = k.kind == 'choice', inp = (id, v, ph, w = '72px') => h('input', { type: 'text', id: `psi-set-c${j}-${id}`, value: v, placeholder: ph, style: `width:${w}`, 'aria-label': ph, ...(id != 'label' && CODE) });
       const nm = inp('name', k.name, 'name', '96px'), lb = inp('label', k.label == k.name ? '' : k.label, 'label', '120px');
       const kind = h('select', { id: `psi-set-c${j}-kind`, 'aria-label': 'kind' }, h('option', { value: 's' }, 'Slider'), h('option', { value: 'c', selected: ch }, 'Choice'));
       const lo = inp('lo', ch ? 0 : k.lo, 'from'), hi = inp('hi', ch ? 1 : k.hi, 'to'), df = inp('def', ch ? 0.5 : k.default, 'default');
