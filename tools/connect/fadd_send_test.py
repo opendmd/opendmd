@@ -209,15 +209,15 @@ async def main():
                                  "src_sha256": hashlib.sha256(src).digest(), "psb_sha256": b""})
             panel.add["landed"] = True
             panel.add["target"] = "gave-way-test"
-        given = panel.gave_way
+        given = dict(panel.gave_way)
         code, rep = await t
         out = printed.getvalue()[out0:]
         secrets.append(bytes(rep.pop("_sender").ctl.sk).hex())
         r = rep["adds"][0] if rep.get("adds") else {}
-        ok(owner is not None and given is not None and given[0] == owner, "gave way: another key's add took the idle one's place (the mock panel noted whose)")
+        ok(owner is not None and owner in given, "gave way: another key's add took the idle one's place (the mock panel noted whose)")
         ok(code == 0 and r.get("status") == "landed" and r.get("gave_way") == 1 and panel.files.get("rift-patrol") == published("rift-patrol") and not r.get("problems"),
            f"gave way: the next part told gave-way, the same formula-add again started afresh and landed whole ({r.get('parts')} parts, {r.get('resyncs')} resyncs)")
-        ok(panel.gave_way is None, "gave way: the owner's new add clears the note")
+        ok(owner not in panel.gave_way, "gave way: the owner's new add clears its note")
         # (A busy answer while another key's add is held now carries when.)
         panel.add = {"k": other, "a": {"id": 1}, "target": "x", "next": 0, "buf": b"", "at": time.monotonic()}
         try:

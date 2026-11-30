@@ -475,9 +475,11 @@ pub struct Adds {
     landing: bool,
     /// Its key was removed during the landing: dropped at its end.
     forget_after: bool,
-    /// The add (its key and id) that last gave way to another key's (no
-    /// part for [`GIVE_WAY`]): its next part is told so ([`Refusal::GaveWay`]).
-    gave_way: Option<(KeyId, u32)>,
+    /// The adds (key and id, one per key, at most [`super::keys::MAX_KEYS`])
+    /// that gave way to another key's (nothing from their owner for
+    /// [`GIVE_WAY`]): each one's next part is told so ([`Refusal::GaveWay`])
+    /// until its key starts an add again.
+    gave_way: Vec<(KeyId, u32)>,
     /// Keys whose card pass was refused (`quota`, `busy`): no other pass
     /// until then.
     backoff: Vec<(KeyId, Duration)>,
@@ -503,7 +505,7 @@ impl Adds {
             held: None,
             landing: false,
             forget_after: false,
-            gave_way: None,
+            gave_way: Vec::new(),
             backoff: Vec::new(),
             started: Vec::new(),
             there: Vec::new(),
@@ -639,7 +641,8 @@ impl Adds {
         let live = self.held.as_ref().is_some_and(|h| self.live(h, now));
         if let Some(h) = self.held.as_ref().filter(|h| live && h.k == k && &h.args == args && signed.is_none_or(|s| s == &h.signed)) {
             // (Its checks tried again, with all the bytes in: a card read,
-            // rated too. Sent again, it is never made younger.)
+            // rated too. Sent again, its idle clock starts over (below), but
+            // its whole life still runs from its start.)
             let whole = !h.landed && h.next == h.args.total();
             if whole && rated {
                 return Err(rate);
@@ -764,11 +767,16 @@ impl Adds {
         // (The day's room first: nothing held is given up for a refusal.)
         self.day_room(k, now)?;
         let old = self.held.take().filter(|h| !h.landed);
-        // (Another key's, given way: its owner's next part is told.)
-        self.gave_way = match &old {
-            Some(h) if h.k != k => Some((h.k, h.args.id)),
-            _ => self.gave_way.filter(|&(x, _)| x != k),
-        };
+        // (This key's own given-way note goes; another key's add, given
+        // way now, gets one: its owner's next part is told.)
+        self.gave_way.retain(|&(x, _)| x != k);
+        if let Some(h) = old.as_ref().filter(|h| h.k != k) {
+            self.gave_way.retain(|&(x, _)| x != h.k);
+            if self.gave_way.len() >= super::keys::MAX_KEYS {
+                self.gave_way.remove(0);
+            }
+            self.gave_way.push((h.k, h.args.id));
+        }
         let dropped = old.map(|h| h.tag);
         self.started.push((k, now));
         let s = signed.sig();
@@ -811,7 +819,7 @@ impl Adds {
     /// once they are: a write that fails leaves the add where it was.
     pub fn part_runs(&self, k: KeyId, id: u32, off: u32, len: usize, now: Duration) -> Result<Vec<(Part, u32, Range<usize>)>, Refusal> {
         self.landing_busy()?;
-        if self.gave_way == Some((k, id)) && !self.held.as_ref().is_some_and(|h| h.k == k && h.args.id == id) {
+        if self.gave_way.contains(&(k, id)) && !self.held.as_ref().is_some_and(|h| h.k == k && h.args.id == id) {
             return Err(Refusal::GaveWay);
         }
         let Some(h) = self.held.as_ref() else { return Err(Refusal::NotAllowed) };
@@ -889,6 +897,7 @@ mod tests {
     }
     const K: KeyId = [1; 8];
     const K2: KeyId = [2; 8];
+    const K3: KeyId = [3; 8];
     fn t(s: u64) -> Duration {
         Duration::from_secs(s)
     }
@@ -1037,8 +1046,8 @@ mod tests {
         assert_eq!(h.admit(K, &a, &garbage, t(0), &tr), Err(Refusal::Rate), "another statement: verified, rated");
     }
 
-    /// A held add's life is absolute: sent again, it is not made younger;
-    /// past it, it goes, and its parts are refused.
+    /// A held add's life is absolute: sent again, its life does not start
+    /// over; past it, it goes, and its parts are refused.
     #[test]
     fn a_held_add_has_an_absolute_life() {
         let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
@@ -1352,6 +1361,15 @@ mod tests {
             assert_eq!(crate::connect::proto::ack_err(&K, Some(5), Refusal::GaveWay), format!(r#"{{"t":"ack","k":"{}","n":5,"err":"not-allowed","why":"gave-way"}}"#, hex(&K)));
             // Its owner's add again: busy now, K2's add held (with when).
             assert_eq!(adds.pre(K, &a, gone + t(5)), Err(Refusal::BusyFor(55_000)), "{s:?}: K2's add held now");
+            // A third key's add takes K2's place in its turn: both owners'
+            // next parts are told (one note per key).
+            let later = gone + GIVE_WAY;
+            let third = AddArgs { id: 11, ..args(&psb, &src, "v") };
+            assert_eq!(adds.pre(K3, &third, later), Ok(Pre::New), "{s:?}: K2's add gives way to K3's");
+            let w = witness(&third);
+            assert!(adds.begin(K3, third.clone(), w, "v".into(), later).unwrap().is_some(), "{s:?}: K2's add's parts to remove");
+            assert_eq!(adds.part(K2, 9, 0, &all[..384], later), Err(Refusal::GaveWay), "{s:?}: K2's next part");
+            assert_eq!(adds.part(K, 7, 384, &all[384..], later), Err(Refusal::GaveWay), "{s:?}: K's still told");
         }
         // The owner's own resume, and a landing kept, keep it from going idle.
         let mut adds = make(S::Receiving);

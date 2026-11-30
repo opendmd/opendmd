@@ -107,10 +107,11 @@ class Panel:
         self.add_every: float | None = None
         self.add_reads: dict[bytes, float] = {}
         # Another key's held add with nothing from its owner this long gives
-        # way (fadd::GIVE_WAY); the add that gave way (key, id): its owner's
-        # next part is told so (`not-allowed`, `why: gave-way`).
+        # way (fadd::GIVE_WAY); the adds that gave way, one per key (key ->
+        # id): each owner's next part is told so (`not-allowed`, `why:
+        # gave-way`) until that key starts an add again.
         self.give_way_s: float = odc.ADD_GIVE_WAY_S
-        self.gave_way: tuple[bytes, int] | None = None
+        self.gave_way: dict[bytes, int] = {}
 
     async def register(self, http: aiohttp.ClientSession):
         async with http.post(f"{self.server}/v1/register", data=f'{{"v":{odc.VERSION},"secret_hash":"{odc.sha256(self.secret).hex()}"}}') as r:
@@ -167,16 +168,15 @@ class Panel:
             raise odc.Bad("quota", why="panel-day")
         self.add_started.append((k, now))
         # (Another key's add given way: its owner's next part is told.)
+        self.gave_way.pop(k, None)
         if h and h["k"] != k and not h.get("landed"):
-            self.gave_way = (h["k"], h["a"]["id"])
-        elif self.gave_way and self.gave_way[0] == k:
-            self.gave_way = None
+            self.gave_way[h["k"]] = h["a"]["id"]
         self.add = {"k": k, "a": a, "target": target, "next": 0, "buf": b"", "at": now}
         return {"next": 0}
 
     def on_part(self, k, a):
         h = self.add
-        if self.gave_way == (k, a["id"]) and not (h and h["k"] == k and h["a"]["id"] == a["id"]):
+        if self.gave_way.get(k) == a["id"] and not (h and h["k"] == k and h["a"]["id"] == a["id"]):
             raise odc.Bad("not-allowed", why=odc.ADD_GAVE_WAY)
         if not h:
             raise odc.Bad("not-allowed")  # no add admitted
