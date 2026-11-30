@@ -31,11 +31,9 @@ pub struct Link {
 }
 
 /// A configuration change the player took and has not answered: its
-/// answer, whether it is a playlist (brightness is answered at once), and
-/// how long it is waited for.
+/// answer, and how long it is waited for.
 pub struct Pending {
     pub rx: mpsc::Receiver<Result<Applied, String>>,
-    pub playlist: bool,
     pub until: Instant,
 }
 
@@ -171,7 +169,7 @@ impl Client {
                 reply: tx,
             },
         };
-        let p = Pending { rx, playlist: brightness.is_none(), until: Instant::now() + CONFIG_WAIT };
+        let p = Pending { rx, until: Instant::now() + CONFIG_WAIT };
         if self.link.cmd.send(cmd).is_err() {
             return Err(Refusal::Busy);
         }
@@ -179,9 +177,7 @@ impl Client {
         match p.rx.answer_within(http::TAKE_WAIT, http::PLAY_ANSWER) {
             mpsc::Handoff::Answered(answer) => {
                 let refused = answer.as_ref().err().map(|e| refusal_of(e));
-                if let Some(after) = settle(p, answer) {
-                    self.save_card_after(after);
-                }
+                settle(answer);
                 refused.map_or(Ok(None), Err)
             }
             mpsc::Handoff::Taken => {
@@ -328,12 +324,11 @@ fn refusal_of(e: &str) -> Refusal {
 /// has already put an applied value into the shared settings itself
 /// (`state::share_applied`, stamped in the order it applied it, so a LAN
 /// change before or after it lands as it should); a refused one was never
-/// there. `Some(after)`: the card's copy is due that long from now. A
-/// brightness once commands stop; a playlist at once (the card's copy wins
-/// at boot, and a playlist change is rare).
+/// there. The card's copy follows from the shared copy itself
+/// (`state::take_card_due`, at the client's turn), not from here.
 #[optimize(size)]
 #[inline(never)]
-pub fn settle(p: Pending, answer: Result<Applied, String>) -> Option<Duration> {
+pub fn settle(answer: Result<Applied, String>) {
     crate::state::drop_spent();
     // (The emulator's lane: a LAN change made while this answer waits.)
     #[cfg(feature = "connect-test")]
@@ -344,13 +339,8 @@ pub fn settle(p: Pending, answer: Result<Applied, String>) -> Option<Duration> {
             std::thread::sleep(Duration::from_millis(u64::from(ms)));
         }
     }
-    match answer {
-        Ok(_) if p.playlist => Some(Duration::ZERO),
-        Ok(_) => Some(crate::config::REMOTE_SAVE_AFTER),
-        Err(e) => {
-            log::info!("connect: a remote setting refused: {e}");
-            None
-        }
+    if let Err(e) = answer {
+        log::info!("connect: a remote setting refused: {e}");
     }
 }
 

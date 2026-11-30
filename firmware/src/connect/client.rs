@@ -469,6 +469,11 @@ impl Client {
             self.quiet_since = Instant::now();
         }
         self.poll_pending();
+        // (Values the player applied and shared: the card's copy follows,
+        // whatever became of their commands' answers.)
+        if let Some(after) = crate::state::take_card_due() {
+            self.save_card_after(after);
+        }
         self.save_card(false);
         let Some(on) = self.sync_shared() else { return };
         // (Latched: a forget taken in by a command's sync is acted on here.
@@ -1424,10 +1429,8 @@ impl Client {
         let Some(p) = self.pending.as_mut() else { return };
         match p.rx.try_recv() {
             Ok(answer) => {
-                let p = self.pending.take().expect("held");
-                if let Some(after) = super::dispatch::settle(p, answer) {
-                    self.save_card_after(after);
-                }
+                self.pending = None;
+                super::dispatch::settle(answer);
             }
             Err(crate::chan::TryRecvError::Empty) if p.until > Instant::now() => {}
             Err(_) => {

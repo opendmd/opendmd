@@ -612,6 +612,21 @@ class Lane:
                         and logged and logged[-1][1].group(1) == "",
                         "a refused remote playlist, a LAN change committed while its answer is held: the playlist never in the shared copy or the LAN commit",
                         f"held {bool(held)}, PUT {code}, ack {r}, set {cfg.get('set')!r}, dwell_max {cfg.get('dwell_max')} (want {dwell3}), logged {[m.group(1) for _, m in logged]}")
+            # A remote playlist left waiting past its answer window (the main
+            # task held): the controller is told busy and the playlist is
+            # not applied at all, later or ever.
+            await asyncio.sleep(1.2)
+            mark = self.emu.mark()
+            await self.http("POST", "/api/test/clock?main_hold=2500")
+            f = a.frame("playlist", {"set": sets[0]})
+            await a.ws.send_bytes(f)
+            r = await a.ack(f)
+            held = await self.seen(re.compile(r"clock-test: the main task holds its commands"), mark)
+            await asyncio.sleep(5)
+            cfg = (await self.http("GET", "/api/config"))[1] or {}
+            self.expect(bool(held) and r and r.get("err") == "busy" and cfg.get("set") in ("", None) and not await self._manifest(sets[0]),
+                        "a remote playlist withdrawn past its answer window: busy, and never applied",
+                        f"held {bool(held)}, ack {r}, set {cfg.get('set')!r}")
             await asyncio.sleep(1.2)
             r = await cmd("controllers")
             ctls = (r or {}).get("r") or []
@@ -885,6 +900,15 @@ class Lane:
         f = odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13, "brightness", {"v": 77}))
         got = await self.injected_ack("a brightness before the restart", f, tk)
         self.expect(got.get("ok"), "remote brightness 77 before a restart", json.dumps(got))
+        # And a remote playlist: its card copy is made from the shared copy
+        # itself, so it comes back after the restart.
+        pl = await self.injected_ack("playlists before the restart", odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13 + 1, "playlists", {})), tk)
+        kept_set = (((pl or {}).get("r") or {}).get("sets") or [None])[0]
+        if kept_set:
+            await asyncio.sleep(1.2)
+            got = await self.injected_ack("a playlist before the restart", odc.sign_command(key, odc.command_body(dev, bytes.fromhex(rec.sess), 10**13 + 2, "playlist", {"set": kept_set})), tk)
+            self.expect(got.get("ok"), f"remote playlist {kept_set} before a restart", json.dumps(got))
+            await self.wait("on the playlist before the restart", lambda: self._manifest(kept_set), 300)
         await asyncio.sleep(8)
         if not self.no_adds:
             await self.add_before_restart()
@@ -904,6 +928,11 @@ class Lane:
         self.expect(st.get("uptime_secs", 0) >= 30, "after a restart: not before the hold", f"open at {st.get('uptime_secs')} s")
         cfg = (await self.http("GET", "/api/config"))[1] or {}
         self.expect(cfg.get("brightness") == 77, "a remote brightness survives a restart after the save window", f"brightness {cfg.get('brightness')}")
+        self.expect(bool(kept_set) and cfg.get("set") == kept_set, "a remote playlist survives a restart (the card's copy made from the shared copy)", f"set {cfg.get('set')!r} (want {kept_set!r})")
+        if kept_set:
+            # (Back on the main list for what follows.)
+            code, _ = await self.http("PUT", "/api/config", {"set": ""})
+            await self.wait("back on the main list after the restart", lambda: self._manifest("filelist"), 300)
         if not self.no_adds:
             await self.added_after_restart()
         st = await self.status()

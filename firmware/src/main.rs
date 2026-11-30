@@ -1053,6 +1053,16 @@ fn main() -> Result<()> {
         // (The µs clock, IRAM: this runs every loop, each frame.)
         let cmd_t0 = uclock::now_us();
         let mut handled = false;
+        // (The emulator's lane: commands left waiting past their answer
+        // window, as behind a long build.)
+        #[cfg(feature = "connect-test")]
+        {
+            let ms = state::MAIN_HOLD_MS.swap(0, Ordering::Relaxed);
+            if ms > 0 {
+                log::warn!("clock-test: the main task holds its commands {ms} ms on purpose (connect-test)");
+                std::thread::sleep(Duration::from_millis(u64::from(ms)));
+            }
+        }
         while let Ok(command) = cmd_rx.try_recv() {
             handled = true;
             match command {
@@ -1268,6 +1278,12 @@ fn main() -> Result<()> {
                     only_set,
                     reply,
                 } => {
+                    // Remote control's playlist withdrawn (the controller
+                    // was told busy: this task was held past the answer
+                    // window): not applied at all.
+                    if only_set && !reply.claim() {
+                        continue;
+                    }
                     // This application's place in order (`Applied::seq`).
                     let seq = state::next_apply_seq();
                     // Only the playlist asked (Remote control): this task's

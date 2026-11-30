@@ -548,6 +548,30 @@ static APPLY_SEQ: AtomicU32 = AtomicU32::new(0);
 /// holds (written under the shared settings' lock).
 static SHARED_SEQ_BRIGHTNESS: AtomicU32 = AtomicU32::new(0);
 static SHARED_SEQ_SET: AtomicU32 = AtomicU32::new(0);
+/// A value [`share_applied`] put in the shared copy and the card's copy not
+/// scheduled for it yet: 1 a brightness (saved once commands stop), 2 a
+/// playlist (saved at once). Taken by Remote control's turn
+/// ([`take_card_due`]), so the card's copy never depends on a command's
+/// answer reaching its handler (withdrawn, waited out, or an error after
+/// the settings were applied).
+static SHARED_CARD_DUE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Remote control's turn: how soon the card's copy is due for values
+/// [`share_applied`] put in the shared copy since the last call, if any.
+#[cfg(feature = "connect")]
+pub fn take_card_due() -> Option<Duration> {
+    match SHARED_CARD_DUE.swap(0, Ordering::Relaxed) {
+        0 => None,
+        1 => Some(crate::config::REMOTE_SAVE_AFTER),
+        _ => Some(Duration::ZERO),
+    }
+}
+
+/// The emulator's Connect image only: the main task's next loop holds its
+/// commands this long (ms) before taking them (`POST
+/// /api/test/clock?main_hold=N`): a command waiting past its answer window.
+#[cfg(feature = "connect-test")]
+pub static MAIN_HOLD_MS: AtomicU32 = AtomicU32::new(0);
 
 /// The main task: the next application's number.
 pub fn next_apply_seq() -> u32 {
@@ -566,6 +590,7 @@ pub fn share_applied(shared: &std::sync::Mutex<crate::nvs_config::Settings>, seq
     if let Some(v) = brightness {
         s.brightness = v;
         SHARED_SEQ_BRIGHTNESS.store(seq, Ordering::Relaxed);
+        SHARED_CARD_DUE.fetch_max(1, Ordering::Relaxed);
     }
     if let Some(x) = set {
         if s.set != x {
@@ -573,6 +598,7 @@ pub fn share_applied(shared: &std::sync::Mutex<crate::nvs_config::Settings>, seq
             s.set.push_str(x);
         }
         SHARED_SEQ_SET.store(seq, Ordering::Relaxed);
+        SHARED_CARD_DUE.fetch_max(2, Ordering::Relaxed);
     }
 }
 

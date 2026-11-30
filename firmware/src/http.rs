@@ -1074,10 +1074,13 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
         // copy holds no lock by then, so never both locks at once. With
         // the heap map's short form, as `"heapmap"`, in every status.
         let looks = || {
+            // (Three small values copied under the lock, formatted after it:
+            // the display core takes this lock for Remote control's settings.)
             let looks = {
                 let set = c.settings.lock().unwrap();
-                looks_json(&set)
+                (set.look, set.glow, set.max_brightness)
             };
+            let looks = looks_json(looks.0, looks.1, looks.2);
             match crate::heapmap::status_brief() {
                 Some(h) => format!(r#""heapmap":{h},{looks}"#),
                 None => looks,
@@ -1243,8 +1246,10 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
             req.header("Retry-After", "1")?;
             return req.error(503, "503 Service Unavailable", admit::BUSY);
         }
+        // (A copy under the lock, on the heap, formatted after it: the
+        // display core takes this lock for Remote control's settings.)
         let mut json = {
-            let s = c.settings.lock().unwrap();
+            let s = Box::new(c.settings.lock().unwrap().clone());
             settings_json(&s)
         };
         json.pop(); // the closing brace: the panel keys go in too
@@ -1779,6 +1784,10 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
         if let Some(ms) = query_param(req.query(), "remote_delay").and_then(|v| v.parse::<u32>().ok()) {
             crate::connect::remote_delay(ms);
             log::warn!("clock-test: the next remote setting's answer waits {ms} ms on purpose (connect-test)");
+            return req.json(r#"{"ok":true}"#);
+        }
+        if let Some(ms) = query_param(req.query(), "main_hold").and_then(|v| v.parse::<u32>().ok()) {
+            crate::state::MAIN_HOLD_MS.store(ms.min(10_000), std::sync::atomic::Ordering::Relaxed);
             return req.json(r#"{"ok":true}"#);
         }
         if let Some(ms) = query_param(req.query(), "commit_delay").and_then(|v| v.parse::<u32>().ok()) {
@@ -3345,12 +3354,12 @@ fn boot_formula_json() -> String {
 /// The end of the status object: `"look","glow","glow_held","formula_look",
 /// "boot_formula","max_brightness","brightness_safe_max","safe_start_until","scan"`
 /// (see the API table), from the settings and the main loop's flags.
-fn looks_json(set: &Settings) -> String {
+fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLevel, max_brightness: u8) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
         r#""look":"{}","glow":"{}","glow_held":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
-        set.look.name(),
-        set.glow.name(),
+        look.name(),
+        glow.name(),
         if crate::state::GLOW_HELD.load(Relaxed) {
             opendmd_core::look::GLOW_BYTES
         } else {
@@ -3358,7 +3367,7 @@ fn looks_json(set: &Settings) -> String {
         },
         formula_look_json(),
         boot_formula_json(),
-        set.max_brightness,
+        max_brightness,
         crate::config::BRIGHTNESS_SAFE_MAX,
         match crate::state::SAFE_START_UNTIL.load(Relaxed) {
             0 => "null".to_string(),
@@ -3902,9 +3911,10 @@ static COMMIT_DELAY_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 
 /// The settings the main task applied become the shared ones (what
 /// `GET /api/config` reads), then the card's copy (`settings_card`): after
-/// `PUT /api/config` and Remote control's brightness and playlist alike,
-/// on CPU0. The Formulas the request did not name (`named`) are the shared
-/// copy's as they are now ([`crate::state::keep_unnamed`]); its brightness
+/// `PUT /api/config`, on CPU0 (Remote control's brightness and playlist go
+/// in from the main task itself: `state::share_applied`). The Formulas the
+/// request did not name (`named`) are the shared copy's as they are now
+/// ([`crate::state::keep_unnamed`]); its brightness
 /// and playlist go in only if it named them and nothing the main task
 /// applied after it (`seq`: Remote control's) is there already
 /// ([`crate::state::commit_applied`]). The settings in force come back
