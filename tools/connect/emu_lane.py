@@ -570,6 +570,8 @@ class Lane:
             last = a.frame("pause")
             await a.send(last)
             await a.ack(last)
+            # (Past the status's own cache, so the pause is in what it says.)
+            await asyncio.sleep(1.5)
             pz = (await self.status()).get("paused")
             mark_line = self.emu.mark()
             cases = [
