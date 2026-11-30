@@ -74,6 +74,11 @@ dimmed.
 - **Line N** at the start of the message takes you to the line.
 - **Fix it** appears when the message suggests a fix, such as "did you
   mean `t`", and writes it in.
+
+A Formula that works can still say something you didn't mean. A comma
+straight before a `+`, as in `hsv(0.7, + y*0.4, 0.2)`, starts a new value,
+so the call gets one more than you meant: the editor says so in grey in
+the same place, with **Fix it** to take the comma out.
 - The code at the end, such as **E201**, opens the language reference's
   entry for that error.
 

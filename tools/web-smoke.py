@@ -7535,17 +7535,21 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     examples = bundled()
     tiles = page.eval_on_selector_all("#psi-ex .psi-tile", "els => els.map(e => e.dataset.name)")
     more = page.get_attribute("#psi-more", "href")
-    # (A look's thumbnail is over black, as on a panel with nothing under it: never a stock picture. It may be dark.)
-    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile:not(:has(.psi-badge)) canvas')].filter(c => {
+    # An opaque Formula's thumbnail is lit; a see-through one (over black, as on a panel with nothing under
+    # it: never a stock picture) carries its label instead, which no opaque one has.
+    dark = page.evaluate("""() => [...document.querySelectorAll('#psi-ex .psi-tile:not([data-over]) canvas')].filter(c => {
         const d = c.getContext('2d').getImageData(0, 0, 128, 32).data; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 90) return false; return true; }).length""")
+    labels = page.evaluate("""() => [[...document.querySelectorAll('#psi-ex .psi-tile[data-over]')].filter(t => t.querySelector('.psi-goes')?.textContent == 'Goes over a GIF').length,
+        document.querySelectorAll('#psi-ex .psi-tile[data-over]').length, document.querySelectorAll('#psi-ex .psi-tile:not([data-over]) .psi-goes').length]""")
     # One card, Bundled: the ten the panel comes with (those that draw over a
     # GIF have the look badge), and More Formulas: the online gallery.
     over = psi_over(page, [e["src"] for e in examples])
     over = [e["name"] for e, o in zip(examples, over) if o]
     badged = page.eval_on_selector_all("#psi-ex .psi-tile:has(.psi-badge)", "els => els.map(e => e.dataset.name)")
     check(len(psi) == 1 and tiles == [e["name"] for e in examples] and len(tiles) == 10 and badged == over and len(over) == 5 and dark == 0
-          and page.locator("#psi-ex-over").count() == 0 and more == "https://opendmd.dev/formulas/",
-          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every thumbnail but a look's lit ({dark} dark); More Formulas -> {more}")
+          and page.locator("#psi-ex-over").count() == 0 and more == "https://opendmd.dev/formulas/"
+          and labels == [len(over), len(over), 0],
+          f"formulas: opening the tab loads the module ({len(psi)}); {len(tiles)} bundled ({len(over)} looks), every opaque thumbnail lit ({dark} dark), the see-through ones labelled ({labels}); More Formulas -> {more}")
     wait_lit(page, "#psi-panel", "formulas: the first example in Details")
     a = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(300)
@@ -8714,7 +8718,7 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     say = page.inner_text("#psi-under-say")
     dim = black()
     check(page.is_visible("#psi-under") and say == "Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here."
-          and page.is_hidden("#psi-under-clear") and dim < 50
+          and page.is_hidden("#psi-under-clear") and dim < 50 and page.is_visible("#psi-goes")
           and page.inner_text("#psi-show") == "Show over the panel’s GIF" and page.inner_text("#psi-look") == "Set as the panel’s look"
           and page.is_visible("#psi-ex .psi-tile[data-name='Old photo'] .psi-badge"),
           f"formulas over: drawn over black ({dim} bright px), said: {say!r}; Show over the panel’s GIF, Set as the panel’s look (it declares `look`) ({page.inner_text('#psi-show')!r})")
@@ -8729,7 +8733,8 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     s1 = canvas_sum(page, "#psi-panel")
     page.wait_for_timeout(700)
     s2 = canvas_sum(page, "#psi-panel")
-    check(s1 != s0 and page.inner_text("#psi-under-say") == f"Drawn over {first}" and page.is_visible("#psi-under-clear"),
+    check(s1 != s0 and page.inner_text("#psi-under-say") == f"Drawn over {first}" and page.is_visible("#psi-under-clear")
+          and page.is_hidden("#psi-goes") and page.locator("#psi-ex .psi-tile[data-over] .psi-goes").count() == 0,
           f"formulas over: a GIF from the playlist ('{first}') is under it now, and named ({s0} -> {s1}, then {s2}; {page.inner_text('#psi-under-say')!r})")
     shot(page, "formulas-over-gif", "laptop")
     # ✕: over black again, then the same GIF back for what follows.
@@ -8788,10 +8793,20 @@ def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
     c = get_json(base + "/api/config")
     check(c["look_formula"] == "" and "Scanlines" in opts and opts[0] == "None",
           f"formulas over: Settings › Panel lists the looks ({len(opts)}) and None turns it off")
-    # Save as GIF over the picked GIF: Add GIFs, titled with both.
+    # Save as GIF with no GIF picked: asked first, never a black GIF without a word; Pick a GIF… carries on
+    # into Add GIFs over it, titled with both.
     goto_view(page, "formulas")
     page.click("#psi-ex .psi-tile[data-name='Old photo']")
+    if page.is_visible("#psi-under-clear"):
+        page.click("#psi-under-clear")
     page.click("#psi-gif")
+    page.wait_for_selector("#psi-ask", timeout=5000)
+    q = page.get_attribute("#psi-ask", "aria-label")
+    check(q == "This Formula goes over a GIF. Pick one to save it with." and page.locator("#dl .dl-item").count() == 0,
+          f"formulas over: Save as GIF with no GIF picked asks first ({q!r})")
+    page.click("#psi-ask .mi >> text=Pick a GIF…")
+    page.wait_for_selector("#psi-glist .mi", timeout=10000)
+    page.click("#psi-glist .mi >> nth=0")
     page.wait_for_selector("#dl .dl-item", timeout=30000)
     page.wait_for_function("document.querySelector('#dl .dl-item')?.dataset.name", timeout=10000)
     name = page.get_attribute("#dl .dl-item", "data-name")
@@ -9208,6 +9223,15 @@ def formulas_pin_checks(browser, base: str, errors: list[str]) -> None:
         on = page.evaluate(seen)
         check(on["pressed"] == "true" and on["top"] >= on["under"] and on["bottom"] <= on["vh"] and on["code"] < 0 and (on["sl"] is not False if size == "laptop" else True),
               f"formulas pin ({size}): on by default, the preview in view at the end of the code ({on})")
+        if size == "laptop":
+            # At rest, the actions beside the preview, above the code, as unpinned.
+            page.evaluate("scrollTo(0, 0)")
+            page.wait_for_timeout(200)
+            rest = page.evaluate("""() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+                return [Math.round(r('.psi-acts').left - r('.psi-top').right), Math.round(r('.psi-code').top - r('.psi-acts').bottom)]; }""")
+            check(rest[0] > 0 and rest[1] > 0, f"formulas pin (laptop): at rest the actions are beside the preview, above the code ({rest})")
+            page.evaluate(to_end)
+            page.wait_for_timeout(300)
         stuck = page.evaluate("[...document.querySelectorAll('.psi-band,.psi-top')].some(x => x.classList.contains('stuck'))")
         check(stuck, f"formulas pin ({size}): it wears its stuck shadow")
         shot(page, "formulas-pinned-end", size)
@@ -9253,6 +9277,16 @@ def formulas_pin_checks(browser, base: str, errors: list[str]) -> None:
         back = page.evaluate(seen)
         check(back["pressed"] == "true" and back["top"] >= back["under"] and back["bottom"] <= back["vh"], f"formulas pin ({size}): on again, back in view ({back})")
         page.context.close()
+    # A short, narrow window (a phone on its side, a laptop at 200 %): nothing sticks, so the code has the room.
+    page = new_page(browser, "laptop", errors)
+    page.set_viewport_size({"width": 640, "height": 360})
+    page.goto(base + "/")
+    formula_editor(page, src)
+    page.evaluate(to_end)
+    page.wait_for_timeout(300)
+    low = page.evaluate("[...document.querySelectorAll('.psi-band,.psi-top,#psi-err')].map(x => getComputedStyle(x).position)")
+    check("sticky" not in low and page.get_attribute("#psi-pin", "aria-pressed") == "true", f"formulas pin (640x360): nothing sticks ({low})")
+    page.context.close()
 
 
 def formulas_code_field_checks(browser, base: str, errors: list[str]) -> None:
@@ -9277,8 +9311,42 @@ def formulas_code_field_checks(browser, base: str, errors: list[str]) -> None:
     src = page.input_value("#psi-src")
     check(src == 'name "Dusk"\n-- it\u2019s \u201cdusk\u201d\nhsv(0.7, 0.4, y) -- a sky\n' and page.get_attribute("#psi-ed", "data-err") is None,
           f"formulas code: smart quotes and dashes typed into the code straightened, a comment's left ({src!r})")
-    page.keyboard.press("Control+z")
-    page.wait_for_timeout(200)
+    # As the compiler reads them: a `//` comment left as written, an apostrophe in a name kept.
+    page.fill("#psi-src", "")
+    page.keyboard.type("// it\u2019s \u2014 fine\nname \u201cit\u2019s\u201d\ngray(x)")
+    page.wait_for_timeout(300)
+    src = page.input_value("#psi-src")
+    check(src == '// it\u2019s \u2014 fine\nname "it\u2019s"\ngray(x)' and page.get_attribute("#psi-ed", "data-err") is None,
+          f"formulas code: a // comment left as written, an apostrophe in a name kept ({src!r})")
+    # A composition (Firefox's and Android's keyboards send quotes and dashes so): left alone while it runs,
+    # straightened when it ends.
+    page.fill("#psi-src", "name ")
+    page.focus("#psi-src")
+    page.evaluate("document.querySelector('#psi-src').setSelectionRange(5, 5)")
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.imeSetComposition", {"text": "\u201c", "selectionStart": 1, "selectionEnd": 1})
+    during = page.input_value("#psi-src")
+    cdp.send("Input.insertText", {"text": "\u201c"})
+    page.wait_for_timeout(300)
+    after = page.input_value("#psi-src")
+    caret = page.evaluate("document.querySelector('#psi-src').selectionStart")
+    check(during == "name \u201c" and after == 'name "' and caret == 6,
+          f"formulas code: a composition's quote untouched while it runs ({during!r}), straightened when it ends ({after!r}, caret {caret})")
+    cdp.detach()
+    # A comma before a `+`: still compiles, so a hint (not an error) says what it does, and Fix it takes the comma out.
+    page.fill("#psi-src", "hsv(0.7, + y*0.4, 0.2, 0.3 + 0.7*y)")
+    page.wait_for_timeout(500)
+    hint, cls = page.inner_text("#psi-err"), page.get_attribute("#psi-err", "class")
+    check(hint == "Line 1: A comma starts a new value. Did you mean 0.7 + y*0.4? Fix it" and "hint" in cls and "bad" not in cls
+          and page.get_attribute("#psi-ed", "data-err") is None, f"formulas code: the owner's slip gets a hint ({hint!r}, {cls!r})")
+    page.click("#psi-hint-fix")
+    page.wait_for_timeout(500)
+    check(page.input_value("#psi-src") == "hsv(0.7 + y*0.4, 0.2, 0.3 + 0.7*y)" and page.inner_text("#psi-err") == "",
+          f"formulas code: Fix it takes the comma out ({page.input_value('#psi-src')!r})")
+    page.fill("#psi-src", "hsv(0.7, + y*0.4, 0.2, 0.3 + 0.7*y")
+    page.wait_for_timeout(500)
+    check("bad" in page.get_attribute("#psi-err", "class") and "comma starts" not in page.inner_text("#psi-err"),
+          f"formulas code: when it doesn't compile, the compiler's error wins ({page.inner_text('#psi-err')!r})")
     page.fill("#psi-src", "control speed = 1 \"Speed\"\ngray(x*speed)")
     page.wait_for_timeout(400)
     page.click("#psi-set-btn")

@@ -93,7 +93,9 @@ In the editor and in a Formula's details, such a Formula is drawn over
 black, with a line that says part of it is see-through. **Pick a GIF…**
 draws it over one of the GIFs in your
 playlist, or a GIF file from your computer, moving as the GIF does.
-**Save as GIF…** then saves the Formula over that GIF. Played on its own,
+**Save as GIF…** then saves the Formula over that GIF; with no GIF picked
+it asks for one first (or saves it over black, if you say so). In the
+list, such a Formula's picture says **Goes over a GIF**. Played on its own,
 it has black under it.
 
 On your display:
