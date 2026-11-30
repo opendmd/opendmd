@@ -2113,6 +2113,7 @@ class Lane:
         # second (an emulated second is about a third of one here).
         r = await self.send_add(cmd, self.add_args(stem, src, psb, e, 73), src, psb, parts=False)
         stream = src + psb
+        mark_t = self.emu.mark()
         lat = []
         for off in range(0, len(stream), odc.ADD_MAX_PART):
             t0 = time.time()
@@ -2121,10 +2122,15 @@ class Lane:
             if not (x and x.get("ok")):
                 break
         mean = sum(lat) / max(1, len(lat))
-        self.report["part_ack_wall_s"] = {"parts": len(lat), "mean": round(mean, 3), "max": round(max(lat or [0]), 3)}
-        self.expect(x and (x.get("r") or {}).get("done") and mean < 0.25,
-                    "throughput: parts sent back to back, each on the last's ack: the mean ack well under the worker's idle second",
-                    f"{len(lat)} parts, mean {mean * 1000:.0f} ms, max {max(lat or [0]) * 1000:.0f} ms wall")
+        # (The panel's own clock: its log's milliseconds between the parts'
+        # commands, whatever the host's speed.)
+        at = [int(m.group(1)) for _, m in self.emu.find(re.compile(r"I \((\d+)\) opendmd_firmware::connect::dispatch: connect: command n=\d+ from 579bd3f6"), mark_t)]
+        gaps = [b - a for a, b in zip(at, at[1:])]
+        gap = sum(gaps) / max(1, len(gaps))
+        self.report["part_cadence"] = {"parts": len(lat), "panel_gap_ms": round(gap), "panel_gap_max_ms": max(gaps or [0]), "wall_mean_ms": round(mean * 1000)}
+        self.expect(x and (x.get("r") or {}).get("done") and gaps and gap < 500,
+                    "throughput: parts sent back to back, each on the last's ack: the panel takes one every few hundred ms (not one an idle second)",
+                    f"{len(lat)} parts, the panel's gap {gap:.0f} ms (max {max(gaps or [0])}), wall mean {mean * 1000:.0f} ms")
         await clean()
         # Its key removed mid-landing (key E): the landing ends as it would
         # (landed), the add gone with the key, no part file.

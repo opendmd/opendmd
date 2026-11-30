@@ -3767,6 +3767,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
         let speed_asked = patch.card_speed.is_some();
         let look_named = patch.look_formula.is_some();
         let boot_named = patch.boot_formula.is_some();
+        let brightness_named = patch.brightness.is_some() || patch.max_brightness.is_some();
 
         let (tx, rx) = mpsc::channel();
         if c.cmd
@@ -3775,6 +3776,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                 panel: panel_op,
                 look_named,
                 boot_named,
+                brightness_named,
                 only_set: false,
                 reply: tx,
             })
@@ -3810,7 +3812,7 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
                     shared.panel_sync,
                     shared.panel_split
                 );
-                commit_config(&c.settings, shared, look_named, boot_named);
+                commit_config(&c.settings, shared, look_named, boot_named, brightness_named);
                 // In effect at once: the sky's inputs for the new location
                 // (or zone), here on CPU0 (the zone is already set).
                 if sky_changed {
@@ -3874,9 +3876,13 @@ fn put_config(req: &mut Req, c: &Arc<Ctx>) -> Result<()> {
 /// if not, the look as it is now is kept (its Formula may have been
 /// deleted since the copy was taken: `formula_look::file_changed`).
 #[optimize(size)]
-pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, look_named: bool, boot_named: bool) {
+pub(crate) fn commit_config(settings: &Mutex<Settings>, mut shared: Box<Settings>, look_named: bool, boot_named: bool, brightness_named: bool) {
     {
         let mut live = settings.lock().unwrap();
+        // The brightness likewise (Remote control's, settled meanwhile).
+        if !brightness_named {
+            shared.brightness = live.brightness.min(shared.max_brightness);
+        }
         if !look_named {
             std::mem::swap(&mut shared.look_formula, &mut live.look_formula);
         }

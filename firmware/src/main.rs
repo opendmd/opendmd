@@ -1258,6 +1258,7 @@ fn main() -> Result<()> {
                     panel: panel_op,
                     look_named,
                     boot_named,
+                    brightness_named,
                     only_set,
                     reply,
                 } => {
@@ -1277,6 +1278,11 @@ fn main() -> Result<()> {
                     // The start-up show's Formula likewise.
                     if !boot_named && next.boot_formula != settings.boot_formula {
                         next.boot_formula.clone_from(&settings.boot_formula);
+                    }
+                    // The brightness likewise: Remote control's, applied
+                    // since the sender copied the settings, stays.
+                    if !brightness_named {
+                        next.brightness = settings.brightness.min(next.max_brightness);
                     }
                     // Values the loop only picks up (brightness, dwell,
                     // tint, glow, sync, …): taken in one small step, the

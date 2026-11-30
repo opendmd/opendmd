@@ -666,6 +666,11 @@ pub enum Command {
         /// The request named `boot_formula` (the same, for the start-up
         /// show's Formula).
         boot_named: bool,
+        /// The request named the brightness (or its ceiling). If not, the
+        /// main task's own stays: Remote control's brightness, applied
+        /// since the sender copied the settings, is not undone by a LAN
+        /// change of another field.
+        brightness_named: bool,
         /// Only `settings.set` is asked (Remote control's playlist): the
         /// rest is this task's own settings as they are when it is taken,
         /// so nothing queued before it is overwritten.

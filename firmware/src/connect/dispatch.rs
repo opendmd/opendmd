@@ -161,6 +161,7 @@ impl Client {
                 panel: None,
                 look_named: false,
                 boot_named: false,
+                brightness_named: false,
                 only_set: true,
                 reply: tx,
             },
