@@ -2664,6 +2664,10 @@ fn main() -> Result<()> {
             }
             TickOutcome::Idle if off => config::OFF_SLEEP,
             TickOutcome::Idle => {
+                // A raced Formula's bottom rows still waiting for a frame
+                // that has not come (paused, stopped): up now
+                // (`panel_split`, `scan::Split`).
+                panel.beam_settle(eng.display_mut(&mut canvas));
                 // A turn over, waiting on its last frame for the next
                 // file's steps ahead: they run after this, up to the
                 // linger's end (no frame is due before it).

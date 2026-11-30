@@ -397,6 +397,251 @@ impl Beam {
     pub fn target(&self) -> u32 {
         self.target
     }
+
+    /// The same frame's next refresh: its bottom half's windows when the
+    /// halves go up a refresh apart ([`Split`]).
+    pub fn next(&self) -> Beam {
+        Beam {
+            target: self.target + 1,
+            ..*self
+        }
+    }
+
+    /// The bottom rows of the pairs in `mask` (bit `k` = pair `k`), still
+    /// to go up for the refresh after this frame's ([`Split::Second`]),
+    /// with the scan at `now`: the next burst — how long to wait (µs) and
+    /// which pairs then, the lowest pending one and those after it that
+    /// the scan will have left by the time it may wake (each write at most
+    /// `write_us`, `slack_us` kept for a late wake) without the first
+    /// missing its window. A burst a pair at the least (written at once,
+    /// past its window, when the scan is already past it: counted late by
+    /// [`Beam::late`] on [`Beam::next`]). `(0, 0)`: nothing left.
+    pub fn burst(&self, mask: u16, write_us: u32, slack_us: u32, now: Reading) -> (u32, u16) {
+        if mask == 0 {
+            return (0, 0);
+        }
+        let next = self.next();
+        let r = self.clock.row_us;
+        // When the scan has left pair `k`'s slot in this frame's refresh,
+        // and when it comes back to it in the next.
+        let free = |k: u32| self.clock.slot(self.target, k) + r + self.margin;
+        let due = |k: u32| next.clock.slot(next.target, k).saturating_sub(self.margin);
+        let p0 = mask.trailing_zeros();
+        let mut group = 1u16 << p0;
+        let mut last = p0;
+        let mut n = 1;
+        for k in p0 + 1..PAIRS as u32 {
+            if mask & (1 << k) == 0 {
+                continue;
+            }
+            if free(k) + (n + 1) * write_us + slack_us > due(p0) {
+                break;
+            }
+            n += 1;
+            group |= 1 << k;
+            last = k;
+        }
+        (free(last).saturating_sub(self.clock.unwrap(now)), group)
+    }
+}
+
+/// How a raced Formula frame's bottom half (rows 16-31) goes up with
+/// `panel_split` on: a refresh after its top half, as a GIF's split blit
+/// does ([`Pacer::next`]), so that the lighting time rises evenly down
+/// all 32 rows (the panel lights rows `r` and `r + 16` together: a frame
+/// shown whole is lit almost a refresh later at row 15 than at row 16,
+/// and an edge moving across the panel steps at the half line).
+///
+/// Each pair's top row is told as soon as it is drawn, its bottom row
+/// still the frame before's (`psi::BEAM_TOP`); the pair is written then,
+/// in its window for this frame's refresh `T`: the new top row and the
+/// frame before's bottom row, if that one still waits ([`Bottoms`]). The
+/// new bottom row then waits:
+/// - [`Split::Carry`], a frame every refresh: for the next frame's top
+///   tell of the pair, in its window for `T + 1` (no second pass, no wait,
+///   no copy: the canvas still holds it until then).
+/// - [`Split::Second`], a frame held two refreshes or more: for a second
+///   pass after the frame, in two bursts or so ([`Beam::burst`]) while the
+///   scan runs through `T`.
+/// - [`Split::Heavy`]: held two or more, but the second pass would leave
+///   the next frame too little time: whole, as with the split off.
+///
+/// Whatever is left waiting when the raced frames stop (a GIF, a
+/// transition, a look, a pause) is given back to the next blit's map
+/// ([`Bottoms::give_all`]): what waits is always what the panel lacks of
+/// the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    /// `panel_split` off (or no scan): pairs whole.
+    Off,
+    Carry,
+    Second,
+    Heavy,
+}
+
+/// What the second pass needs of a frame held `frames` refreshes beyond
+/// its own render (µs): the bursts end up to ~1.5 ms (a late wake) and
+/// ~1.5 ms of writes after the scan leaves the last pair in `T`, and the
+/// next frame starts its render that long before `T + frames`.
+pub const SECOND_ROOM_US: u32 = 3_500;
+
+/// Kept in a burst for a wake late by up to this (µs): a 1 ms tick's sleep
+/// and the scheduler.
+pub const BURST_SLACK_US: u32 = 1_500;
+
+/// The split for a raced frame held `frames` refreshes of `cycle_us`, its
+/// last pair drawn `last_us` after its rows start ([`Split`]).
+pub fn race_split(on: bool, frames: u32, last_us: u32, cycle_us: u32) -> Split {
+    match frames {
+        _ if !on || cycle_us == 0 => Split::Off,
+        0 | 1 => Split::Carry,
+        f if (f - 1) * cycle_us >= last_us + SECOND_ROOM_US => Split::Second,
+        _ => Split::Heavy,
+    }
+}
+
+/// The bottom rows' marks still to go up ([`Split`]): for pair `k`, the
+/// pixels of row `k + 16` the panel lacks of the canvas. 256 B.
+#[derive(Clone, Debug)]
+pub struct Bottoms {
+    rows: [crate::canvas::RowBits; PAIRS],
+    mask: u16,
+}
+
+impl Default for Bottoms {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bottoms {
+    pub const fn new() -> Self {
+        Bottoms {
+            rows: [[0; crate::canvas::WIDTH / 64]; PAIRS],
+            mask: 0,
+        }
+    }
+
+    /// The pairs whose bottom row waits (bit `k` = pair `k`).
+    pub fn mask(&self) -> u16 {
+        self.mask
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.mask == 0
+    }
+
+    /// Pair `k`'s bottom row marked in `dirty` waits: kept here (with what
+    /// already waited) and taken off `dirty`.
+    pub fn keep(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) {
+        let y = k + PAIRS;
+        if dirty.row_mask() & (1 << y) == 0 {
+            return;
+        }
+        let bits = dirty.row_bits(y);
+        for (w, b) in self.rows[k].iter_mut().zip(bits) {
+            *w |= b;
+        }
+        self.mask |= 1 << k;
+        dirty.clear_row(y);
+    }
+
+    /// Pair `k`'s waiting bottom row back into `dirty` (to be written now).
+    pub fn give(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) {
+        if self.mask & (1 << k) != 0 {
+            dirty.or_row(k + PAIRS, &self.rows[k]);
+            self.rows[k] = [0; crate::canvas::WIDTH / 64];
+            self.mask &= !(1 << k);
+        }
+    }
+
+    /// Everything waiting back into `dirty`: the raced frames stopped.
+    pub fn give_all(&mut self, dirty: &mut crate::canvas::DirtyMap) {
+        for k in 0..PAIRS {
+            self.give(k, dirty);
+        }
+    }
+}
+
+/// A raced frame's halves ([`Split`]), told the frame's rows as the player
+/// draws them; the firmware's `beam` hooks do the writes and waits.
+#[derive(Clone, Debug)]
+pub struct SplitRace {
+    pub bottoms: Bottoms,
+    mode: Split,
+    /// The pairs whose top row this frame told.
+    tops: u16,
+}
+
+impl Default for SplitRace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SplitRace {
+    pub const fn new() -> Self {
+        SplitRace {
+            bottoms: Bottoms::new(),
+            mode: Split::Off,
+            tops: 0,
+        }
+    }
+
+    /// A raced frame starts, split `mode`.
+    pub fn begin(&mut self, mode: Split) {
+        self.mode = mode;
+        self.tops = 0;
+    }
+
+    pub fn mode(&self) -> Split {
+        self.mode
+    }
+
+    fn splits(&self) -> bool {
+        matches!(self.mode, Split::Carry | Split::Second)
+    }
+
+    /// Pair `k`'s top row is drawn (its bottom row the frame before's),
+    /// marked in `dirty`: true to write the pair now (in this frame's
+    /// window), the top row and the frame before's bottom row if it still
+    /// waits (given back to `dirty`). False when not splitting (the pair
+    /// goes up whole when told).
+    pub fn top(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) -> bool {
+        if !self.splits() || k >= PAIRS {
+            return false;
+        }
+        self.tops |= 1 << k;
+        self.bottoms.give(k, dirty);
+        true
+    }
+
+    /// Pair `k` is drawn, what changed marked in `dirty`: true to write
+    /// the pair now, whole (not splitting, or its top row was not told:
+    /// what still waited of its bottom row with it); false when its
+    /// bottom row waits ([`Bottoms::keep`]).
+    pub fn pair(&mut self, k: usize, dirty: &mut crate::canvas::DirtyMap) -> bool {
+        if k >= PAIRS {
+            return false;
+        }
+        if self.splits() && self.tops & (1 << k) != 0 {
+            self.bottoms.keep(k, dirty);
+            return false;
+        }
+        self.bottoms.give(k, dirty);
+        true
+    }
+
+    /// The frame is drawn: whether its bottom rows go up in a second pass
+    /// ([`Split::Second`], [`Beam::burst`]).
+    pub fn second_pass(&self) -> bool {
+        self.mode == Split::Second && !self.bottoms.is_empty()
+    }
+
+    /// The pairs this frame split (its top row told).
+    pub fn split_pairs(&self) -> u16 {
+        self.tops
+    }
 }
 
 /// The delay (µs) to the next raced frame: `frames` refreshes of
@@ -983,6 +1228,171 @@ mod tests {
             assert!(new.gave_up <= old.gave_up && new.torn <= old.torn);
             assert!(new.misses <= old.misses);
             assert!(new.blits == 1000 && new.retimed == 0);
+        }
+    }
+
+    #[test]
+    fn the_split_follows_the_hold_and_the_room_for_a_second_pass() {
+        let c = 7_984;
+        assert_eq!(race_split(false, 1, 1_000, c), Split::Off);
+        assert_eq!(race_split(true, 1, 1_000, 0), Split::Off, "no scan");
+        assert_eq!(race_split(true, 1, 6_500, c), Split::Carry, "every refresh: no pass");
+        assert_eq!(race_split(true, 2, 1_600, c), Split::Second);
+        assert_eq!(race_split(true, 2, c - SECOND_ROOM_US, c), Split::Second);
+        assert_eq!(race_split(true, 2, c - SECOND_ROOM_US + 1, c), Split::Heavy);
+        assert_eq!(race_split(true, 4, 12_000, c), Split::Second);
+    }
+
+    #[test]
+    fn bottoms_keep_and_give_back_exactly_what_waits() {
+        use crate::canvas::DirtyMap;
+        let mut d = DirtyMap::default();
+        d.mark_span(3 + PAIRS, 10, 20);
+        d.mark_span(3, 0, 4);
+        let mut b = Bottoms::new();
+        b.keep(3, &mut d);
+        b.keep(4, &mut d);
+        assert_eq!(b.mask(), 1 << 3);
+        assert_eq!(d.row_mask(), 1 << 3, "the bottom row taken off");
+        d.mark_span(3 + PAIRS, 30, 31);
+        b.keep(3, &mut d);
+        let mut e = DirtyMap::default();
+        b.give_all(&mut e);
+        assert!(b.is_empty());
+        assert_eq!(e.row_mask(), 1 << (3 + PAIRS));
+        assert_eq!(e.row_spans(3 + PAIRS).collect::<Vec<_>>(), vec![(10, 20), (30, 31)]);
+    }
+
+    /// Racing with the halves a refresh apart (`panel_split`, [`Split`]),
+    /// simulated on a panel of frame numbers: every row of every frame
+    /// new, each pair's top row told and written in its window for the
+    /// frame's refresh `T`, the bottom row carried to the next frame's
+    /// window or written by the second pass's bursts (wakes 0.7 ms late).
+    /// Every top row first shows frame `n` in `T`, its bottom row in
+    /// `T + 1` (in `T` with the split off or for a frame too heavy for
+    /// the pass); never a write under the scan, never a burst past the next
+    /// frame's start, and nothing left behind when the frames stop: across
+    /// a frame every refresh, every 2nd, every 4th, back, and a heavy one.
+    #[test]
+    fn raced_halves_go_up_a_refresh_apart() {
+        use crate::canvas::{DirtyMap, HEIGHT, WIDTH};
+        const R: u32 = 499;
+        const C: u32 = R * PAIRS as u32;
+        const M: u32 = 30;
+        let read = |t: u32| Reading { pos: t % C, at: t };
+        for on in [true, false] {
+            // (frames held, last pair's draw µs)
+            let plan: &[(u32, u32)] = &[(1, 1_600), (1, 1_600), (1, 1_600), (2, 1_600), (2, 1_600), (1, 1_600), (4, 1_600), (2, 6_000), (1, 1_600), (2, 1_600), (1, 1_600)];
+            let mut canvas = [0u32; HEIGHT];
+            let mut writes: Vec<(u32, usize, u32)> = Vec::new();
+            let mut write = |t: u32, dirty: &DirtyMap, rows: &[usize], canvas: &[u32; HEIGHT]| {
+                for &y in rows.iter().filter(|&&y| dirty.row_mask() & (1 << y) != 0) {
+                    let k = (y % PAIRS) as u32;
+                    let pos = t % C;
+                    assert!(pos + M <= k * R || pos >= (k + 1) * R + M, "row {y} written under the scan at {t}");
+                    writes.push((t, y, canvas[y]));
+                }
+            };
+            let mut dirty = DirtyMap::default();
+            let mut sr = SplitRace::new();
+            let mut target = 2u32;
+            let mut modes = Vec::new();
+            let mut targets = Vec::new();
+            let mut pass_end = 0;
+            for (n, &(frames, last)) in plan.iter().enumerate() {
+                let n = n as u32 + 1;
+                let mode = race_split(on, frames, last, C);
+                sr.begin(mode);
+                modes.push(mode);
+                targets.push(target);
+                // (Its start in its window, as `Beam::plan` aims it: the first
+                // pair before the scan comes back to it, the last after the
+                // scan has left it in the refresh before.)
+                let t0 = target * C - last + 300;
+                assert!(t0 > pass_end, "frame {n} starts before the last pass ended");
+                let mut tk = t0;
+                for k in 0..PAIRS {
+                    tk = t0 + (k as u32 + 1) * last / PAIRS as u32;
+                    canvas[k] = n;
+                    dirty.mark_span(k, 0, WIDTH);
+                    // (The player tells the top rows with the split on;
+                    // the hook clears what it wrote.)
+                    if on && sr.top(k, &mut dirty) {
+                        write(tk, &dirty, &[k, k + PAIRS], &canvas);
+                        dirty.clear_row(k);
+                        dirty.clear_row(k + PAIRS);
+                    }
+                    canvas[k + PAIRS] = n;
+                    dirty.mark_span(k + PAIRS, 0, WIDTH);
+                    if sr.pair(k, &mut dirty) {
+                        write(tk + 40, &dirty, &[k, k + PAIRS], &canvas);
+                    }
+                    dirty.clear_row(k);
+                    dirty.clear_row(k + PAIRS);
+                }
+                if sr.second_pass() {
+                    let beam = Beam { clock: Clock::new(R, read(0)), target, margin: M };
+                    let mut now = tk + 50;
+                    loop {
+                        let (w, g) = beam.burst(sr.bottoms.mask(), 180, BURST_SLACK_US, read(now));
+                        if g == 0 {
+                            break;
+                        }
+                        now += w + 700;
+                        for k in (0..PAIRS).filter(|k| g & (1 << k) != 0) {
+                            sr.bottoms.give(k, &mut dirty);
+                            write(now, &dirty, &[k + PAIRS], &canvas);
+                            dirty.clear_row(k + PAIRS);
+                            now += 180;
+                            assert!(!beam.next().late(k, read(now)), "frame {n}: bottom {k} late");
+                        }
+                    }
+                    pass_end = now;
+                }
+                target += frames;
+            }
+            // Stopped: what waits goes up with the next blit.
+            sr.bottoms.give_all(&mut dirty);
+            // (A paced blit: each row as the scan leaves it.)
+            for y in 0..HEIGHT {
+                let k = (y % PAIRS) as u32;
+                write((target + 1) * C + (k + 1) * R + M + 10, &dirty, &[y], &canvas);
+            }
+            dirty.clear();
+            // What refresh `f` shows on row `y`: the last write before its slot.
+            let shown = |f: u32, y: usize| {
+                let at = f * C + (y % PAIRS) as u32 * R;
+                writes.iter().filter(|w| w.1 == y && w.0 < at).max_by_key(|w| w.0).map_or(0, |w| w.2)
+            };
+            let first = |n: u32, y: usize| (0..target + 4).find(|&f| shown(f, y) >= n);
+            for (i, (&mode, &t)) in modes.iter().zip(&targets).enumerate() {
+                let n = i as u32 + 1;
+                let split = matches!(mode, Split::Carry | Split::Second);
+                let last = i + 1 == modes.len();
+                // A split frame followed by one going up whole: its bottom
+                // replaced by the next's in the same refresh.
+                let replaced = mode == Split::Carry && !last && !matches!(modes[i + 1], Split::Carry | Split::Second);
+                for k in 0..PAIRS {
+                    assert_eq!(first(n, k), Some(t), "{on} frame {n} ({mode:?}): top row {k}");
+                    // (The last frame's carried bottom rows go up when
+                    // the frames stop: below.)
+                    if last && mode == Split::Carry {
+                        continue;
+                    }
+                    let want = if split { t + 1 } else { t };
+                    assert_eq!(first(n, k + PAIRS), Some(want), "{on} frame {n} ({mode:?}): bottom row {}", k + PAIRS);
+                    if split && !replaced {
+                        assert_eq!(shown(t + 1, k + PAIRS), n, "{on} frame {n} ({mode:?}): bottom row {} in T + 1", k + PAIRS);
+                        assert_eq!(shown(t, k + PAIRS), n - 1, "{on} frame {n} ({mode:?}): bottom row {} in T", k + PAIRS);
+                    }
+                }
+            }
+            for (y, &f) in canvas.iter().enumerate() {
+                assert_eq!(shown(target + 4, y), f, "{on}: row {y} left behind");
+            }
+            if on {
+                assert!(modes.contains(&Split::Carry) && modes.contains(&Split::Second) && modes.contains(&Split::Heavy));
+            }
         }
     }
 
