@@ -869,7 +869,10 @@ fn give_way(wait: bool) -> bool {
 /// back as for a transfer): unless a file transfer has begun (it goes
 /// first). Both released by the guard.
 fn claim(k: u32) -> Option<Writing> {
-    WRITING.store(k, SeqCst);
+    // (One writer at a time: a remote add's landing may hold the slot.)
+    if WRITING.compare_exchange(0, k, SeqCst, SeqCst).is_err() {
+        return None;
+    }
     if crate::cache_builder::transfer_in_flight() {
         WRITING.store(0, SeqCst);
         return None;
@@ -877,7 +880,20 @@ fn claim(k: u32) -> Option<Writing> {
     Some(Writing(crate::cache_builder::busy()))
 }
 
-struct Writing(#[allow(dead_code)] crate::cache_builder::Busy);
+/// A remote add's landing (`connect::fadd`) writes the Formula
+/// `/formulas/<stem>` (its `.psb` and `.psi`) now, as a compile does: an
+/// HTTP write to it waits (up to 1 s, then 503: `http::release_for_write`)
+/// until the guard goes. `None`: an HTTP transfer is on the card now, or the
+/// display is compiling (the add is `busy`, tried again). The caller holds
+/// no `cache_builder::busy()` of its own when it claims (the guard brings
+/// one): HTTP handlers take theirs first and then look, the claim takes the
+/// slot first and then looks (a Dekker pair).
+#[cfg(feature = "connect-formula-add")]
+pub fn claim_formula(stem: &str) -> Option<Writing> {
+    claim(key(&format!("/formulas/{stem}")))
+}
+
+pub struct Writing(#[allow(dead_code)] crate::cache_builder::Busy);
 impl Drop for Writing {
     fn drop(&mut self) {
         WRITING.store(0, SeqCst);
@@ -1062,14 +1078,17 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         let _ = fs::remove_file(format!("{dir}/{}", e.name));
     }
     // A compiled file with no source beside it (a restart between a remote
-    // add's two renames, the program's first; or a source deleted by hand):
-    // never listed or played, removed (the boot's pass, on a whole listing
-    // only: a `.psi` past a cut one must not cost its `.psb`). The web app
-    // writes a source before its program, so none is ever caught half-saved.
+    // add's two renames, the program's first): never listed or played,
+    // removed (a build that takes adds only: no release ever leaves one;
+    // the boot's pass, on a whole listing only, its source looked for again
+    // just before each removal: the listing is minutes old).
+    #[cfg(feature = "connect-formula-add")]
     if opts.wait && entries.len() < 4 * MAX_FILES {
         for e in &entries {
             if let Some(st) = stem(&e.name, ".psb") {
-                if !entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st))) {
+                if !entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st)))
+                    && fs::metadata(format!("{dir}/{st}.psi")).is_err()
+                {
                     log::info!("formulas: /formulas/{} has no source beside it: removed", e.name);
                     let _ = fs::remove_file(format!("{dir}/{}", e.name));
                 }

@@ -27,8 +27,10 @@ pub use crate::gallery_sig::Signed;
 /// A stem an add may name: the web app's save rule (`[a-z0-9-]`, 1 to 40,
 /// a letter or digit first), inside the remote play's.
 pub const MAX_STEM: usize = 40;
-/// The source's size, at most (the largest gallery Formula is 10.8 KB).
-pub const MAX_SOURCE: u32 = 16 * 1024;
+/// The source's size, at most: the compiler's own cap (`psi::MAX_SOURCE`,
+/// 32 KB; the largest gallery Formula's source is 17.7 KB). A source is
+/// streamed to the card and hashed in pieces: never held in RAM whole.
+pub const MAX_SOURCE: u32 = 32 * 1024;
 /// The compiled file's size, at least (its header) and at most (the
 /// largest gallery Formula's is 4.4 KB).
 pub const MIN_PSB: u32 = 6;
@@ -43,9 +45,15 @@ pub const MAX_PART: usize = 384;
 pub const DAY_ADDS: usize = 16;
 pub const PANEL_DAY_ADDS: usize = 32;
 pub const DAY: Duration = Duration::from_secs(24 * 3600);
+/// "Already there" answers (a directory pass and up to nine source hashes
+/// each) one key may have in a day of uptime, and all keys together.
+pub const THERE_DAY: usize = 16;
+pub const PANEL_THERE_DAY: usize = 32;
 /// A held add's whole life, from its start, however often it is sent
-/// again (the firmware's test image may set a shorter one).
-pub const LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// again: 5 minutes (the largest gallery Formula takes some 10 s; a resume
+/// works within it), so one key cannot hold the panel's one add slot for
+/// long.
+pub const LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Gallery signature checks (an Ed25519 verify each, on a task of its own):
 /// per key one every 2 s with a burst of 2; per panel one a second with a
 /// burst of 3. Taken before the verify; a held add sent again by its own key
@@ -393,6 +401,7 @@ pub enum Pre {
 pub struct Adds {
     pub held: Option<Held>,
     started: Vec<(KeyId, Duration)>,
+    there: Vec<(KeyId, Duration)>,
     reads: Vec<(KeyId, Duration)>,
     panel_read: Option<Duration>,
     verify_keys: Vec<(KeyId, Tokens)>,
@@ -409,7 +418,7 @@ impl Default for Adds {
 impl Adds {
     /// With a held add's absolute life `lifetime` ([`LIFETIME`] normally).
     pub fn with_lifetime(lifetime: Duration) -> Adds {
-        Adds { held: None, started: Vec::new(), reads: Vec::new(), panel_read: None, verify_keys: Vec::new(), verify_panel: None, lifetime }
+        Adds { held: None, started: Vec::new(), there: Vec::new(), reads: Vec::new(), panel_read: None, verify_keys: Vec::new(), verify_panel: None, lifetime }
     }
 
     fn live(&self, h: &Held, now: Duration) -> bool {
@@ -494,20 +503,27 @@ impl Adds {
             return Err(Refusal::Busy);
         }
         self.day_room(k, now)?;
+        self.there.retain(|&(_, t)| now.saturating_sub(t) < DAY);
+        if self.there.len() >= PANEL_THERE_DAY || self.there.iter().filter(|(x, _)| *x == k).count() >= THERE_DAY {
+            return Err(Refusal::Quota);
+        }
         Ok(Pre::New)
+    }
+
+    /// The card's pass found `k`'s Formula already there (answered `done`
+    /// with nothing written): counted, per key and in all ([`THERE_DAY`]).
+    pub fn note_there(&mut self, k: KeyId, now: Duration) {
+        self.there.push((k, now));
     }
 
     /// The card is read for `k`'s add now (its directory pass): counted
     /// against the card-read rate, per key and in all (an add found already
     /// there too).
     pub fn note_read(&mut self, k: KeyId, now: Duration) {
-        match self.reads.iter_mut().find(|(x, _)| *x == k) {
-            Some(r) => r.1 = now,
-            None => {
-                self.reads.retain(|&(_, t)| now.saturating_sub(t) < DAY);
-                self.reads.push((k, now));
-            }
-        }
+        // (Only the last read within the rate matters: older ones go, on
+        // every read, so the list stays the size of the keys reading now.)
+        self.reads.retain(|&(x, t)| x != k && now.saturating_sub(t) < ADD_EVERY);
+        self.reads.push((k, now));
         self.panel_read = Some(now);
     }
 
@@ -677,7 +693,7 @@ mod tests {
             (a("").replace("rift-patrol", "rift_patrol"), Refusal::BadArg),
             (a("").replace("rift-patrol", &"r".repeat(41)), Refusal::BadArg),
             (a("").replace("\"id\":7", "\"id\":0"), Refusal::BadArg),
-            (a("").replace(&format!("\"src_size\":{}", src.len()), "\"src_size\":16385"), Refusal::TooBig),
+            (a("").replace(&format!("\"src_size\":{}", src.len()), "\"src_size\":32769"), Refusal::TooBig),
             (a("").replace(&format!("\"psb_size\":{}", psb.len()), "\"psb_size\":8193"), Refusal::TooBig),
             (a("").replace(&format!("\"psb_size\":{}", psb.len()), "\"psb_size\":5"), Refusal::BadArg),
             (a("").replace(&hex(&sha256(&[src])), &hex(&sha256(&[src])).to_uppercase()), Refusal::BadArg),
@@ -810,6 +826,30 @@ mod tests {
         assert_eq!(adds.expire(t(89)), None);
         assert_eq!(adds.expire(t(90)), Some(7), "90 s from its start, whatever was sent since");
         assert_eq!(adds.part(K, 7, 0, &src[..1], t(91)), Err(Refusal::NotAllowed));
+    }
+
+    /// An add takes any source the compiler takes.
+    #[test]
+    fn the_source_cap_is_the_compilers() {
+        assert_eq!(MAX_SOURCE as usize, opendmd_psi::MAX_SOURCE);
+    }
+
+    /// "Already there" answers cost a directory pass each: 16 a day per
+    /// key, 32 in all; the read list keeps only reads within the rate.
+    #[test]
+    fn already_there_answers_are_counted() {
+        let (src, psb) = (vec![1u8; 10], vec![2u8; 10]);
+        let a = args(&src, &psb, "x");
+        let mut adds = Adds::default();
+        for i in 0..THERE_DAY as u64 {
+            assert_eq!(adds.pre(K, &a, t(10 + 3 * i)), Ok(Pre::New), "{i}");
+            adds.note_read(K, t(10 + 3 * i));
+            adds.note_there(K, t(10 + 3 * i));
+        }
+        assert_eq!(adds.pre(K, &a, t(200)), Err(Refusal::Quota), "K's 17th already-there");
+        assert_eq!(adds.pre(K2, &a, t(200)), Ok(Pre::New), "K2 has its own");
+        assert!(adds.reads.len() <= 1, "old reads pruned: {}", adds.reads.len());
+        assert_eq!(adds.pre(K, &a, t(10 + 24 * 3600)), Ok(Pre::New), "a day later");
     }
 
     /// The day's count and the card-read rate are per key, with a ceiling

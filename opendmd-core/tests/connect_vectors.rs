@@ -118,7 +118,7 @@ fn cases(w: &World) -> Vec<Case> {
     v.push(case("ok-formula-part", "a part (base64url, at most 384 bytes): parses; with no add held the panel refuses it", a(1, "formula-part", r#""id":3,"off":0,"data":"bmFtZSAiUmlmdCI""#), "ok", "forward"));
     v.push(case("bad-formula-add-stem", "a stem with a path in it", a(1, "formula-add", &fadd("../wifi", 10)), "bad-arg", "forward"));
     v.push(case("bad-formula-add-upper", "the stem rule: lower case", a(1, "formula-add", &fadd("Rift", 10)), "bad-arg", "forward"));
-    v.push(case("too-big-formula-add", "a source past 16 KB", a(1, "formula-add", &fadd("rift", 16385)), "too-big", "forward"));
+    v.push(case("too-big-formula-add", "a source past 32 KB", a(1, "formula-add", &fadd("rift", 32769)), "too-big", "forward"));
     v.push(case("bad-formula-part-padding", "base64url with padding: one spelling only", a(1, "formula-part", r#""id":3,"off":0,"data":"AA==""#), "bad-arg", "forward"));
     v.push(case("ok-no-args", "`a` may be left out", sign(&w.a, &format!(r#"{{"v":1,"dev":"{}","sess":"{}","n":1,"c":"pause"}}"#, w.dev.text(), hex(&w.sess))), "ok", "forward"));
     v.push(case(

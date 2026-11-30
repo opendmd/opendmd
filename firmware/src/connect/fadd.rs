@@ -63,12 +63,19 @@ fn lan_busy() -> bool {
     crate::cache_builder::transfer_in_flight() || crate::stream::uploads() > 0
 }
 
-/// The add's directory pass: the stems taken (lower case) and how many
-/// Formulas there are, with each taken `.psi`'s size.
-fn scan() -> Option<(Vec<(String, u32)>, usize)> {
+/// The heap an add's directory pass and hashes start with at least (its
+/// nine stems, a `FF_DIR`, a file's buffers), over the line the player sheds
+/// its read-ahead under: else `busy`.
+const SCAN_HEAP: usize = 8 * 1024 + crate::config::AHEAD_YIELD_HEAP;
+
+/// The add's directory pass: which of `choices` (the add's stem and its
+/// `-2` … `-9`, lower case) are taken, each with its `.psi`'s size
+/// (`u32::MAX` for a `.psb` alone), and how many Formulas there are. Only
+/// those nine are kept: nothing is allocated per entry.
+fn scan(choices: &[String]) -> Option<(Vec<(usize, u32)>, usize)> {
     use esp_idf_sys as sys;
     let path = std::ffi::CString::new("0:/formulas").ok()?;
-    let mut taken = Vec::new();
+    let mut taken = Vec::with_capacity(2 * choices.len());
     let mut sources = 0usize;
     // SAFETY: plain data FatFs fills, the directory closed before return.
     unsafe {
@@ -84,20 +91,20 @@ fn scan() -> Option<(Vec<(String, u32)>, usize)> {
         }
         let mut fi: sys::FILINFO = std::mem::zeroed();
         while sys::f_readdir(&mut d, &mut fi) == sys::FRESULT_FR_OK && fi.fname[0] != 0 {
-            let Ok(name) = std::ffi::CStr::from_ptr(fi.fname.as_ptr()).to_str() else { continue };
-            let l = name.to_ascii_lowercase();
-            for ext in [".psi", ".psb"] {
-                if let Some(st) = l.strip_suffix(ext) {
-                    // (Only a `.psi`'s size matters: 0 for the others.)
-                    taken.push((st.to_string(), if ext == ".psi" { fi.fsize as u32 } else { u32::MAX }));
-                    if ext == ".psi" {
-                        sources += 1;
-                    }
-                }
+            let name = std::ffi::CStr::from_ptr(fi.fname.as_ptr()).to_bytes();
+            let Some((st, ext)) = name.len().checked_sub(4).map(|n| name.split_at(n)) else { continue };
+            let psi = ext.eq_ignore_ascii_case(b".psi");
+            if !psi && !ext.eq_ignore_ascii_case(b".psb") {
+                continue;
             }
-            // (Bounded: past the cap the add is refused anyway.)
-            if taken.len() > 3 * fadd::MAX_FORMULAS + 64 {
-                break;
+            if psi {
+                sources += 1;
+            }
+            if let Some(i) = choices.iter().position(|c| c.as_bytes().eq_ignore_ascii_case(st)) {
+                // (Only a `.psi`'s size matters.)
+                if taken.len() < taken.capacity() {
+                    taken.push((i, if psi { fi.fsize as u32 } else { u32::MAX }));
+                }
             }
         }
         sys::f_closedir(&mut d);
@@ -143,20 +150,24 @@ fn psb_current(stem: &str) -> bool {
 /// the first free stem. The card is the add's for the pass
 /// (`cache_builder::busy`).
 fn target(args: &AddArgs) -> Result<Target, Refusal> {
+    if (crate::state::free_heap() as usize) < SCAN_HEAP {
+        return Err(Refusal::Busy);
+    }
     let _busy = crate::cache_builder::busy();
-    let (taken, sources) = scan().ok_or(Refusal::Busy)?;
+    let choices: Vec<String> = fadd::stem_choices(&args.stem).collect();
+    let (taken, sources) = scan(&choices).ok_or(Refusal::Busy)?;
     if sources >= fadd::MAX_FORMULAS {
         return Err(Refusal::Quota);
     }
     log::info!("formula-add: looked on the card for {}", args.stem);
     let mut free = None;
-    for stem in fadd::stem_choices(&args.stem) {
-        let here: Vec<u32> = taken.iter().filter(|(s, _)| *s == stem).map(|&(_, n)| n).collect();
-        if here.is_empty() {
+    for (i, stem) in choices.into_iter().enumerate() {
+        let mut here = taken.iter().filter(|&&(c, _)| c == i).map(|&(_, n)| n).peekable();
+        if here.peek().is_none() {
             free = free.or(Some(stem));
             continue;
         }
-        if here.contains(&args.src_size) {
+        if here.any(|n| n == args.src_size) {
             let f = std::fs::File::open(format!("{}/{stem}.psi", dir())).map_err(|_| Refusal::Busy)?;
             if fadd::sha256_of(f).ok() == Some(args.src_sha256) {
                 return Ok(if psb_current(&stem) { Target::There(stem) } else { Target::Refill(stem) });
@@ -289,44 +300,93 @@ const VERIFY_HEAP: usize = VERIFY_STACK + 4 * 1024 + crate::config::AHEAD_YIELD_
 /// board): past it, `busy`, and the task finishes on its own.
 const VERIFY_WAIT_MS: u32 = 1000;
 
-/// One verify's task and its waiter: everything the task touches is owned
-/// here (the job, the result, the semaphore), shared by the two through an
-/// `Arc`, so the waiter may give up and return while the task runs on.
-struct VerifyRun {
-    job: std::sync::Mutex<Option<Box<fadd::VerifyJob>>>,
-    out: std::sync::Mutex<Option<Result<Signed, Refusal>>>,
+/// One job's task and its waiter (a verify's, a landing's): everything the
+/// task touches is owned here (the job, the result, the semaphore), shared
+/// by the two through an `Arc`, so the waiter may give up and return while
+/// the task runs on.
+pub(super) struct Owned<T> {
+    job: std::sync::Mutex<Option<Box<dyn FnOnce() -> T + Send>>>,
+    out: std::sync::Mutex<Option<T>>,
     left: std::sync::atomic::AtomicU32,
     done: esp_idf_sys::QueueHandle_t,
 }
 // SAFETY: the semaphore handle is used from both tasks through FreeRTOS's
 // own calls, which are thread-safe; the rest is Mutex/atomic.
-unsafe impl Send for VerifyRun {}
-unsafe impl Sync for VerifyRun {}
+unsafe impl<T: Send> Send for Owned<T> {}
+unsafe impl<T: Send> Sync for Owned<T> {}
 
-impl Drop for VerifyRun {
+impl<T> Drop for Owned<T> {
     fn drop(&mut self) {
         // SAFETY: the last owner; neither task uses the semaphore again.
         unsafe { esp_idf_sys::vQueueDelete(self.done) };
     }
 }
 
-unsafe extern "C" fn verify_entry(arg: *mut core::ffi::c_void) {
+impl<T> Owned<T> {
+    /// Its result, if its task has finished (and the task's stack left).
+    fn take(&self) -> Option<(T, u32)> {
+        let out = self.out.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+        Some((out, self.left.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+}
+
+unsafe extern "C" fn owned_entry<T: Send + 'static>(arg: *mut core::ffi::c_void) {
     use std::sync::atomic::Ordering::Relaxed;
-    // SAFETY: `arg` is one `Arc<VerifyRun>` reference given to this task.
-    let run = unsafe { std::sync::Arc::from_raw(arg as *const VerifyRun) };
+    // SAFETY: `arg` is one `Arc<Owned<T>>` reference given to this task.
+    let run = unsafe { std::sync::Arc::from_raw(arg as *const Owned<T>) };
     let job = run.job.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(job) = job {
-        let r = job.run();
+        let r = job();
+        // (Its stack's floor first: the waiter reads it once `out` is in.)
+        // SAFETY: this task's own high-water mark.
+        run.left.store(unsafe { esp_idf_sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) }, Relaxed);
         *run.out.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
     }
-    // SAFETY: this task's own high-water mark; a give of the binary semaphore.
-    unsafe {
-        run.left.store(esp_idf_sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()), Relaxed);
-        esp_idf_sys::xQueueGenericSend(run.done, core::ptr::null(), 0, 0);
-    }
+    // SAFETY: a give of the binary semaphore.
+    unsafe { esp_idf_sys::xQueueGenericSend(run.done, core::ptr::null(), 0, 0) };
     drop(run);
     // SAFETY: a task ends by deleting itself (the idle task frees it).
     unsafe { esp_idf_sys::vTaskDelete(core::ptr::null_mut()) };
+}
+
+/// `job` on a task of its own (`stack` bytes, `prio`, pinned to the
+/// caller's core), waited for up to `wait_ms`. `Err(None)`: no task (the
+/// heap); `Err(Some(run))`: still running past the wait (its result in
+/// `run` once it ends; the task frees itself).
+fn run_owned<T: Send + 'static>(
+    name: &'static core::ffi::CStr,
+    stack: usize,
+    prio: u32,
+    wait_ms: u32,
+    job: Box<dyn FnOnce() -> T + Send>,
+) -> Result<(T, u32), Option<std::sync::Arc<Owned<T>>>> {
+    use esp_idf_sys as sys;
+    // SAFETY: an empty binary semaphore (queue type 3, no items).
+    let done = unsafe { sys::xQueueGenericCreate(1, 0, 3) };
+    if done.is_null() {
+        return Err(None);
+    }
+    let run = std::sync::Arc::new(Owned {
+        job: std::sync::Mutex::new(Some(job)),
+        out: std::sync::Mutex::new(None),
+        left: std::sync::atomic::AtomicU32::new(0),
+        done,
+    });
+    let given = std::sync::Arc::into_raw(run.clone()) as *mut core::ffi::c_void;
+    let mut task: sys::TaskHandle_t = core::ptr::null_mut();
+    // SAFETY: `owned_entry::<T>` takes the `Arc` reference `given`.
+    let made = unsafe { sys::xTaskCreatePinnedToCore(Some(owned_entry::<T>), name.as_ptr(), stack as u32, given, prio, &mut task, esp_idf_hal::cpu::core() as i32) };
+    if made != 1 {
+        // SAFETY: the task never started: its reference is taken back.
+        drop(unsafe { std::sync::Arc::from_raw(given as *const Owned<T>) });
+        return Err(None);
+    }
+    let ticks = (wait_ms * sys::configTICK_RATE_HZ / 1000).max(1);
+    // SAFETY: a take of the run's own semaphore, alive while `run` is.
+    if unsafe { sys::xQueueSemaphoreTake(run.done, ticks) } != 1 {
+        return Err(Some(run));
+    }
+    run.take().ok_or(Some(run))
 }
 
 /// The core's [`fadd::Runner`]: the gallery's signature check on a task of
@@ -341,51 +401,28 @@ unsafe extern "C" fn verify_entry(arg: *mut core::ffi::c_void) {
 ///   I/O and no lock, is never starved behind the work the worker yields
 ///   to, and the worker's wait is the verify's own time.
 /// - **A bounded wait:** [`VERIFY_WAIT_MS`]; past it `busy`. The task owns
-///   all it touches (`VerifyRun`, shared by `Arc`): nothing of the
+///   all it touches ([`Owned`], shared by `Arc`): nothing of the
 ///   worker's stack is borrowed, so giving up is safe, and the task frees
 ///   itself when it ends.
 #[inline(never)]
 fn run_verify(job: Box<fadd::VerifyJob>) -> Option<Result<Signed, Refusal>> {
-    use esp_idf_sys as sys;
     use std::sync::atomic::Ordering::Relaxed;
     if (crate::state::free_heap() as usize) < VERIFY_HEAP || crate::state::largest_free_block() < VERIFY_STACK {
         GAVE_UP.fetch_add(1, Relaxed);
         return None;
     }
-    // SAFETY: an empty binary semaphore (queue type 3, no items).
-    let done = unsafe { sys::xQueueGenericCreate(1, 0, 3) };
-    if done.is_null() {
-        return None;
-    }
-    let run = std::sync::Arc::new(VerifyRun {
-        job: std::sync::Mutex::new(Some(job)),
-        out: std::sync::Mutex::new(None),
-        left: std::sync::atomic::AtomicU32::new(0),
-        done,
-    });
     let t = std::time::Instant::now();
-    let given = std::sync::Arc::into_raw(run.clone()) as *mut core::ffi::c_void;
     // SAFETY: a query about the calling task (the network worker).
-    let prio = unsafe { sys::uxTaskPriorityGet(core::ptr::null_mut()) };
-    let mut task: sys::TaskHandle_t = core::ptr::null_mut();
-    // SAFETY: `verify_entry` takes the `Arc` reference `given`.
-    let made = unsafe { sys::xTaskCreatePinnedToCore(Some(verify_entry), c"gallery-verify".as_ptr(), VERIFY_STACK as u32, given, prio, &mut task, esp_idf_hal::cpu::core() as i32) };
-    if made != 1 {
-        // SAFETY: the task never started: its reference is taken back.
-        drop(unsafe { std::sync::Arc::from_raw(given as *const VerifyRun) });
-        return None;
-    }
-    let ticks = (VERIFY_WAIT_MS * sys::configTICK_RATE_HZ / 1000).max(1);
-    // SAFETY: a take of the run's own semaphore, alive while `run` is.
-    if unsafe { sys::xQueueSemaphoreTake(run.done, ticks) } != 1 {
+    let prio = unsafe { esp_idf_sys::uxTaskPriorityGet(core::ptr::null_mut()) };
+    // (No task, or no answer in time: given up, counted.)
+    let Ok((out, left)) = run_owned(c"gallery-verify", VERIFY_STACK, prio, VERIFY_WAIT_MS, Box::new(move || job.run())) else {
         GAVE_UP.fetch_add(1, Relaxed);
         return None;
-    }
-    let out = run.out.lock().unwrap_or_else(|p| p.into_inner()).take();
+    };
     VERIFIES.fetch_add(1, Relaxed);
     LAST_VERIFY_US.store(t.elapsed().as_micros() as u32, Relaxed);
-    LAST_VERIFY_LEFT.store(run.left.load(Relaxed), Relaxed);
-    out
+    LAST_VERIFY_LEFT.store(left, Relaxed);
+    Some(out)
 }
 
 /// At start (Connect's client): the gallery's check runs where [`run_verify`] puts it.
@@ -398,6 +435,23 @@ pub(super) fn install() {
 #[cfg(feature = "connect-test")]
 pub static DATE_FAIL_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The emulator's Connect image only: the next landing waits this long
+/// (ms) with its Formula claimed, before its checks (`POST
+/// /api/test/clock?land_hold=N`), so the lane can race a LAN save with it.
+#[cfg(feature = "connect-test")]
+pub static LAND_HOLD_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn land_held_on_purpose() {
+    #[cfg(feature = "connect-test")]
+    {
+        let ms = LAND_HOLD_MS.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if ms > 0 {
+            log::warn!("clock-test: this landing holds its Formula {ms} ms on purpose (connect-test)");
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+        }
+    }
+}
+
 fn date_fails_on_purpose() -> bool {
     #[cfg(feature = "connect-test")]
     if DATE_FAIL_ONCE.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -408,16 +462,21 @@ fn date_fails_on_purpose() -> bool {
 }
 
 /// What the checks' task did.
-enum Landing {
+pub(super) enum Landing {
     /// The heap had no room for a program's check: kept, tried again.
     Busy,
     /// Not a Formula this panel can play.
     Refused,
     /// A rename failed: nothing of the add is left.
     Failed,
-    /// The bytes read back from the card are not the signed ones: a card
-    /// fault; nothing lands.
+    /// The bytes read back from the card are not the signed ones (or not
+    /// text): a card fault; nothing lands.
     CardFault,
+    /// The card's Formula is not what the add's pass found (an owner's LAN
+    /// save since: the source is not the signed one any more, its `.psb`
+    /// is current again, or a free stem is taken): nothing lands, nothing
+    /// changes.
+    Changed,
     /// In place; `dated`: the `.psb` given its source's date.
     Landed { dated: bool },
 }
@@ -425,6 +484,13 @@ enum Landing {
 /// The checks' task's stack (the program loads, the source's pass, the
 /// renames and the date).
 const CHECK_STACK: usize = 8 * 1024;
+/// How long the network worker waits for the checks and the landing (some
+/// 100 ms on the board): past it `busy`, and the task finishes on its own;
+/// the add's next try takes its result ([`Client::land_run`]).
+const LAND_WAIT_MS: u32 = 3000;
+
+/// A landing that ran past [`LAND_WAIT_MS`]: its add's id and its task.
+pub(super) type LandRun = (u32, std::sync::Arc<Owned<Landing>>);
 
 impl Client {
     /// A turn's housekeeping: a stale add's part files go now.
@@ -462,7 +528,10 @@ impl Client {
         // found already there too).
         self.adds.note_read(k, now);
         let (stem, refill) = match target(&args)? {
-            Target::There(stem) => return Ok(done(&stem)),
+            Target::There(stem) => {
+                self.adds.note_there(k, now);
+                return Ok(done(&stem));
+            }
             Target::New(stem) => (stem, false),
             Target::Refill(stem) => {
                 log::info!("formula-add: /formulas/{stem}.psi is the signed source but its .psb is not current: putting the .psb back");
@@ -541,69 +610,18 @@ impl Client {
             return Err(Refusal::NotAllowed);
         }
         let (stem, psb_size, refill) = (h.target.clone(), h.args.psb_size as usize, h.refill);
-        if lan_busy() || !room(psb_size) {
-            // Kept: the same formula-add signed again tries again.
-            return Err(Refusal::Busy);
-        }
-        // The card is this add's from its first read to its last rename.
-        let _busy = crate::cache_builder::busy();
-        let mut psb = Vec::new();
-        let read = psb.try_reserve_exact(psb_size).is_ok()
-            && std::fs::File::open(part_path(id, Part::Psb)).and_then(|f| f.take(psb_size as u64 + 1).read_to_end(&mut psb)).is_ok();
-        if !read {
-            return Err(Refusal::Busy);
-        }
-        // The checks (the bytes on the card read back and hashed against
-        // the signature, the source's pass, the program's loads) and the
-        // landing (the renames, the date) on a task of their own: FatFs's
-        // lookups are deep, and the network worker's stack has none to spare.
-        let d = dir();
-        let (psb_to, psi_to) = (format!("{d}/{stem}.psb"), format!("{d}/{stem}.psi"));
-        let (src_part, psb_part) = (part_path(id, Part::Source), part_path(id, Part::Psb));
-        let (to_b, to_i) = (psb_to.clone(), psi_to.clone());
-        let ((src_len, src_sha), (psb_len, psb_sha)) = ((signed.src().0, *signed.src().1), (signed.psb().0, *signed.psb().1));
-        let run = crate::psi_stack::run_with_prio(CHECK_STACK, Some(1), move || {
-            // The bytes as the card holds them, against the signature.
-            let Some(src) = source_read(&src_part) else { return Landing::Refused };
-            let psb_back = (psb.len() as u32, fadd::sha256_of(&psb[..]).unwrap_or_default());
-            if src != (src_len, src_sha) || psb_back != (psb_len, psb_sha) || psb.len() != psb_size {
-                return Landing::CardFault;
-            }
-            match psb_ok(&psb) {
-                Err(()) => return Landing::Busy,
-                Ok(false) => return Landing::Refused,
-                Ok(true) => {}
-            }
-            if refill {
-                // Only the `.psb`: the card's source is the signed one. The
-                // stale one goes, the new one in its place.
-                let _ = std::fs::remove_file(&src_part);
-                let _ = std::fs::remove_file(&to_b);
-                if std::fs::rename(&psb_part, &to_b).is_err() {
-                    return Landing::Failed;
+        // A landing that ran past its wait: its result, once in.
+        let (landing, left) = match self.land_run.take() {
+            Some((rid, run)) if rid == id => match run.take() {
+                Some(r) => r,
+                None => {
+                    self.land_run = Some((rid, run));
+                    return Err(Refusal::Busy);
                 }
-            } else {
-                // The program first, then its source; a rename never
-                // replaces a file. A restart between the two leaves a `.psb`
-                // with no source: never listed or played (both go by the
-                // `.psi`), and removed by the next mount pass; the other
-                // order could leave a source with no program, which a mount
-                // pass would try to compile (the classic cannot, for the
-                // largest). Either failing leaves nothing of this add.
-                if std::fs::rename(&psb_part, &to_b).is_err() {
-                    return Landing::Failed;
-                }
-                if std::fs::rename(&src_part, &to_i).is_err() {
-                    let _ = std::fs::remove_file(&to_b);
-                    return Landing::Failed;
-                }
-            }
-            // The program as current as its source (the mount pass keeps it).
-            Landing::Landed { dated: !date_fails_on_purpose() && date_like(&to_b, &to_i) }
-        });
-        let Some((landing, left)) = run else {
-            // (No task to check on: the heap. Kept, tried again.)
-            return Err(Refusal::Busy);
+            },
+            // (Another add's, finished or not: its task owns all it
+            // touches; this add starts its own.)
+            _ => self.land_start(id, &stem, psb_size, refill, signed)?,
         };
         log::info!("formula-add: checked and landed on a task of its own ({left} B of its stack left)");
         match landing {
@@ -620,6 +638,12 @@ impl Client {
                 remove_parts(id);
                 return Err(Refusal::BadArg);
             }
+            Landing::Changed => {
+                log::warn!("formula-add: /formulas/{stem} changed on the card since the add began (a LAN save): nothing landed, nothing changed");
+                self.adds.drop_held();
+                remove_parts(id);
+                return Err(Refusal::Busy);
+            }
             Landing::Failed => {
                 self.adds.drop_held();
                 remove_parts(id);
@@ -631,7 +655,7 @@ impl Client {
                 }
             }
         }
-        crate::fatidx::note_written(&psi_to);
+        crate::fatidx::note_written(&format!("{}/{stem}.psi", dir()));
         // (A board measurement: the network worker's stack never used yet,
         // with the add's checks and landing on it.)
         // SAFETY: a read of the calling task's own high-water mark.
@@ -643,6 +667,101 @@ impl Client {
         );
         self.adds.landed(&stem, core_now());
         Ok(done(&stem))
+    }
+
+    /// The checks and the landing started on a task of their own, the
+    /// Formula `stem` claimed from the card's other writers for it:
+    /// `card_formulas::claim_formula` (an HTTP write to its `.psi` or `.psb`
+    /// waits, then `503`; one under way, or a compile, and the add is
+    /// `busy`, tried again). The task owns the claim, the bytes and the
+    /// paths: the worker's wait is bounded ([`LAND_WAIT_MS`]) and the claim
+    /// lasts until the task ends, whenever that is.
+    #[inline(never)]
+    fn land_start(&mut self, id: u32, stem: &str, psb_size: usize, refill: bool, signed: &Signed) -> Result<(Landing, u32), Refusal> {
+        if lan_busy() || !room(psb_size) {
+            // Kept: the same formula-add signed again tries again.
+            return Err(Refusal::Busy);
+        }
+        if crate::state::largest_free_block() < CHECK_STACK + psb_size {
+            return Err(Refusal::Busy);
+        }
+        // The card's copy of this Formula is this add's from its first read
+        // to its last rename (and the builder and read-ahead stand back).
+        let claim = crate::card_formulas::claim_formula(stem).ok_or(Refusal::Busy)?;
+        let mut psb = Vec::new();
+        let read = psb.try_reserve_exact(psb_size).is_ok()
+            && std::fs::File::open(part_path(id, Part::Psb)).and_then(|f| f.take(psb_size as u64 + 1).read_to_end(&mut psb)).is_ok();
+        if !read {
+            return Err(Refusal::Busy);
+        }
+        let d = dir();
+        let (to_b, to_i) = (format!("{d}/{stem}.psb"), format!("{d}/{stem}.psi"));
+        let (src_part, psb_part) = (part_path(id, Part::Source), part_path(id, Part::Psb));
+        let stem = stem.to_string();
+        let ((src_len, src_sha), (psb_len, psb_sha)) = ((signed.src().0, *signed.src().1), (signed.psb().0, *signed.psb().1));
+        let job = move || {
+            let _claim = claim;
+            land_held_on_purpose();
+            // The bytes as the card holds them, against the signature.
+            let Some(src) = source_read(&src_part) else { return Landing::CardFault };
+            let psb_back = (psb.len() as u32, fadd::sha256_of(&psb[..]).unwrap_or_default());
+            if src != (src_len, src_sha) || psb_back != (psb_len, psb_sha) || psb.len() != psb_size {
+                return Landing::CardFault;
+            }
+            match psb_ok(&psb) {
+                Err(()) => return Landing::Busy,
+                Ok(false) => return Landing::Refused,
+                Ok(true) => {}
+            }
+            // The card as the add's pass found it, looked at again now that
+            // the Formula is claimed (the pass may be minutes old).
+            if refill {
+                // The card's source still the signed one, its `.psb` still
+                // not current: else nothing changes.
+                if source_read(&to_i) != Some((src_len, src_sha)) || psb_current(&stem) {
+                    return Landing::Changed;
+                }
+                // Only the `.psb`: the stale one goes, the new one in its place.
+                let _ = std::fs::remove_file(&src_part);
+                let _ = std::fs::remove_file(&to_b);
+                if std::fs::rename(&psb_part, &to_b).is_err() {
+                    return Landing::Failed;
+                }
+            } else {
+                // A free stem still free.
+                if std::fs::metadata(&to_i).is_ok() || std::fs::metadata(&to_b).is_ok() {
+                    return Landing::Changed;
+                }
+                // The program first, then its source; a rename never
+                // replaces a file. A restart between the two leaves a `.psb`
+                // with no source: never listed or played (both go by the
+                // `.psi`), and removed by the next mount pass; the other
+                // order could leave a source with no program, which a mount
+                // pass would try to compile (the classic cannot, for the
+                // largest). Either failing leaves nothing of this add (the
+                // `.psb` removed is this add's: the Formula is claimed).
+                if std::fs::rename(&psb_part, &to_b).is_err() {
+                    return Landing::Failed;
+                }
+                if std::fs::rename(&src_part, &to_i).is_err() {
+                    let _ = std::fs::remove_file(&to_b);
+                    return Landing::Failed;
+                }
+            }
+            // The program as current as its source (the mount pass keeps it).
+            Landing::Landed { dated: !date_fails_on_purpose() && date_like(&to_b, &to_i) }
+        };
+        // (Below the cache builder's and httpd's priority: an HTTP write
+        // to this Formula waits on the claim, not on the CPU.)
+        match run_owned(c"formula-land", CHECK_STACK, 1, LAND_WAIT_MS, Box::new(job)) {
+            Ok(r) => Ok(r),
+            Err(None) => Err(Refusal::Busy),
+            Err(Some(run)) => {
+                log::warn!("formula-add: the landing runs past {LAND_WAIT_MS} ms: its result goes to the add's next try");
+                self.land_run = Some((id, run));
+                Err(Refusal::Busy)
+            }
+        }
     }
 
     /// `k` was removed (remotely or on the LAN): its add goes, part files too.

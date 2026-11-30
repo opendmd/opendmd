@@ -387,12 +387,14 @@ key 0; `tools/gallery-sign.py`, `opendmd-web/formulas/signatures.json`):
 Ed25519, strictly verified, over `"opendmd-gallery-v1 formula\0"`, the key
 id, the compiled format, a signing revision, the stem, and the source's and
 the compiled file's lengths and SHA-256s (`opendmd_core::gallery_sig`). The
-panel checks that signature when it takes the command, after the
-command's own signature check has returned (one after the other, never one
-inside the other) and right after the argument rules, before the rate, the
-day's count, the card or anything else: over the
-stem, sizes and hashes the add names (the argument stem, never the stem it
-lands under), which are the ones the parts are then held to. Every refusal
+panel checks that signature when it takes the command, in this order: the
+command's own signature check (returned before anything else starts: one
+after the other, never one inside the other), the session's command rate,
+the argument rules, the cheap refusals below, the verify rates, and then
+the verify, before the card-read rate, the day's count, the card or
+anything else. It is over the stem, sizes and hashes the add names (the
+argument stem, never the stem it lands under), which are the ones the
+parts are then held to. Every refusal
 (a key id the firmware does not trust, another compiled format, a revision
 under the firmware's floor, a signature that does not verify) is
 `not-allowed`. An add is held, and lands, only with the witness that check
@@ -408,33 +410,42 @@ runs the verify on a task of its own (11 KB, at the network worker's
 priority on its core, started only with its stack, 4 KB and the 20 KB shedding
 line free, else `busy`), waits at most a second for it (else `busy`; the
 task owns all it touches and ends on its own), so the network worker's
-stack holds one verify at a time and can never wait for one forever.
+stack holds no verify, one runs at a time, and the worker never waits for
+one forever.
 
 1. `formula-add {id, stem, kid, abi, rev, sig, src_size, src_sha256,
    psb_size, psb_sha256}`: `id` a non-zero 32-bit number; `stem` the
    gallery's slug, `[a-z0-9-]`, 1 to 40, a letter or digit first; `kid`
    and `abi` 0 to 255, `rev` 0 to 2^32-1, `sig` strict base64url of exactly
-   64 bytes (out of range or malformed: `bad-arg`); `src_size` 1 to 16,384
+   64 bytes (out of range or malformed: `bad-arg`); `src_size` 1 to 32,768
    and `psb_size` 6 to 8,192 (more: `too-big`); both hashes hex. Then the
    signature (`not-allowed`). Then, before the card is read: the card-read
    rate (one directory pass for an add per key in 2 s and per panel in 1 s:
    `rate`; a pass that finds the Formula already there counts too), the same
    add signed again (`r {next}` from where it was, or `done` again if it
-   landed), another key's add under way (`busy`), the adds started in the
-   last day of the panel's uptime, 16 per key and 32 in all (`quota`;
-   counted in RAM when an add begins; a restart starts it again, and nothing
-   remote can restart a panel). A held add has an absolute life of 15
-   minutes from its start, however often it is sent again (and is dropped
-   after 10 minutes without a part). The panel looks for where it lands:
-   every taken stem among the stem and `<stem>-2` … `<stem>-9` whose source
-   has the signed length is hashed, so the same Formula is found wherever
-   it landed before; else the first free stem (a stem is taken when its
-   `.psi` or `.psb` is there); a remote add never overwrites. The same
-   source found with a current `.psb`: `r {done: true, stem}`, nothing
-   written; found with its `.psb` missing or not current (not dated, a mark,
-   another format): the add goes on and puts back only the `.psb`. None
-   free, or 128 Formulas on the card: `quota`. Otherwise `r {next: 0}`. Also
-   `no-card`, `busy` (a LAN transfer or update on the card).
+   landed; with all its bytes in, it is a card read too, so sent again
+   within the card-read rate it answers `rate`), another key's add under
+   way (`busy`), and the day's counts, in the last day of the panel's
+   uptime: adds started, 16 per controller key and 32 in all, and
+   "already there" answers (below), 16 per controller key and 32 in all
+   (`quota`; counted in RAM; a restart starts them again, and nothing remote
+   can restart a panel). A held add has an absolute life of 5 minutes from
+   its start, however often it is sent again (a resume works within it; it
+   is dropped after 10 minutes without a part, or at that life, whichever
+   comes first). The panel looks for where it lands, with 28 KB of heap
+   free (else `busy`): one directory pass, keeping only the stem and
+   `<stem>-2` … `<stem>-9`; every one of those taken whose source has the
+   signed length is hashed, so the same Formula is found wherever it landed
+   before; else the first free stem (a stem is taken when its `.psi` or
+   `.psb` is there). The same source found with a current `.psb`: `r
+   {done: true, stem}`, nothing written (an "already there" answer).
+   Found with its `.psb` missing or not current (not dated, a mark,
+   another format): the add goes on and, at its landing, replaces only that
+   stem's `.psb`, never its `.psi`, and only if the card's `.psi` is still
+   the signed source and its `.psb` still not current (step 3). Otherwise a
+   remote add writes only under a free stem. None free, or 128 Formulas on
+   the card: `quota`. Otherwise `r {next: 0}`. Also `no-card`, `busy` (a
+   LAN transfer or update on the card).
 2. `formula-part {id, off, data}`: `data` base64url (no padding, canonical)
    of 1 to 384 bytes (512 characters: the largest such body stays within
    700 bytes), strictly at the panel's `next`; the stream is the source then
@@ -447,11 +458,25 @@ stack holds one verify at a time and can never wait for one forever.
    a card fault: `bad-arg`, nothing kept), that the source is UTF-8 with
    no NUL, that the compiled file is `PSB` with this player's ABI and that
    every program in it passes `psb::verify` (behind a heap gate; below it
-   `busy`, the bytes kept for the same `formula-add` signed again); then
-   renames the compiled file to `<stem>.psb` and the source to
-   `<stem>.psi` (a rename never replaces a file), gives the `.psb` its
+   `busy`, the bytes kept for the same `formula-add` signed again). The
+   checks and the landing hold the Formula `<stem>` against the card's
+   other writers: a LAN write to its `.psi` or `.psb` (`PUT`, `DELETE`, a
+   move in `/api/files`) waits up to a second, then answers `503`; one
+   already under way, or the panel compiling it, and the add is `busy`
+   (kept, tried again). With the Formula held, the card is looked at again,
+   since the add's pass may be minutes old: a free stem must still be free;
+   for a `.psb` put back, the card's `.psi` must still hash to the signed
+   source and its `.psb` must still not be current. Otherwise (an owner's
+   LAN save since) nothing lands and nothing changes: `busy`, the add
+   dropped (a new `formula-add` looks again). Then the panel renames the
+   compiled file to `<stem>.psb` and the source to `<stem>.psi` (a rename
+   never replaces a file; for a `.psb` put back, the stale `.psb` is
+   removed and only the compiled file renamed in), gives the `.psb` its
    source's date (so the panel's mount pass takes it as current whatever
-   the clock did), and answers `r {done: true, stem}`. It plays at once, on
+   the clock did), and answers `r {done: true, stem}`. The checks and the
+   landing run on a task of their own; the network worker waits at most 3
+   s for them (else `busy`; the task finishes on its own, still holding the
+   Formula, and the add's next try takes its result). It plays at once, on
    the JIT where the JIT takes it, like a Formula the panel compiled itself.
 
 **What a page sends** (Add to panel): for the gallery Formula `slug`, the
@@ -465,13 +490,18 @@ entry's hex signature as base64url. A Formula the page changed, or one
 without an entry, has no Add to panel.
 
 **What this leaves.** A paired controller (or a page using its key) can
-add only Formulas the project published, byte for byte, up to 16 a day and
-128 on the card, each under a free stem; the owner removes them on the LAN.
+add only Formulas the project published, byte for byte, up to 16 adds a
+day per controller key (32 a day in all) and 128 Formulas on the card, each
+under a free stem (or, for one already there, its `.psb` put back); the
+owner removes them on the LAN.
 A signed Formula found harmful is revoked by re-signing the rest at a
 higher `rev` and raising the firmware's floor: panels not updated still
 take the old signature. A stolen gallery key alone adds nothing (commands
 come only from paired keys); with a paired key it gives what a LAN user
-has. Formulas already on a card are untouched by any of this.
+has. A Formula already on a card is never changed by an add, except that
+its `.psb` is put back when its `.psi` is byte for byte a signed source and
+its `.psb` is missing or not current (which the panel would compile itself
+from that same source at its next start).
 
 Inline and `~sent` play stay excluded: `play` takes no inline Formula
 (`@formula?psb=…`) and never `~sent`, so a compromised page or a hostile
@@ -642,7 +672,7 @@ server can show a controller a false state, never change the panel's.
 | Pairing window | 5 minutes, one use, 3 tries |
 | Guests | 2 at a time, 60 s each |
 | Guest slot `g` | assigned 1 to 255; read 0 to 2^31 - 1 (to 255 up to 1.1.0-beta.4) |
-| A Formula added by remote | 16 KB of source, 8 KB compiled, 384 B a part; 16 adds and 256 KB a day; 128 Formulas on the card; one add in 2 s |
+| A Formula added by remote | 32 KB of source, 8 KB compiled, 384 B a part; 16 adds a day per controller key (32 in all), and as many "already there" answers; 128 Formulas on the card; one add in 2 s per key, 1 s per panel |
 | `formulas` | a listing's first page one in 5 s per panel; 8 pages a listing |
 
 ## 10. Test vectors and mocks

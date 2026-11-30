@@ -1445,7 +1445,7 @@ mod tests {
         // The largest add is a command (a 40-character stem, every field at its widest).
         let dev = Dev([0; 16]);
         let wide = format!(
-            r#""id":{},"stem":"{}","kid":255,"abi":255,"rev":{},"sig":"{sig}","src_size":16384,"src_sha256":"{}","psb_size":8192,"psb_sha256":"{}""#,
+            r#""id":{},"stem":"{}","kid":255,"abi":255,"rev":{},"sig":"{sig}","src_size":32768,"src_sha256":"{}","psb_size":8192,"psb_sha256":"{}""#,
             u32::MAX,
             "r".repeat(40),
             u32::MAX,

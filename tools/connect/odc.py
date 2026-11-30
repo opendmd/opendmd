@@ -642,7 +642,7 @@ RESULT_ROOM = MAX_TEXT_OUT - ACK_OVERHEAD
 # --- Formulas added by remote (5.7; opendmd_core::connect::fadd) ------------------
 
 ADD_MAX_STEM = 40
-ADD_MAX_SOURCE = 16 * 1024
+ADD_MAX_SOURCE = 32 * 1024
 ADD_MIN_PSB, ADD_MAX_PSB = 6, 8 * 1024
 ADD_MAX_PART = 384
 # Adds that may start in a day of uptime (fadd::DAY_ADDS: in RAM).
