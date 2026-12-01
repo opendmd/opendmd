@@ -837,8 +837,10 @@ pub struct BeamHooks {
     /// [`psi::BEAM_START`]), the frame expected to take `est_us` (render
     /// and writes) and held for `frames` refreshes: plans the race from
     /// here (and may wait for its window; with two refreshes or more, a
-    /// start too late for its window waits for the next refresh).
-    pub start: fn(est_us: u32, frames: u32),
+    /// start too late for its window waits for the next refresh). True:
+    /// tell this frame's pairs to `pair_lags`, not `pair` (rows that may
+    /// be slower than the scan, their lags measured).
+    pub start: fn(est_us: u32, frames: u32) -> bool,
     /// Pair `p` (rows `p`, `p + 16`) is drawn in `bytes` (the canvas, packed
     /// RGB888) and `dirty` marks what of it to write; the hook takes off
     /// `dirty` what it wrote or keeps for later (the player clears both
@@ -847,6 +849,10 @@ pub struct BeamHooks {
     /// still the frame before's and `dirty` marking the top row; it clears
     /// what it writes then (the player leaves the marks).
     pub pair: fn(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap),
+    /// `pair` for a frame `start` said may have rows slower than the scan:
+    /// the same, each pair's lag noted (apart, so `pair`, every other
+    /// frame's, is the code it was before fast refresh).
+    pub pair_lags: fn(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap),
     /// The frame is drawn (`bytes`, `dirty` as for `pair`: what it holds
     /// back of the bottom rows goes up now, in a second pass, or with the
     /// next frame): `(err, waited, late, hitch)` — how late (+) or early
@@ -1814,10 +1820,14 @@ impl PsiFx {
                 // with its pair).
                 // (With the split, the top rows told first: `tops`.)
                 let mut tops = 0u32;
+                let mut pair = h.pair;
                 let mut tell = |p: usize, out: &[u8], a: u32, b: u32| {
                     const HALF: usize = psi::H / 2;
                     if p == psi::BEAM_START {
-                        return (h.start)(est, frames);
+                        if (h.start)(est, frames) {
+                            pair = h.pair_lags;
+                        }
+                        return;
                     }
                     let w = crate::canvas::WIDTH as u32;
                     if p & psi::BEAM_TOP != 0 {
@@ -1831,7 +1841,7 @@ impl PsiFx {
                             dirty.mark_span(p, 0, crate::canvas::WIDTH);
                             w
                         };
-                        return (h.pair)(psi::BEAM_TOP | p, out, dirty);
+                        return pair(psi::BEAM_TOP | p, out, dirty);
                     }
                     let top = tops & (1 << p) == 0;
                     marked += match (compare, top) {
@@ -1846,7 +1856,7 @@ impl PsiFx {
                             w
                         }
                     };
-                    (h.pair)(p, out, dirty);
+                    pair(p, out, dirty);
                     dirty.clear_row(p);
                     dirty.clear_row(p + HALF);
                 };
@@ -2086,9 +2096,14 @@ impl PsiFx {
         note_render(us);
         let holds = crate::scan::beam_holds(grid * 1000, cycle);
         let us = us.saturating_add(crate::scan::PAIRS as u32 * crate::scan::RACE_WRITE_BASE_US);
+        // (A VM frame drawn to compare with the kernel: not the governor's,
+        // `Choice::governs`.)
+        let govern = !std::mem::take(&mut self.gov_skip);
         // (Not late, by construction: the late window and its hold age.)
-        let _ = self.gov.note_late(false, beam_budget_us(self.gov.beam_hold(&holds) * cycle, cycle));
-        if self.gov.observe_beam_hold(us, &holds) {
+        if govern {
+            let _ = self.gov.note_late(false, beam_budget_us(self.gov.beam_hold(&holds) * cycle, cycle));
+        }
+        if govern && self.gov.observe_beam_hold(us, &holds) {
             GOV_STEPS.fetch_add(1, Ordering::Relaxed);
             log::info!(
                 "formula: {} us a frame blitted -> every {} refreshes (asked {grid} ms)",
@@ -4456,9 +4471,10 @@ mod tests {
         Some(7_980)
     }
 
-    fn beam_start(_est: u32, _frames: u32) {
+    fn beam_start(_est: u32, _frames: u32) -> bool {
         TOLD.with(|t| assert!(t.borrow().is_empty(), "the start after a pair"));
         STARTS.with(|n| n.set(n.get() + 1));
+        false
     }
 
     /// The panel's side: the marked pixels of rows p and p + 16 copied.
@@ -4512,7 +4528,7 @@ mod tests {
     #[test]
     fn a_frame_the_scan_would_overtake_is_blitted_on_the_refresh_grid() {
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin_fast, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_never_fits, scan_pos: beam_pos_fast }));
+        set_beam(Some(BeamHooks { begin: beam_begin_fast, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end, fits: beam_never_fits, scan_pos: beam_pos_fast }));
         let src = "smooth\nloop 1\ngray(abs(x - phase) < 0.1)";
         let mut fx = Fx::parse(&path(src)).unwrap();
         let mut plain = Fx::parse(&path(src)).unwrap();
@@ -4558,7 +4574,7 @@ mod tests {
         const STARS: &str = include_str!("../../opendmd-web/formulas/starfield.psi");
         const GATE: &str = include_str!("../../opendmd-web/formulas/time-gate.psi");
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_fits, scan_pos: beam_pos }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end, fits: beam_fits, scan_pos: beam_pos }));
         for (name, src) in psi::sketches::ALL.iter().copied().chain([
             ("Endless road", ROAD),
             ("Starfield", STARS),
@@ -4613,10 +4629,11 @@ mod tests {
     /// The panel's side with the halves split (`crate::scan::SplitRace`,
     /// as the firmware's hooks): every refresh carried, the second pass
     /// written at the end at once.
-    fn split_start(_est: u32, frames: u32) {
+    fn split_start(_est: u32, frames: u32) -> bool {
         STARTS.with(|n| n.set(n.get() + 1));
         let mode = crate::scan::race_split(true, frames, crate::scan::second_room(frames, 1_600, 0, 7_980), 7_980);
         SPLIT.with(|s| s.borrow_mut().begin(mode));
+        false
     }
 
     fn copy_rows(rows: &[usize], bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) {
@@ -4669,7 +4686,7 @@ mod tests {
     fn a_raced_formula_split_carries_its_bottom_rows_a_frame() {
         const ROAD: &str = include_str!("../../opendmd-web/formulas/endless-road.psi");
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: split_start, pair: split_pair, end: split_end, fits: beam_fits, scan_pos: beam_pos }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: split_start, pair: split_pair, pair_lags: split_pair, end: split_end, fits: beam_fits, scan_pos: beam_pos }));
         set_beam_split(true);
         let half = psi::W * psi::H / 2 * 3;
         for (name, src, carry) in [
@@ -4756,7 +4773,7 @@ mod tests {
         const STARS: &str = include_str!("../../opendmd-web/formulas/starfield.psi");
         const GLITTER: &str = include_str!("../../opendmd-web/formulas/glitter.psi");
         const PHOTO: &str = include_str!("../../opendmd-web/formulas/old-photo.psi");
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end_cold, fits: beam_fits, scan_pos: beam_pos }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end_cold, fits: beam_fits, scan_pos: beam_pos }));
         let run = |fx: &mut Fx, from: u32| -> Vec<Duration> {
             let mut c = Canvas::new();
             arm_beam(true);
@@ -4788,7 +4805,7 @@ mod tests {
         }
         assert_eq!(grids, [Duration::from_micros(7_980); 3], "fresh, over Glitter, over Old photo");
         COLD.with(|c| c.set(0));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_fits, scan_pos: beam_pos }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end, fits: beam_fits, scan_pos: beam_pos }));
     }
 
     /// A `rate` formula with the beam's hooks armed is not raced: its

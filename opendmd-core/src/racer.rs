@@ -526,11 +526,14 @@ impl Racer {
     /// `fx_psi::BeamHooks::start`: the rows start (the frame's steps and
     /// draw stage done), the frame expected to take `est_us` and held
     /// `frames` refreshes, the loop's work before it `pre_us` on average
-    /// (from its wake): the race planned from here, and the split.
-    pub fn start<I: RaceIo>(&mut self, io: &mut I, est_us: u32, frames: u32, pre_us: u32) {
+    /// (from its wake): the race planned from here, and the split. True
+    /// when its pairs are to be told through [`Racer::pair_lags`] (rows
+    /// that may be slower than the scan: their lags measured), else
+    /// [`Racer::pair`].
+    pub fn start<I: RaceIo>(&mut self, io: &mut I, est_us: u32, frames: u32, pre_us: u32) -> bool {
         let Some(now) = io.read_scan() else {
             self.stats.unread.fetch_add(1, Relaxed);
-            return;
+            return false;
         };
         let write = self.write_budget();
         self.est_seen = mean(self.est_seen, est_us);
@@ -622,6 +625,7 @@ impl Racer {
             lag_hi: i32::MIN,
             late: false,
         });
+        self.frame.as_ref().is_some_and(|f| f.slow)
     }
 
     /// The lags a frame whose first and last pairs are expected `first`
@@ -771,6 +775,20 @@ impl Racer {
     /// ([`SplitRace`]). Inlined into the firmware's IRAM hook.
     #[inline(always)]
     pub fn pair<I: RaceIo>(&mut self, io: &mut I, p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
+        self.pair_as::<I, false>(io, p, bytes, dirty);
+    }
+
+    /// [`Racer::pair`] for a frame whose rows may be slower than the scan
+    /// ([`Racer::start`] said so): each pair's lag on the scan's pace noted
+    /// too, for the next frames' plan. Apart, so the pair hook every other
+    /// frame runs is the code it was before fast refresh (`pair`, in IRAM;
+    /// this one from flash, a frame at a fast refresh's).
+    pub fn pair_lags<I: RaceIo>(&mut self, io: &mut I, p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
+        self.pair_as::<I, true>(io, p, bytes, dirty);
+    }
+
+    #[inline(always)]
+    fn pair_as<I: RaceIo, const LAGS: bool>(&mut self, io: &mut I, p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
         let t = io.now_us();
         let top = p & BEAM_TOP != 0;
         let p = p & !BEAM_TOP;
@@ -803,7 +821,7 @@ impl Racer {
         }
         // (Only for rows slower than the scan, the one plan that uses them:
         // nothing more a pair than before fast refresh for the rest.)
-        if f.slow {
+        if LAGS && f.slow {
             let g = (ready as i32).wrapping_sub((p as u32 * *row_us) as i32);
             f.lag_lo = f.lag_lo.min(g);
             f.lag_hi = f.lag_hi.max(g);

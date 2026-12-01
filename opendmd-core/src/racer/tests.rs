@@ -244,7 +244,7 @@ impl Player {
             self.blitted += 1;
             return Split::Off;
         }
-        racer.start(sim, last + PAIRS as u32 * 74, frames, pre);
+        let lags = racer.start(sim, last + PAIRS as u32 * 74, frames, pre);
         let mode = racer.mode();
         // (Uneven: rows 0-7 and 16-23 at 1.5x the even pace, the rest 0.5x.)
         let uneven = self.uneven;
@@ -260,13 +260,15 @@ impl Player {
             sim.t += u64::from(row(k));
             let (a, b) = span(sim, k);
             self.draw(k, n, a, b);
+            // (As `fx_psi`: the hook `start` named.)
+            let pair = if lags { Racer::pair_lags::<Sim> } else { Racer::pair::<Sim> };
             if tops {
-                racer.pair(sim, BEAM_TOP | k, &self.bytes, &mut self.dirty);
+                pair(racer, sim, BEAM_TOP | k, &self.bytes, &mut self.dirty);
             }
             sim.t += u64::from(row(k));
             let (a, b) = span(sim, k + PAIRS);
             self.draw(k + PAIRS, n, a, b);
-            racer.pair(sim, k, &self.bytes, &mut self.dirty);
+            pair(racer, sim, k, &self.bytes, &mut self.dirty);
             self.dirty.clear_row(k);
             self.dirty.clear_row(k + PAIRS);
         }

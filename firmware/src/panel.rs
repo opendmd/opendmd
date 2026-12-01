@@ -368,6 +368,7 @@ impl Panel {
             begin: beam::begin,
             start: beam::start,
             pair: beam::pair,
+            pair_lags: beam::pair_lags,
             end: beam::end,
             fits: beam::fits,
             scan_pos: beam::scan_pos,
@@ -1335,7 +1336,7 @@ mod beam {
     /// `fx_psi::BeamHooks::start`: the rows start (the frame's steps and
     /// draw stage done): the race planned from here, so a heavy draw stage
     /// (Starfield's 192 lines) is not the first pair's time.
-    pub(super) fn start(est_us: u32, frames: u32) {
+    pub(super) fn start(est_us: u32, frames: u32) -> bool {
         // From the loop's wake to here: its work before the tick, the
         // tick, the frame's steps and draw stage (what moves the start;
         // the next frame's too, which the second pass must leave room for).
@@ -1352,7 +1353,7 @@ mod beam {
             note_part(&PRE_FRAME, pre - loop_us);
         }
         let (r, mut io) = state();
-        r.start(&mut io, est_us, frames, mean);
+        r.start(&mut io, est_us, frames, mean)
     }
 
     /// `fx_psi::BeamHooks::pair` (`opendmd_core::racer::Racer::pair`,
@@ -1363,6 +1364,17 @@ mod beam {
     pub(super) fn pair(p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
         let (r, mut io) = state();
         r.pair(&mut io, p, bytes, dirty);
+    }
+
+    /// `fx_psi::BeamHooks::pair_lags` (`Racer::pair_lags`): [`pair`] for a
+    /// frame whose rows may be slower than the scan, its pairs' lags noted.
+    /// In flash: IRAM has no room for a second copy, and such frames come
+    /// at a fast refresh only (`Racer::start`); `pair` stays the code it
+    /// was before fast refresh.
+    #[inline(never)]
+    pub(super) fn pair_lags(p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
+        let (r, mut io) = state();
+        r.pair_lags(&mut io, p, bytes, dirty);
     }
 
     /// The second pass's bursts due now ([`Racer::pass_step`]); µs to the
