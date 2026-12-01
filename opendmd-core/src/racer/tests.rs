@@ -232,7 +232,7 @@ impl Player {
         assert!(racer.begin(sim).is_some());
         // (As `fx_psi`: a frame the scan would overtake is drawn whole and
         // blitted paced, held on the refresh grid.)
-        if !racer.fits(last + PAIRS as u32 * 74) {
+        if !racer.fits(last, false) {
             for y in 0..HEIGHT {
                 let (a, b) = span(sim, y);
                 self.draw(y, n, a, b);
@@ -676,4 +676,59 @@ fn no_second_pass_at_a_fast_refresh_carry_stays() {
         let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
         assert!(sim.panel == canvas, "{row}");
     }
+}
+
+/// A raced frame with slow rows that comes late anyway sends the next ones
+/// to the blit (counted, a mode flip each way), for the dwell; the dwell
+/// doubles each time that happens; a fresh Formula forgets it all.
+#[test]
+fn a_late_slow_frame_sends_the_next_to_the_blit_for_a_dwell() {
+    at_row(249);
+    let mut sim = Sim::new(0, 3);
+    let mut r = racer(false);
+    // Measured frames of 4.4 ms rows (5.6 ms with the writes) held two (they fit: raced).
+    let mut pl = Player::new(sim.t + 500);
+    for n in 1..=30 {
+        pl.frame(&mut sim, &mut r, n, 2, 4_400, 200, false, &mut |_, _| (0, WIDTH));
+        pl.between(&mut sim, &mut r, 200);
+    }
+    let est = 4_400;
+    assert!(r.fits(est, false), "5.6 ms rows at 250 Hz fit");
+    // One came late.
+    r.slow_now = true;
+    r.slow_late = true;
+    let flips = r.stats.mode_flips.load(Relaxed);
+    let mut blitted = 0;
+    while !r.fits(est, false) {
+        blitted += 1;
+        assert!(r.take_blit_whole(), "a blitted frame goes whole");
+        assert!(blitted < 10_000);
+    }
+    assert_eq!(blitted, 2 * BLIT_DWELL, "the dwell doubled after a late frame");
+    assert_eq!(r.stats.mode_flips.load(Relaxed) - flips, 2);
+    assert!(!r.take_blit_whole(), "a raced frame is not");
+    // A new Formula: the dwell and the record go.
+    r.slow_late = true;
+    assert!(r.fits(est, true));
+    assert_eq!(r.dwell, BLIT_DWELL);
+}
+
+/// The interval between frames as shown, in tenths of a refresh: four
+/// frames two refreshes apart and one three apart; a gap (a pause) starts
+/// again.
+#[test]
+fn the_interval_between_frames_is_counted_in_refreshes() {
+    at_row(249);
+    let mut r = racer(false);
+    let c = C();
+    let mut at = 1_000u32;
+    for k in [2, 2, 2, 3] {
+        r.shown(at);
+        at += k * c;
+    }
+    r.shown(at);
+    r.shown(at + 200 * c);
+    let s = r.stats;
+    assert_eq!((s.iv_n.load(Relaxed), s.iv_sum.load(Relaxed), s.iv_sumsq.load(Relaxed)), (4, 90, 3 * 400 + 900));
+    assert_eq!(s.iv_max.load(Relaxed), 30);
 }

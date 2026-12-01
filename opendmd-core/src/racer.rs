@@ -50,6 +50,13 @@ pub const MARGIN_US: u32 = 30;
 pub const SECOND_IN: u32 = 8;
 pub const SECOND_OUT: u32 = 64;
 
+/// How far past the scan's pace (µs of rows) the plan takes the measured
+/// lags in full ([`Racer::lags_for`]; in proportion before).
+pub const BLEND_US: u32 = 1_500;
+
+/// Blitted frames before a Formula is raced again ([`Racer::fits`]).
+pub const BLIT_DWELL: u32 = 128;
+
 /// [`Racer::pass_step`] spins for a burst due within this (µs) rather
 /// than have the loop sleep and wake for it.
 pub const PASS_SPIN_US: u32 = 400;
@@ -102,6 +109,20 @@ pub struct BeamStats {
     /// Frames the scan would have overtaken, drawn whole and blitted on
     /// the refresh grid instead of raced ([`Racer::fits`]).
     pub blitted: AtomicU32,
+    /// Changes between raced and blitted frames ([`Racer::fits`]).
+    pub mode_flips: AtomicU32,
+    /// How the pairs lag the scan's pace ([`Lags`], the running means, µs;
+    /// as `i32` bits).
+    pub lag_lo: AtomicU32,
+    pub lag_hi: AtomicU32,
+    /// The interval between a Formula's frames as shown (raced: their
+    /// target refreshes; blitted: their paced blit's), in tenths of a
+    /// refresh: frames, sum, sum of squares (wrapping), and the longest
+    /// since the last [`BeamStats::json`] ([`Racer::shown`]).
+    pub iv_n: AtomicU32,
+    pub iv_sum: AtomicU32,
+    pub iv_sumsq: AtomicU32,
+    pub iv_max: AtomicU32,
 }
 
 impl Default for BeamStats {
@@ -142,16 +163,25 @@ impl BeamStats {
             late_after_pass: AtomicU32::new(0),
             pass_lost: AtomicU32::new(0),
             blitted: AtomicU32::new(0),
+            mode_flips: AtomicU32::new(0),
+            lag_lo: AtomicU32::new(0),
+            lag_hi: AtomicU32::new(0),
+            iv_n: AtomicU32::new(0),
+            iv_sum: AtomicU32::new(0),
+            iv_sumsq: AtomicU32::new(0),
+            iv_max: AtomicU32::new(0),
         }
     }
 
     /// `{"frames","late_frames","late_pairs","late_starts","retargets",
     /// "waits","pair_waits","wait_us","write_us","pair_us","first_us",
-    /// "last_us","unread","split":{…},"blitted"}` (docs/api.md `scan.beam`).
+    /// "last_us","unread","split":{…},"blitted","mode_flips","lag_lo",
+    /// "lag_hi","interval":{n,sum,sumsq,max}}` (docs/api.md `scan.beam`;
+    /// `interval.max` since the last call).
     pub fn json(&self) -> String {
         let l = |a: &AtomicU32| a.load(Relaxed);
         format!(
-            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}},"blitted":{}}}"#,
+            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}},"blitted":{},"mode_flips":{},"lag_lo":{},"lag_hi":{},"interval":{{"n":{},"sum":{},"sumsq":{},"max":{}}}}}"#,
             l(&self.frames),
             l(&self.late_frames),
             l(&self.late_pairs),
@@ -181,6 +211,13 @@ impl BeamStats {
             l(&self.late_after_pass),
             l(&self.pass_lost),
             l(&self.blitted),
+            l(&self.mode_flips),
+            l(&self.lag_lo) as i32,
+            l(&self.lag_hi) as i32,
+            l(&self.iv_n),
+            l(&self.iv_sum),
+            l(&self.iv_sumsq),
+            self.iv_max.swap(0, Relaxed),
         )
     }
 }
@@ -265,6 +302,19 @@ pub struct Racer {
     est_seen: u32,
     /// Frames sent through the blit in a row ([`Racer::fits`]; 0: raced).
     blitting: u32,
+    /// How many blitted frames must pass before racing again: [`BLIT_DWELL`],
+    /// doubled each time a raced frame with slow rows came late.
+    dwell: u32,
+    /// The last frame planned had rows slower than the scan, and a frame
+    /// like it came late: blit the next ones.
+    slow_now: bool,
+    slow_late: bool,
+    /// The last [`Racer::fits`] answer (for [`BeamStats::mode_flips`]).
+    last_fit: bool,
+    /// The frame this tick goes through the blit ([`Racer::take_blit_whole`]).
+    blit_whole: bool,
+    /// When the last frame was shown (µs clock; 0: none since the start).
+    last_shown: u32,
     /// `panel_split` for raced frames: the halves a refresh apart, and
     /// the bottom rows still waiting.
     split: bool,
@@ -298,6 +348,12 @@ impl Racer {
             lags: None,
             est_seen: 0,
             blitting: 0,
+            dwell: BLIT_DWELL,
+            slow_now: false,
+            slow_late: false,
+            last_fit: true,
+            blit_whole: false,
+            last_shown: 0,
             split: false,
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
@@ -317,14 +373,28 @@ impl Racer {
         self.frame = None;
         self.first_us = 0;
         self.last_us = 0;
-        self.lags = None;
-        self.est_seen = 0;
-        self.blitting = 0;
+        self.forget_formula();
         self.race = SplitRace::new();
         self.hyst = Hysteresis::default();
         self.pass = None;
         self.overran = false;
         self.whole = 0;
+    }
+
+    /// A new Formula (or another over it): what the racer learned of the
+    /// last one's frames goes.
+    fn forget_formula(&mut self) {
+        self.first_us = 0;
+        self.last_us = 0;
+        self.lags = None;
+        self.est_seen = 0;
+        self.blitting = 0;
+        self.dwell = BLIT_DWELL;
+        self.slow_now = false;
+        self.slow_late = false;
+        self.last_fit = true;
+        self.blit_whole = false;
+        self.last_shown = 0;
     }
 
     pub fn set_tinted(&mut self, tinted: bool) {
@@ -403,6 +473,7 @@ impl Racer {
         // (Not split until `start` plans it: a frame that is not raced
         // after all sends its pairs whole, what waited with them.)
         self.race.begin(Split::Off);
+        self.blit_whole = false;
         if self.row_us == 0 {
             return None;
         }
@@ -447,6 +518,7 @@ impl Racer {
         // least its pairs' writes).
         let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
         let first = if self.first_us > 0 { self.first_us } else { last / PAIRS as u32 };
+        self.slow_now = Lags::slow(self.row_us, first, last);
         let plan = Beam::plan_lags(self.row_us, now, self.lags_for(first, last), write, MARGIN_US, frames >= 2);
         // The second pass only with room for it and the next frame's
         // start, steadily (`Hysteresis`), and never for a frame moved to
@@ -518,27 +590,45 @@ impl Racer {
     /// them while the rows are at least as fast as the scan (the window
     /// and the aim exactly as before fast refresh: the default timing's
     /// every-refresh frames, ~6.5 ms at most, always are); for rows slower
-    /// than the scan, widened by what the measured pairs lagged
-    /// (an uneven pace: a stretch of rows slower than the rest).
+    /// than the scan, widened towards what the measured pairs lagged (an
+    /// uneven pace: a stretch of rows slower than the rest), fully once the
+    /// rows are [`BLEND_US`] past the scan's pace and in proportion before
+    /// it, so a Formula whose rows hover at the crossing (rows of ~7.5 ms
+    /// at 125 Hz) is not planned by one model one frame and the other the
+    /// next.
     fn lags_for(&self, first: u32, last: u32) -> Lags {
         let even = Lags::even(self.row_us, first, last);
+        let excess = last.saturating_sub(first).saturating_sub(15 * self.row_us);
         match self.lags {
-            Some(m) if Lags::slow(self.row_us, first, last) => Lags { lo: even.lo.min(m.lo), hi: even.hi.max(m.hi) },
+            Some(m) if excess > 0 => {
+                let w = i64::from(excess.min(BLEND_US));
+                let toward = |from: i32, to: i32| (i64::from(from) + (i64::from(to) - i64::from(from)) * w / i64::from(BLEND_US)) as i32;
+                Lags { lo: toward(even.lo, even.lo.min(m.lo)), hi: toward(even.hi, even.hi.max(m.hi)) }
+            }
             _ => even,
         }
     }
 
     /// `fx_psi::BeamHooks::fits`: can a frame of `est_us` (render and
     /// writes, the governor's mean) be raced, every pair in its window
-    /// for one refresh? Rows at least as fast as the scan always can (the
-    /// pairs wait for their windows): every frame at the default timing
-    /// held one refresh. Rows slower than the scan can while the general
-    /// window ([`Lags::room`]) is open: what their pairs lag beyond an
-    /// even pace (measured, else none), with an eighth of a refresh kept
-    /// for a frame slower than its mean (a quarter, and 32 frames, to go
-    /// back from the blit to racing). False: the frame is drawn whole and
-    /// blitted paced, held on the refresh grid (counted, `blitted`).
-    pub fn fits(&mut self, est_us: u32) -> bool {
+    /// for one refresh? (`fresh`: the first frame of a Formula, or of
+    /// another played over it: what was learned of the last one goes.)
+    /// Rows at least as fast as the scan always can (the pairs wait for
+    /// their windows): every frame at the default timing held one refresh.
+    /// Rows slower than the scan can while the general window
+    /// ([`Lags::room`]) keeps a quarter of a refresh after what their pairs
+    /// lag beyond an even pace (measured, else none): three quarters of it
+    /// (`late_share`, ~750 µs at 250 Hz) for a start or rows later than
+    /// their means. Back from the blit only with three eighths and after
+    /// [`BLIT_DWELL`] blitted frames; a raced frame with slow rows that
+    /// comes late anyway sends the next ones to the blit (the dwell
+    /// doubling each time, up to 4,096 frames). False: the frame is drawn
+    /// whole and blitted paced, held on the refresh grid (counted,
+    /// `blitted`; [`Racer::take_blit_whole`]).
+    pub fn fits(&mut self, est_us: u32, fresh: bool) -> bool {
+        if fresh {
+            self.forget_formula();
+        }
         if self.row_us == 0 {
             return true;
         }
@@ -553,19 +643,61 @@ impl Racer {
             }
             _ => (est_us / PAIRS as u32, est_us, 0),
         };
-        let fits = !Lags::slow(r, first, last) || {
+        let window = !Lags::slow(r, first, last) || {
             let even = Lags::even(r, first, last);
-            let keep = if self.blitting > 0 { c / 4 } else { c / 8 };
+            let keep = if self.blitting > 0 { c * 3 / 8 } else { c / 4 };
             even.room(r, self.write_budget() + 2 * MARGIN_US) - uneven >= i64::from(keep)
         };
-        let fits = fits && !(self.blitting > 0 && self.blitting < 32);
+        let fits = window && !self.slow_late && !(self.blitting > 0 && self.blitting < self.dwell);
         if fits {
             self.blitting = 0;
         } else {
+            if self.blitting == 0 && self.slow_late {
+                // (A late raced frame sent it here: longer before trying again.)
+                self.dwell = (self.dwell * 2).min(4_096);
+            }
+            self.slow_late = false;
             self.blitting = self.blitting.saturating_add(1);
             self.stats.blitted.fetch_add(1, Relaxed);
         }
+        if fits != self.last_fit {
+            self.stats.mode_flips.fetch_add(1, Relaxed);
+        }
+        self.last_fit = fits;
+        self.blit_whole = !fits;
         fits
+    }
+
+    /// This tick's Formula frame goes through the blit ([`Racer::fits`]
+    /// said so): whole, no GIF split (raced frames that slow go whole too,
+    /// so the lean does not change with the way), and its paced blit's
+    /// refresh noted ([`Racer::shown`]). Once.
+    pub fn take_blit_whole(&mut self) -> bool {
+        std::mem::take(&mut self.blit_whole)
+    }
+
+    /// A Formula's frame was first shown by the refresh starting at `at`
+    /// (µs clock): the interval since the last one, in tenths of a refresh
+    /// ([`BeamStats::iv_n`]). A gap over twice the longest hold (a pause, a
+    /// GIF between) starts again.
+    pub fn shown(&mut self, at: u32) {
+        let c = self.cycle();
+        if c == 0 {
+            return;
+        }
+        let last = std::mem::replace(&mut self.last_shown, at | 1);
+        if last == 0 {
+            return;
+        }
+        let iv = at.wrapping_sub(last);
+        let tenths = ((u64::from(iv) * 10 + u64::from(c) / 2) / u64::from(c)) as u32;
+        if tenths == 0 || tenths > 20 * crate::scan::MAX_HOLD {
+            return;
+        }
+        self.stats.iv_n.fetch_add(1, Relaxed);
+        self.stats.iv_sum.fetch_add(tenths, Relaxed);
+        self.stats.iv_sumsq.fetch_add(tenths * tenths, Relaxed);
+        self.stats.iv_max.fetch_max(tenths, Relaxed);
     }
 
     /// `fx_psi::BeamHooks::pair`: pair `p` drawn (`p | BEAM_TOP`: its top
@@ -723,10 +855,17 @@ impl Racer {
         if !self.race.bottoms.is_empty() {
             self.kept_at = io.now_us();
         }
+        if f.late && self.slow_now {
+            self.slow_late = true;
+        }
+        self.shown(f.beam.shown_at());
         if f.last > 0 {
             if f.lag_lo <= f.lag_hi {
                 let m = self.lags.unwrap_or(Lags { lo: f.lag_lo, hi: f.lag_hi });
-                self.lags = Some(Lags { lo: mean_i(m.lo, f.lag_lo), hi: mean_i(m.hi, f.lag_hi) });
+                let m = Lags { lo: mean_i(m.lo, f.lag_lo), hi: mean_i(m.hi, f.lag_hi) };
+                self.lags = Some(m);
+                self.stats.lag_lo.store(m.lo as u32, Relaxed);
+                self.stats.lag_hi.store(m.hi as u32, Relaxed);
             }
             self.first_us = mean(self.first_us, f.first);
             self.last_us = mean(self.last_us, f.last);

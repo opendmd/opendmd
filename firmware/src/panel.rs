@@ -358,6 +358,7 @@ impl Panel {
             pair: beam::pair,
             end: beam::end,
             fits: beam::fits,
+            scan_pos: beam::scan_pos,
         }));
     }
 
@@ -915,10 +916,16 @@ fn push(
         None
     };
     let pacer = plan.map(|(p, _)| p);
+    // A Formula's frame the racer sent here (the scan would have overtaken
+    // it): whole, as raced frames that slow are, its refresh noted.
+    let formula_whole = beam::take_blit_whole();
+    if let (true, Some(p)) = (formula_whole, &pacer) {
+        beam::shown(p.shown_at());
+    }
     // Split: the top half now (for refresh T), the bottom half paced to
     // T + 1 — if that still ends inside the budget.
     let bottom = pacer
-        .filter(|_| sync.split && bottom_rows != 0)
+        .filter(|_| sync.split && bottom_rows != 0 && !formula_whole)
         .and_then(|top| {
             let next = top.next();
             let last = 31 - bottom_rows.leading_zeros() as usize;
@@ -1340,8 +1347,25 @@ mod beam {
     /// `fx_psi::BeamHooks::fits`: can a frame of `est_us` be raced
     /// ([`Racer::fits`]; else it goes through the paced blit, held on the
     /// refresh grid).
-    pub(super) fn fits(est_us: u32) -> bool {
-        state().0.fits(est_us)
+    pub(super) fn fits(est_us: u32, fresh: bool) -> bool {
+        state().0.fits(est_us, fresh)
+    }
+
+    /// `fx_psi::BeamHooks::scan_pos`: the scan's position in its refresh.
+    pub(super) fn scan_pos() -> Option<u32> {
+        read_scan().map(|r| r.pos)
+    }
+
+    /// This blit is a Formula's frame the racer sent through it
+    /// ([`Racer::take_blit_whole`]): whole, its refresh noted. Once.
+    pub(super) fn take_blit_whole() -> bool {
+        state().0.take_blit_whole()
+    }
+
+    /// A blitted Formula frame is first shown by the refresh starting at
+    /// `at` ([`Racer::shown`]).
+    pub(super) fn shown(at: u32) {
+        state().0.shown(at);
     }
 
     /// `fx_psi::BeamHooks::end`: the frame drawn (its second pass, if any,

@@ -357,6 +357,11 @@ impl Pacer {
         self.target
     }
 
+    /// The clock (µs, wrapping) when the refresh this blit is for starts.
+    pub fn shown_at(&self) -> u32 {
+        self.clock.at(self.clock.slot(self.target, 0))
+    }
+
     /// The same blit's next refresh: for the bottom half of a frame whose
     /// top half this pacer placed (the panel lights rows `r` and `r + 16`
     /// together, so a frame shown whole changes the time each row is lit
@@ -596,6 +601,12 @@ impl Beam {
     /// The refresh the frame is first shown by, counted on the clock.
     pub fn target(&self) -> u32 {
         self.target
+    }
+
+    /// The clock (µs, wrapping) when the refresh the frame is first shown
+    /// by starts.
+    pub fn shown_at(&self) -> u32 {
+        self.clock.at(self.clock.slot(self.target, 0))
     }
 
     /// The same frame's next refresh: its bottom half's windows when the
