@@ -1075,6 +1075,8 @@ fn main() -> Result<()> {
         if save_hold.due(epoch.elapsed(), display, false) {
             flush_settings(&mut nvs_config, &settings, &mut unsaved);
             save_hold.written();
+            #[cfg(feature = "psi")]
+            opendmd_core::fx_psi::note_settings_write();
         }
 
         // 1. Commands from the HTTP handlers. Non-blocking, and everything that
@@ -2582,6 +2584,8 @@ fn main() -> Result<()> {
                     let t = uclock::now_us();
                     flush_settings(&mut nvs_config, &settings, &mut unsaved);
                     save_hold.written();
+                    #[cfg(feature = "psi")]
+                    opendmd_core::fx_psi::note_settings_write();
                     settings_us = uclock::since(t);
                     // (A raced Formula's next frames come late off the
                     // write's stall: whole, no pass to run into the

@@ -290,7 +290,9 @@ pub struct Governor {
     late: u16,
     seen: u16,
     floor: u8,
-    floor_left: u16,
+    floor_left: u32,
+    /// The floor is a hitch hold ([`Governor::note_hitch`]), not a late one.
+    floor_hitch: bool,
     /// Raced frames after an open or a retune whose lateness is not
     /// counted ([`Governor::LATE_GRACE`]): they run from cold caches.
     grace: u8,
@@ -304,7 +306,22 @@ pub struct Governor {
     /// seen, in the current window ([`Governor::note_hitch`]).
     hitches: u16,
     hitch_seen: u16,
+    /// Hitch holds in a row: each one's length doubles (the frames every
+    /// refresh tried again in between hitched again, [`HITCH_RETRY`]).
+    hitch_streak: u8,
+    /// After a hitch hold: the retry's frames left to watch, and its
+    /// hitches so far.
+    retry_left: u16,
+    retry_hitches: u16,
 }
+
+/// The frames every refresh watched after a hitch hold ends: this many
+/// hitches among them ([`HITCH_RETRY_MAX`]) and the hold comes back at
+/// once, twice as long; none of that and the next hold is the first's
+/// length again.
+pub const HITCH_RETRY: u16 = 256;
+/// Hitches in [`HITCH_RETRY`] frames that send a retry back to the hold.
+pub const HITCH_RETRY_MAX: u16 = 3;
 
 impl Governor {
     pub const MAX_LEVEL: u8 = 3;
@@ -346,6 +363,7 @@ impl Governor {
         }
         self.avg_us = start.avg_us;
         (self.late, self.seen, self.floor, self.floor_left) = (0, 0, 0, 0);
+        (self.floor_hitch, self.hitch_streak, self.retry_left, self.retry_hitches) = (false, 0, 0, 0);
         // (A fast refresh's hold is chosen again from the new mean.)
         (self.hold, self.floor_hold, self.hitches, self.hitch_seen) = (0, 0, 0, 0);
         self.grace = Self::LATE_GRACE;
@@ -550,8 +568,9 @@ impl Governor {
     /// refresh at a fast refresh (1 %) …
     pub const HITCH_MAX: u16 = 10;
     /// … hold every 2nd refresh for this many frames (~2 min at 125 fps),
-    /// then try every refresh again.
-    pub const HITCH_HOLD: u16 = 16_384;
+    /// then try every refresh again; doubled for each hold in a row (a
+    /// retry that hitches again at once, [`HITCH_RETRY`]), 16 times at most.
+    pub const HITCH_HOLD: u32 = 16_384;
 
     /// A frame held one refresh at a fast refresh hitched (`hitch`: late,
     /// moved to the next refresh, or started a quarter refresh behind:
@@ -569,10 +588,25 @@ impl Governor {
         }
         self.hitch_seen += 1;
         self.hitches += u16::from(hitch);
-        if self.hitches > Self::HITCH_MAX {
-            (self.hitches, self.hitch_seen) = (0, 0);
+        // The first frames every refresh after a hitch hold: a few hitches
+        // and it comes back at once, longer; clean, the streak is over.
+        let retrying = self.retry_left > 0;
+        if retrying {
+            self.retry_left -= 1;
+            self.retry_hitches += u16::from(hitch);
+            if self.retry_left == 0 && self.retry_hitches < HITCH_RETRY_MAX {
+                self.hitch_streak = 0;
+            }
+        }
+        let back = retrying && self.retry_hitches >= HITCH_RETRY_MAX;
+        if back || self.hitches > Self::HITCH_MAX {
+            if back {
+                self.hitch_streak = self.hitch_streak.saturating_add(1).min(4);
+            }
+            (self.hitches, self.hitch_seen, self.retry_left, self.retry_hitches) = (0, 0, 0, 0);
             self.floor = 1;
-            self.floor_left = Self::HITCH_HOLD;
+            self.floor_hitch = true;
+            self.floor_left = Self::HITCH_HOLD << self.hitch_streak;
             self.floor_hold = 2;
             LATE_HOLDS.fetch_add(1, Ordering::Relaxed);
             return true;
@@ -621,6 +655,10 @@ impl Governor {
             if self.floor_left == 0 {
                 self.floor = 0;
                 self.floor_hold = 0;
+                // (A hitch hold's end: its retry watched.)
+                if std::mem::take(&mut self.floor_hitch) {
+                    (self.retry_left, self.retry_hitches) = (HITCH_RETRY, 0);
+                }
             }
             return false;
         }
@@ -629,7 +667,8 @@ impl Governor {
         if self.late > Self::LATE_MAX {
             (self.late, self.seen) = (0, 0);
             self.floor = 1;
-            self.floor_left = Self::LATE_HOLD;
+            self.floor_hitch = false;
+            self.floor_left = u32::from(Self::LATE_HOLD);
             LATE_HOLDS.fetch_add(1, Ordering::Relaxed);
             // (At a fast refresh: one refresh slower than the hold now.)
             if self.hold > 0 {
@@ -905,7 +944,13 @@ fn beam_split() -> bool {
     return BEAM_SPLIT.with(|a| a.load(Ordering::Relaxed));
 }
 
+#[cfg(not(test))]
 static BEAM: std::sync::Mutex<Option<BeamHooks>> = std::sync::Mutex::new(None);
+// (Per test thread, as the clock: one test's hooks never another's.)
+#[cfg(test)]
+thread_local! {
+    static BEAM: std::cell::Cell<Option<BeamHooks>> = const { std::cell::Cell::new(None) };
+}
 #[cfg(not(test))]
 static BEAM_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
@@ -922,7 +967,12 @@ static BEAM_US: AtomicU32 = AtomicU32::new(0);
 /// check's verdicts are forgotten ([`Dropped`]), should it ever be made
 /// again without a restart.
 pub fn set_beam(hooks: Option<BeamHooks>) {
-    *BEAM.lock().unwrap() = hooks;
+    #[cfg(not(test))]
+    {
+        *BEAM.lock().unwrap() = hooks;
+    }
+    #[cfg(test)]
+    BEAM.with(|b| b.set(hooks));
     if let Ok(mut d) = DROPPED.lock() {
         *d = Dropped::new();
     }
@@ -948,7 +998,33 @@ fn beam_hooks() -> Option<BeamHooks> {
     if !armed {
         return None;
     }
-    *BEAM.lock().unwrap()
+    #[cfg(not(test))]
+    return *BEAM.lock().unwrap();
+    #[cfg(test)]
+    return BEAM.with(|b| b.get());
+}
+
+/// When the settings were last written to flash (the clock's µs | 1; 0
+/// none): an NVS write stops the flash cache on both cores for
+/// milliseconds, and the frames around it may hitch. Those are not the
+/// Formula's: not counted towards a hitch hold ([`SETTINGS_WRITE_US`]).
+static SETTINGS_WRITE_AT: AtomicU32 = AtomicU32::new(0);
+/// A hitch this soon after a settings write is the write's.
+pub const SETTINGS_WRITE_US: u32 = 250_000;
+
+/// The settings were written to flash just now (the firmware, after an
+/// NVS write while a Formula may play).
+pub fn note_settings_write() {
+    if let Some(c) = clock() {
+        SETTINGS_WRITE_AT.store(c() | 1, Ordering::Relaxed);
+    }
+}
+
+/// A frame's hitch, unless a settings write came within
+/// [`SETTINGS_WRITE_US`] before `now_us`.
+pub fn hitch_counts(hitch: bool, now_us: u32) -> bool {
+    let at = SETTINGS_WRITE_AT.load(Ordering::Relaxed);
+    hitch && (at == 0 || now_us.wrapping_sub(at) > SETTINGS_WRITE_US)
 }
 
 /// The governor's steps on raced and blitted frames since boot (a hold
@@ -2066,6 +2142,7 @@ impl PsiFx {
         let budget = beam_budget_us(held * cycle, cycle);
         let govern = !std::mem::take(&mut self.gov_skip);
         // (Hitches are a fast refresh's: not asked at the default timing.)
+        let hitch = hitch_counts(hitch, clock.map_or(0, |c| c()));
         if govern && holds.fine && self.gov.note_hitch(hitch, &holds) {
             log::info!("formula: over 1 in 100 frames every refresh hitched -> every 2nd refresh for a while");
         }
@@ -4282,6 +4359,56 @@ mod tests {
             g.observe_beam_hold(1_700, &slow);
         }
         assert_eq!(g.beam_hold(&slow), 1);
+    }
+
+    /// A hitch hold that comes back at once (3 hitches in the retry's first
+    /// 256 frames) is twice as long each time, 16 times at most; a clean
+    /// retry ends the streak, and the next hold is the first's length.
+    #[test]
+    fn a_hitch_hold_that_comes_back_at_once_is_longer_each_time() {
+        let fast = crate::scan::beam_holds(10_000, 3_984);
+        let mut g = Governor::new(1_700, 10);
+        // Frames at a hold, the hold's frames counted by `note_late`.
+        let run = |g: &mut Governor, hitchy: &dyn Fn(u32) -> bool, frames: u32| -> (u32, Vec<u32>) {
+            let (mut at2, mut lengths, mut cur) = (0, vec![], 0u32);
+            for f in 0..frames {
+                let n = g.beam_hold(&fast);
+                if g.note_hitch(hitchy(f), &fast) {
+                    lengths.push(cur);
+                    cur = 0;
+                }
+                g.note_late(false, beam_budget_us(n * 3_984, 3_984));
+                g.observe_beam_hold(1_700, &fast);
+                let held = g.beam_hold(&fast) == 2;
+                at2 += u32::from(held);
+                cur += u32::from(held);
+            }
+            (at2, lengths)
+        };
+        // Always 2 % hitchy: each hold's retry hitches again at once.
+        let (_, starts) = run(&mut g, &|f| f % 50 == 0, 600_000);
+        assert!(starts.len() >= 4, "{starts:?}");
+        // The lengths between the holds' starts: about 16,384, then twice.
+        let held: Vec<u32> = starts.iter().skip(1).copied().collect();
+        assert!(held[0] + 1 >= Governor::HITCH_HOLD && held[0] < Governor::HITCH_HOLD + 300, "{held:?}");
+        assert!(held[1] + 1 >= 2 * Governor::HITCH_HOLD && held[1] < 2 * Governor::HITCH_HOLD + 300, "{held:?}");
+        assert!(held[2] + 1 >= 4 * Governor::HITCH_HOLD, "{held:?}");
+        // A clean retry: the streak ends.
+        let mut g = Governor::new(1_700, 10);
+        let (_, starts) = run(&mut g, &|f| f < 1_100 && f % 50 == 0, 40_000);
+        assert_eq!(starts.len(), 1, "one hold, then clean: {starts:?}");
+        assert_eq!(g.hitch_streak, 0);
+    }
+
+    /// A hitch right after a settings write is the write's, not counted.
+    #[test]
+    fn a_settings_write_does_not_count_as_a_hitch() {
+        SETTINGS_WRITE_AT.store(1_000_001, Ordering::Relaxed);
+        assert!(!hitch_counts(true, 1_100_000));
+        assert!(hitch_counts(true, 1_000_001 + SETTINGS_WRITE_US + 1));
+        assert!(!hitch_counts(false, 5_000_000));
+        SETTINGS_WRITE_AT.store(0, Ordering::Relaxed);
+        assert!(hitch_counts(true, 0));
     }
 
     /// A hold that gives no more budget is not a step: at 250 Hz a 7 ms
