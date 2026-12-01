@@ -781,9 +781,26 @@ endif
 # installs write (v5.3, the same code with or without the option) boots it,
 # so it can go by OTA; a pre-5.1 bootloader would refuse the image.
 # Measured 2026-12-01 (hot-placement): 10,079 B of code in SRAM1, so ~10 KB
-# less D/IRAM heap, with the 13 REQUIRED_S1 functions (tools/hot_set.py) in
-# IRAM. Off in releases (the heap).
+# less D/IRAM heap (on the spare: 45-48 KB free at boot against 58), with
+# REQUIRED_LITE and REQUIRED_S1 (tools/hot_set.py, ~10.5 KB) in IRAM; the
+# IDF's last IRAM functions (WiFi power save and RX, the flash chip drivers)
+# are what lands in the SRAM1 window. FW_SRAM1_IRAM=lite: the light path's
+# tier alone (REQUIRED_LITE, the `iram-lite` feature, ~4 KB). Off in
+# releases (the heap).
 FW_SRAM1_IRAM ?= 0
+ifeq ($(filter 0 1 lite,$(FW_SRAM1_IRAM)),)
+$(error FW_SRAM1_IRAM=$(FW_SRAM1_IRAM): 0, 1 or lite)
+endif
+# The tier tools/check-iram.py holds the image to.
+FW_IRAM_TIER = $(if $(filter 1,$(FW_SRAM1_IRAM)),s1,$(if $(filter lite,$(FW_SRAM1_IRAM)),lite,none))
+# The heap's functions in flash (FW_HEAP_FLASH=1: CONFIG_HEAP_PLACE_FUNCTION_
+# INTO_FLASH, which takes CONFIG_SPI_MASTER_ISR_IN_IRAM off with it): ~5.9 KB
+# of IRAM (tlsf, multi_heap, heap_caps) and ~5 KB more (the SPI master's ISR
+# and HAL: the card's SPI), so the light path fits the classic's IRAM with
+# no heap taken from SRAM1 (FW_SRAM1_IRAM=lite FW_HEAP_FLASH=1). Safe only
+# while nothing allocates from an ISR (esp_heap_caps.h); the card's SPI
+# interrupt then waits out a flash write. A measurement option.
+FW_HEAP_FLASH ?= 0
 # lwIP copies each received frame out of the WiFi driver's buffer
 # (FW_L2_COPY=1: CONFIG_LWIP_L2_TO_L3_COPY, off by default; a test
 # switch, net-stall): the driver's eight receive buffers are then free again
@@ -832,7 +849,8 @@ FW_FRAGMENT = { echo 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="$(CURDIR)/$(FW_PAR
 	$(if $(filter 80,$(FW_FLASH_FREQ)),echo 'CONFIG_ESPTOOLPY_FLASHFREQ_40M=n'; echo 'CONFIG_ESPTOOLPY_FLASHFREQ_80M=y';) \
 	$(if $(filter qio,$(FW_FLASH_MODE)),echo 'CONFIG_ESPTOOLPY_FLASHMODE_DIO=n'; echo 'CONFIG_ESPTOOLPY_FLASHMODE_QIO=y';) \
 	$(if $(filter 8mb,$(FW_FLASH_SIZE)),echo 'CONFIG_ESPTOOLPY_FLASHSIZE_4MB=n'; echo 'CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y';) \
-	$(if $(filter 1,$(FW_SRAM1_IRAM)),echo 'CONFIG_ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM=y';) \
+	$(if $(filter 1 lite,$(FW_SRAM1_IRAM)),echo 'CONFIG_ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM=y';) \
+	$(if $(filter 1,$(FW_HEAP_FLASH)),echo 'CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y'; echo 'CONFIG_SPI_MASTER_ISR_IN_IRAM=n';) \
 	$(if $(filter 1,$(FW_L2_COPY)),echo 'CONFIG_LWIP_L2_TO_L3_COPY=y';) \
 	$(if $(filter psi-probe psi-refresh paint-probe,$(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES) $(FW_FEATURES))),echo 'CONFIG_ESP_MAIN_TASK_STACK_SIZE=18432';) \
 	$(if $(filter heapmap,$(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES) $(FW_FEATURES))),echo 'CONFIG_FREERTOS_USE_TRACE_FACILITY=y';) \
@@ -1040,14 +1058,14 @@ ifneq ($(filter $(FW_CONNECT_FEATURES),$(subst $(comma), ,$(FW_RELEASE_FEATURES)
 FW_VERSION := $(FW_VERSION)-connect
 endif
 # A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio,
-# FW_SRAM1_IRAM=1, FW_L2_COPY=1): its files and app descriptor say so
+# FW_SRAM1_IRAM=1|lite, FW_HEAP_FLASH=1, FW_L2_COPY=1): its files and app descriptor say so
 # ("<version>-m.p4" …), it needs a DIST of its own, and `make release`
 # refuses it.
 # (Short: the app descriptor's version field holds 31 characters with the
 # layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio,
-# s1 SRAM1 as IRAM, l2 lwIP's L2 copy; a longer one fails the descriptor
+# s1 SRAM1 as IRAM, sl its lite tier, hf the heap in flash, l2 lwIP's L2 copy; a longer one fails the descriptor
 # check below.)
-FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter 1,$(FW_L2_COPY)),l2)))
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter lite,$(FW_SRAM1_IRAM)),sl) $(if $(filter 1,$(FW_HEAP_FLASH)),hf) $(if $(filter 1,$(FW_L2_COPY)),l2)))
 ifneq ($(FW_MEASURE),)
 FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
 endif
@@ -1119,7 +1137,7 @@ FW_EXTRA_SDKCONFIG_CHECK = ; \
 	   else grep -qx "$$kv" "$$cfg" || { echo "$$cfg: no $$kv (asked; a dependency it lacks?)"; exit 1; }; fi; \
 	 done; echo "sdkconfig: $(FW_EXTRA_SDKCONFIG) in force"
 FW_COMMA := ,
-FW_RELEASE_CARGO_FEATURES = $(subst $(eval) ,$(FW_COMMA),$(strip $(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES)) $(FW_CHANNEL_FEATURES) $(if $(filter 1,$(FW_SRAM1_IRAM)),sram1-iram) $(if $(FW_DISABLE),$(FW_ENABLED))))
+FW_RELEASE_CARGO_FEATURES = $(subst $(eval) ,$(FW_COMMA),$(strip $(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES)) $(FW_CHANNEL_FEATURES) $(if $(filter 1,$(FW_SRAM1_IRAM)),sram1-iram) $(if $(filter lite,$(FW_SRAM1_IRAM)),iram-lite) $(if $(FW_DISABLE),$(FW_ENABLED))))
 DIST := dist
 FW_APP_IMAGE := $(DIST)/opendmd-$(FW_VERSION)-$(FW_VARIANT)-app.bin
 FW_WWW_IMAGE := $(DIST)/opendmd-$(FW_VERSION)-www.pack
@@ -1192,7 +1210,7 @@ fw-release-variant:
 	@# (The S3 preview has none yet: its ota_0 stays erased.)
 	$(if $(FW_NO_UPDATER),@echo "$(FW_VARIANT): no updater yet (the classic's is built for the ESP32)",$(MAKE) --no-print-directory updater)
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-stack-realign.py $(FW_RELEASE_BINARY)'
-	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-iram.py $(FW_RELEASE_BINARY)'
+	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-iram.py $(FW_RELEASE_BINARY) --tier $(FW_IRAM_TIER)'
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(FW_RELEASE_BINARY) --quiet'
 	@# The third-party notices: the committed ones must be what this build links
 	@# (a build with components off links a subset of the default build's

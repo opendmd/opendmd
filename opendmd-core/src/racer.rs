@@ -653,6 +653,7 @@ impl Racer {
 /// Returns the µs waited.
 #[cold]
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 fn wait_window<I: RaceIo>(stats: &BeamStats, io: &mut I, beam: &Beam, p: usize, w: u32) -> u32 {
     let t = io.now_us();
     while io.read_scan().is_some_and(|r| beam.wait(p, r) > 0) && io.now_us().wrapping_sub(t) < w + 1_000 {
@@ -671,6 +672,7 @@ fn wait_window<I: RaceIo>(stats: &BeamStats, io: &mut I, beam: &Beam, p: usize, 
 /// Out of line, in flash: the classic's IRAM has ~150 B to spare with
 /// the rest of the pair hook inlined there.
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 fn whole_if_cheaper(dirty: &mut DirtyMap, p: usize) {
     let (a, b) = (dirty.row_bits(p), dirty.row_bits(p + PAIRS));
     let n = |r: &crate::canvas::RowBits| r.iter().map(|w| w.count_ones()).sum::<u32>();

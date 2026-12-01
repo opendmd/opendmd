@@ -4,7 +4,7 @@
 # ///
 """Fail if a function that must run from IRAM was linked into flash.
 
-    uv run tools/check-iram.py <elf>
+    uv run tools/check-iram.py <elf> [--tier none|lite|s1]
 
 Code in flash runs through the 32 KB flash cache, and the board's flash is
 DIO at 40 MHz: a refill is microseconds. Which hot loops collide in the
@@ -28,7 +28,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 # The lists, shared with tools/hot-map.py.
-from hot_set import REQUIRED, REQUIRED_NO_FORMULAS, REQUIRED_S1  # noqa: E402
+from hot_set import REQUIRED, REQUIRED_LITE, REQUIRED_NO_FORMULAS, REQUIRED_S1  # noqa: E402
 
 # With SRAM1 as IRAM (FW_SRAM1_IRAM=1, the `sram1-iram` feature): .iram0.text
 # runs past 0x400A0000, and these are placed there too.
@@ -55,9 +55,17 @@ def sections(elf):
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    tier = None
+    if "--tier" in args:
+        k = args.index("--tier")
+        tier = args[k + 1] if k + 1 < len(args) else ""
+        del args[k:k + 2]
+        if tier not in ("none", "lite", "s1"):
+            sys.exit("--tier none|lite|s1 (FW_SRAM1_IRAM=0|lite|1)")
+    if len(args) != 1:
         sys.exit(__doc__)
-    elf = sys.argv[1]
+    elf = args[0]
     try:
         lo, hi = sections(elf)
         text = subprocess.run(["xtensa-esp32-elf-nm", "-C", "--defined-only", elf], capture_output=True, text=True, check=True).stdout
@@ -72,7 +80,12 @@ def main():
     # place, and no raced pairs (only Formulas race the beam).
     psi = any(n.startswith("opendmd_psi::") for _, n in syms)
     bad = []
-    required = REQUIRED + (REQUIRED_S1 if in_sram1(lo, hi) else []) + ([] if psi else REQUIRED_NO_FORMULAS)
+    # The tier the build asked for (FW_SRAM1_IRAM: the Makefile says),
+    # else what the image shows (.iram0.text into the SRAM1 window: 1).
+    if tier is None:
+        tier = "s1" if in_sram1(lo, hi) else "none"
+    tiers = {"none": [], "lite": REQUIRED_LITE, "s1": REQUIRED_LITE + REQUIRED_S1}[tier]
+    required = REQUIRED + tiers + ([] if psi else REQUIRED_NO_FORMULAS)
     for pat, why in required:
         if not psi and ("opendmd_psi" in pat or "Formulas only" in why):
             continue
@@ -86,10 +99,10 @@ def main():
     # The SRAM1 list's names exist in every build with Formulas (in flash
     # without SRAM1): a renamed one fails here, not first in the rare
     # FW_SRAM1_IRAM=1 build (an `unpack_palettes` gone stale broke it).
-    if psi and not in_sram1(lo, hi):
-        for pat, why in REQUIRED_S1:
+    if psi:
+        for pat, why in [e for e in REQUIRED_LITE + REQUIRED_S1 if e not in tiers]:
             if not any(re.search(pat, n) for _, n in syms):
-                bad.append(f"  {pat}: no such function ({why}; FW_SRAM1_IRAM=1's list): renamed or inlined?")
+                bad.append(f"  {pat}: no such function ({why}; FW_SRAM1_IRAM's lists): renamed or inlined?")
     if bad:
         print("IRAM placement: hot functions outside IRAM or missing:\n" + "\n".join(bad))
         sys.exit(1)

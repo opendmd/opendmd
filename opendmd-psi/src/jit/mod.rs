@@ -212,10 +212,7 @@ static ZEROS: [u8; W * 3] = [0; W * 3];
 
 /// Fill the words that change from row to row (`per_row`), or those that
 /// do not (once a frame, before the rows).
-#[cfg_attr(
-    all(target_os = "espidf", feature = "sram1-iram"),
-    link_section = ".iram1.s1"
-)]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 fn fill<T: Target>(t: &mut T, low: &Lowered, ctx: &mut [u32], st: &Rows<'_>, per_row: bool) {
     let s = st.scratch;
     let mut div: Option<(i32, fixed::DivBy)> = None;
@@ -565,6 +562,7 @@ pub(crate) fn frame<T: Target>(
 /// (`row` [`crate::BEAM_START`]: the rows start; a top row `row < 16`:
 /// it alone, [`crate::BEAM_TOP`]). (Out of the row loop.)
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 fn tell_pair(
     beam: &mut Option<crate::PairSink<'_>>,
     changed: Option<&[u32; H]>,

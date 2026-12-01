@@ -1,6 +1,6 @@
 """The hot drawing path, named once: what tools/check-iram.py requires in
-IRAM (REQUIRED, and REQUIRED_S1 with FW_SRAM1_IRAM=1) and what
-tools/hot-map.py reports.
+IRAM (REQUIRED; REQUIRED_LITE with FW_SRAM1_IRAM=lite or 1, REQUIRED_S1
+with 1) and what tools/hot-map.py reports.
 
 Each entry is (regex on the demangled name, why). In the IRAM lists a name
 that matches nothing fails check-iram.py, the SRAM1 list's in every build
@@ -42,8 +42,28 @@ REQUIRED_NO_FORMULAS = [
     (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
 ]
 
+# The light path's flash functions, in IRAM with FW_SRAM1_IRAM=lite or =1
+# (the `iram-lite` feature; ~4 KB): a light Formula's row and pair code,
+# the VM's and the JIT's (f1.6 drew 6 % faster with them in RAM than the
+# best flash build, and the same in two builds whose flash layouts differ).
+REQUIRED_LITE = [
+    (r"^opendmd_psi::vm::row_steps::<128>$", "the row steps"),
+    (r"^opendmd_psi::vm::next_row::<128>$", "the next row"),
+    (r"^<opendmd_psi::vm::Rows>::tell::<128>$", "a raced row pair's tell (the VM)"),
+    (r"^opendmd_psi::jit::fill::<", "the JIT's words"),
+    (r"^opendmd_psi::jit::tell_pair$", "a raced row pair's tell (the JIT)"),
+    (r"^opendmd_core::fx_psi::mark_pair$", "a raced pair's dirty marks"),
+    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
+    (r"^<opendmd_core::canvas::DirtyMap>::mark_span$", "a row's span marked"),
+    (r"^<opendmd_core::canvas::DirtyMap>::clear_row$", "a written row forgotten (the pair hook)"),
+    (r"^<opendmd_core::canvas::DirtyMap>::row_bits$", "a split pair's bottom row kept (the pair hook)"),
+    (r"^<opendmd_core::canvas::DirtyMap>::or_row$", "a split pair's bottom row given back (the pair hook)"),
+    (r"^opendmd_core::racer::whole_if_cheaper$", "a split pair's cost (the pair hook)"),
+    (r"^opendmd_core::racer::wait_window::<", "a pair early for its window (the pair hook)"),
+]
+
 # With SRAM1 as IRAM (FW_SRAM1_IRAM=1, the `sram1-iram` feature), also in
-# IRAM (in the SRAM1 window).
+# IRAM (most in the SRAM1 window): the lane loops and the JIT's helpers.
 REQUIRED_S1 = [
     (r"^opendmd_psi::draw::run_lanes::<128>$", "the lane loops' driver (Starfield)"),
     (r"^opendmd_psi::vm::lane_draw::<128>$", "a lane loop's step"),
@@ -51,13 +71,8 @@ REQUIRED_S1 = [
     (r"^opendmd_psi::program::code::writes_scalar$", "run_lanes' step test"),
     (r"^opendmd_psi::program::code::arity$", "run_lanes' operand count"),
     (r"^<opendmd_psi::program::ProgramOf<\[i32\]>>::vector_loop$", "a lane loop's shape"),
-    (r"^opendmd_psi::vm::row_steps::<128>$", "the row steps"),
-    (r"^opendmd_psi::vm::next_row::<128>$", "the next row"),
-    (r"^opendmd_psi::jit::fill::<", "the JIT's words"),
     (r"^opendmd_psi::jit::device::shim_div$", "the JIT's div helper"),
     (r"^opendmd_psi::jit::device::shim_noise_o$", "the JIT's noise helper"),
-    (r"^opendmd_core::fx_psi::mark_pair$", "a raced pair's dirty marks"),
-    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
 ]
 
 # In flash, on the drawing path (a pixel, a row or a pair), where the
@@ -69,7 +84,7 @@ REQUIRED_S1 = [
 #   3v  the VM's steps (every VM play)
 #   3w  the VM's lane loops and features (only the plays that use them)
 #   4v  the VM's op loops
-# In a FW_SRAM1_IRAM=1 build the REQUIRED_S1 ones are in IRAM instead.
+# With FW_SRAM1_IRAM=lite or 1 the REQUIRED_LITE ones (and with 1 REQUIRED_S1) are in IRAM instead.
 ROLES = ["1j", "2a", "3v", "3w", "4v"]
 HOT_FLASH = [
     (r"^opendmd_psi::jit::fill::<", "1j", "the JIT's words"),
