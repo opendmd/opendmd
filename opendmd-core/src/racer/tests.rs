@@ -6,8 +6,28 @@ use super::*;
 use crate::canvas::{HEIGHT, WIDTH};
 use crate::scan::beam_delay_us;
 
-const R: u32 = 499;
-const C: u32 = R * PAIRS as u32;
+thread_local! {
+    /// The scan's row-pair time for this test's thread (µs): 499 (125 Hz,
+    /// the default) unless a test runs at another refresh ([`at_row`]).
+    static ROW: std::cell::Cell<u32> = const { std::cell::Cell::new(499) };
+}
+
+/// One row pair's slot (µs).
+#[allow(non_snake_case)]
+fn R() -> u32 {
+    ROW.with(|r| r.get())
+}
+
+/// A refresh (µs).
+#[allow(non_snake_case)]
+fn C() -> u32 {
+    R() * PAIRS as u32
+}
+
+/// This thread's tests at a row time of `row` µs.
+fn at_row(row: u32) {
+    ROW.with(|r| r.set(row));
+}
 
 /// A pixel's bytes for frame `n` (24 bits of it).
 fn px(n: u32) -> [u8; 3] {
@@ -46,7 +66,7 @@ struct Sim {
 impl Sim {
     fn new(jitter: u32, seed: u64) -> Self {
         Sim {
-            t: 3 * u64::from(C) + 1_234,
+            t: 3 * u64::from(C()) + 1_234,
             rng: seed | 1,
             jitter,
             panel: vec![0; WIDTH * HEIGHT],
@@ -98,7 +118,7 @@ impl Sim {
             .filter(|w| seen.insert((w.t0, w.y % PAIRS)))
             .filter(|w| {
                 let k = (w.y % PAIRS) as u64;
-                let (c, r) = (u64::from(C), u64::from(R));
+                let (c, r) = (u64::from(C()), u64::from(R()));
                 let n = w.t0 / c;
                 (n.saturating_sub(1)..n + 2).any(|n| {
                     let (a, b) = (n * c + k * r, n * c + (k + 1) * r);
@@ -111,7 +131,7 @@ impl Sim {
     /// What refresh `f` shows on row `y` (the frame number of its first
     /// pixel: the last write before its slot).
     fn shown(&self, f: u64, y: usize) -> u32 {
-        let at = f * u64::from(C) + (y % PAIRS) as u64 * u64::from(R);
+        let at = f * u64::from(C()) + (y % PAIRS) as u64 * u64::from(R());
         self.history[y].iter().filter(|w| w.0 < at).map(|w| w.1).next_back().unwrap_or(0)
     }
 }
@@ -122,7 +142,7 @@ impl RaceIo for Sim {
         if self.losing {
             return None;
         }
-        Some(Reading { pos: (self.t % u64::from(C)) as u32, at: self.t as u32 })
+        Some(Reading { pos: (self.t % u64::from(C())) as u32, at: self.t as u32 })
     }
     fn now_us(&mut self) -> u32 {
         self.t as u32
@@ -164,11 +184,14 @@ struct Player {
     /// publish), kicks (a command: the sleep ends, an Idle tick runs),
     /// the Idle arm's 5 ms slices, and now and then the scan lost.
     rough: bool,
+    /// Rows at an uneven pace: the top half's three times the bottom's
+    /// (a sky of noise over a plain ground), the frame's time the same.
+    uneven: bool,
 }
 
 impl Player {
     fn new(t: u64) -> Self {
-        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false }
+        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false, uneven: false }
     }
 
     /// Row `y` of frame `n`: the pixels `x0..x1` new (none when equal).
@@ -207,15 +230,24 @@ impl Player {
         assert!(racer.begin(sim).is_some());
         racer.start(sim, last, frames, pre);
         let mode = racer.mode();
-        let row = last / HEIGHT as u32;
+        // (Uneven: rows 0-7 and 16-23 at 1.5x the even pace, the rest 0.5x.)
+        let uneven = self.uneven;
+        let row = |k: usize| {
+            let even = last / HEIGHT as u32;
+            match (uneven, k < PAIRS / 2) {
+                (false, _) => even,
+                (true, true) => even * 3 / 2,
+                (true, false) => even / 2,
+            }
+        };
         for k in 0..PAIRS {
-            sim.t += u64::from(row);
+            sim.t += u64::from(row(k));
             let (a, b) = span(sim, k);
             self.draw(k, n, a, b);
             if tops {
                 racer.pair(sim, BEAM_TOP | k, &self.bytes, &mut self.dirty);
             }
-            sim.t += u64::from(row);
+            sim.t += u64::from(row(k));
             let (a, b) = span(sim, k + PAIRS);
             self.draw(k + PAIRS, n, a, b);
             racer.pair(sim, k, &self.bytes, &mut self.dirty);
@@ -224,7 +256,7 @@ impl Player {
         }
         let (err, _, _) = racer.end(sim, &self.bytes, &mut self.dirty);
         assert!(self.dirty.is_clean(), "frame {n}: left for the blit");
-        self.wake = wake + u64::from(beam_delay_us(frames, C, err));
+        self.wake = wake + u64::from(beam_delay_us(frames, C(), err));
         mode
     }
 
@@ -277,8 +309,8 @@ impl Player {
         let mut t = sim.t;
         for y in (0..HEIGHT).filter(|y| rows & (1 << y) != 0) {
             let k = (y % PAIRS) as u64;
-            let c = u64::from(C);
-            let free = (t / c) * c + (k + 1) * u64::from(R) + 40;
+            let c = u64::from(C());
+            let free = (t / c) * c + (k + 1) * u64::from(R()) + 40;
             t = if free > t { free } else { free + c };
             let saved = sim.t;
             sim.t = t;
@@ -293,7 +325,7 @@ impl Player {
 fn racer(split: bool) -> Racer {
     let stats: &'static BeamStats = Box::leak(Box::new(BeamStats::new()));
     let mut r = Racer::new(stats);
-    r.set(R, false);
+    r.set(R(), false);
     r.set_split(split);
     r
 }
@@ -333,7 +365,7 @@ fn the_racer_puts_the_bottom_half_up_a_refresh_after_the_top() {
         assert_eq!(sim.under_scan(), 0, "{split}: written under the scan");
         assert_eq!(sim.backwards, 0);
         // Which refresh first shows frame n on row y.
-        let end = sim.t / u64::from(C) + 4;
+        let end = sim.t / u64::from(C()) + 4;
         let first = |n: u32, y: usize| (0..end).find(|&f| sim.shown(f, y) >= n);
         for (i, &mode) in modes.iter().enumerate() {
             let n = i as u32 + 1;
@@ -380,6 +412,20 @@ fn the_racer_puts_the_bottom_half_up_a_refresh_after_the_top() {
 /// each flush and at the end the panel is the canvas with nothing waiting.
 #[test]
 fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
+    keeps_the_panel_the_canvas(499);
+}
+
+/// The property at 137 Hz's neighbour (340 µs a pair: 184 Hz, the
+/// emulator's and a slow 20 MHz timing's kind), 250 Hz and 425 Hz.
+#[test]
+fn the_racer_keeps_the_panel_the_canvas_at_fast_refreshes() {
+    for row in [340, 249, 147] {
+        keeps_the_panel_the_canvas(row);
+    }
+}
+
+fn keeps_the_panel_the_canvas(row: u32) {
+    at_row(row);
     let mut frames_run = 0;
     for seed in 1..=24u64 {
         let mut sim = Sim::new(3_000, seed * 7_919);
@@ -425,7 +471,7 @@ fn the_racer_keeps_the_panel_the_canvas_whatever_the_timing() {
                 // A pause: nothing before the overdue settle, then the blit.
                 1 => {
                     assert!(!r.flush_into(&mut sim, &mut pl.dirty, false) || r.waiting() == 0);
-                    sim.t += u64::from(3 * C);
+                    sim.t += u64::from(3 * C());
                     r.flush_into(&mut sim, &mut pl.dirty, false);
                     assert_eq!(r.waiting(), 0, "seed {seed}: overdue rows kept");
                     pl.blit(&mut sim);
@@ -547,5 +593,37 @@ fn stalls_between_frames_never_cost_a_pass() {
         pl.blit(&mut sim);
         let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
         assert!(sim.panel == canvas, "seed {seed}");
+    }
+}
+
+/// Rows slower than the scan, at an even and an uneven pace (the top half
+/// three times the bottom's), held two refreshes or more: started behind
+/// the scan on the general window, with the lags the racer measured, none
+/// is overtaken — at 125 Hz (12 ms of rows held four refreshes, which the
+/// old start just before `T` tore every frame), at 250 Hz (5.5 ms held two)
+/// and at 425 Hz (2.6 ms of drawing, 3.8 ms with the writes, held three). Wakes up to 700 µs late.
+#[test]
+fn slow_rows_race_behind_the_scan_even_or_uneven() {
+    for (row, frames, last) in [(499, 4, 12_000), (249, 2, 5_500), (147, 3, 2_600)] {
+        for uneven in [false, true] {
+            at_row(row);
+            let mut sim = Sim::new(700, 31 + u64::from(row));
+            let mut r = racer(false);
+            let mut pl = Player::new(sim.t + 500);
+            pl.uneven = uneven;
+            let mut warm = 0;
+            for n in 1..=300u32 {
+                pl.frame(&mut sim, &mut r, n, frames, last, 300, false, &mut |_, _| (0, WIDTH));
+                pl.between(&mut sim, &mut r, 300);
+                if n == 20 {
+                    // (The first frames plan from the estimate, the lags not yet measured.)
+                    warm = r.stats.late_pairs.load(Relaxed);
+                }
+            }
+            let all = r.stats.late_pairs.load(Relaxed);
+            assert_eq!(all - warm, 0, "{row} us, held {frames}, rows {last} us, uneven {uneven}: late pairs");
+            assert!(sim.under_scan() <= all);
+            assert_eq!(sim.backwards, 0);
+        }
     }
 }

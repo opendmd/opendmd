@@ -9,7 +9,7 @@
 //! are atomics, read by the status).
 
 use crate::canvas::DirtyMap;
-use crate::scan::{race_split, second_room, Beam, Pacing, Reading, Split, SplitRace, BURST_SLACK_US, PAIRS};
+use crate::scan::{race_split, second_room, Beam, Lags, Pacing, Reading, Split, SplitRace, BURST_SLACK_US, PAIRS};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// What the racer needs of the panel.
@@ -191,6 +191,9 @@ struct Frame {
     pair_waited: u32,
     first: u32,
     last: u32,
+    /// How its pairs lagged the scan's pace ([`Lags`]: `ready - p R`).
+    lag_lo: i32,
+    lag_hi: i32,
     late: bool,
 }
 
@@ -222,6 +225,11 @@ impl Hysteresis {
     }
 }
 
+/// [`mean`] for a lag (µs, either sign).
+fn mean_i(m: i32, v: i32) -> i32 {
+    m - m / 4 + v / 4
+}
+
 fn mean(m: u32, v: u32) -> u32 {
     if m == 0 {
         v
@@ -243,6 +251,10 @@ pub struct Racer {
     /// yet). What the plan aims the start with.
     first_us: u32,
     last_us: u32,
+    /// How the pairs lagged the scan's pace ([`Lags`]): running means, 1/4
+    /// a frame, and the unevenness they showed beyond an even pace from
+    /// the first pair to the last (`None`: none yet).
+    lags: Option<Lags>,
     /// `panel_split` for raced frames: the halves a refresh apart, and
     /// the bottom rows still waiting.
     split: bool,
@@ -273,6 +285,7 @@ impl Racer {
             frame: None,
             first_us: 0,
             last_us: 0,
+            lags: None,
             split: false,
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
@@ -292,6 +305,7 @@ impl Racer {
         self.frame = None;
         self.first_us = 0;
         self.last_us = 0;
+        self.lags = None;
         self.race = SplitRace::new();
         self.hyst = Hysteresis::default();
         self.pass = None;
@@ -418,7 +432,7 @@ impl Racer {
         // least its pairs' writes).
         let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
         let first = if self.first_us > 0 { self.first_us } else { last / PAIRS as u32 };
-        let plan = Beam::plan(self.row_us, now, first, last, write, MARGIN_US, frames >= 2);
+        let plan = Beam::plan_lags(self.row_us, now, self.lags_for(first, last), write, MARGIN_US, frames >= 2);
         // The second pass only with room for it and the next frame's
         // start, steadily (`Hysteresis`), and never for a frame moved to
         // the next refresh (its start was late: the next one's may be too).
@@ -478,8 +492,25 @@ impl Racer {
             pair_waited: 0,
             first: 0,
             last: 0,
+            lag_lo: i32::MAX,
+            lag_hi: i32::MIN,
             late: false,
         });
+    }
+
+    /// The lags a frame whose first and last pairs are expected `first`
+    /// and `last` after its start is planned with: an even pace between
+    /// them while the rows are at least as fast as the scan (the window
+    /// and the aim exactly as before fast refresh: the default timing's
+    /// every-refresh frames, ~6.5 ms at most, always are); for rows slower
+    /// than the scan, widened by what the measured pairs lagged
+    /// (an uneven pace: a stretch of rows slower than the rest).
+    fn lags_for(&self, first: u32, last: u32) -> Lags {
+        let even = Lags::even(self.row_us, first, last);
+        match self.lags {
+            Some(m) if Lags::slow(self.row_us, first, last) => Lags { lo: even.lo.min(m.lo), hi: even.hi.max(m.hi) },
+            _ => even,
+        }
     }
 
     /// `fx_psi::BeamHooks::pair`: pair `p` drawn (`p | BEAM_TOP`: its top
@@ -494,7 +525,7 @@ impl Racer {
         let t = io.now_us();
         let top = p & BEAM_TOP != 0;
         let p = p & !BEAM_TOP;
-        let Racer { frame, race, stats, .. } = self;
+        let Racer { frame, race, stats, row_us, .. } = self;
         let stats: &BeamStats = stats;
         let Some(f) = frame.as_mut() else {
             if !top {
@@ -521,6 +552,9 @@ impl Racer {
         } else if p == PAIRS - 1 {
             f.last = ready;
         }
+        let g = (ready as i32).wrapping_sub((p as u32 * *row_us) as i32);
+        f.lag_lo = f.lag_lo.min(g);
+        f.lag_hi = f.lag_hi.max(g);
         if dirty.row_mask() & ((1u32 << p) | (1 << (p + PAIRS))) == 0 {
             return;
         }
@@ -635,6 +669,10 @@ impl Racer {
             self.kept_at = io.now_us();
         }
         if f.last > 0 {
+            if f.lag_lo <= f.lag_hi {
+                let m = self.lags.unwrap_or(Lags { lo: f.lag_lo, hi: f.lag_hi });
+                self.lags = Some(Lags { lo: mean_i(m.lo, f.lag_lo), hi: mean_i(m.hi, f.lag_hi) });
+            }
             self.first_us = mean(self.first_us, f.first);
             self.last_us = mean(self.last_us, f.last);
             self.stats.first_us.store(self.first_us, Relaxed);

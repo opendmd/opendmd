@@ -397,11 +397,18 @@ impl Pacer {
 ///
 /// Pair `k`'s window is `[(T - 1) C + (k + 1) R, T C + k R)`: one refresh
 /// less a pair long, sliding a pair (`R`) down per pair. A render whose
-/// first pair is drawn `F` µs after its start `s` and its last `E` µs after
-/// fits every window (its pairs between at most a pair's scan apart) when
-/// `s` is in `[T C - E, T C - F - w]` (`w` a pair's write), and
-/// [`Beam::plan`] aims at the middle of
-/// [`BEAM_LATE_ROOM_US`] inside its late edge. The player's next frame is timed to come back there
+/// pair `k` is ready `d_k` µs after its start `s` writes it in its window
+/// when `s + d_k` is in it, less a write `w`: with `g_k = d_k - k R`, how
+/// far the pair lags a line drawn at the scan's pace ([`Lags`]), every
+/// pair fits when `s` is in `[T C - e, T C - max g - w]`, `e = min g + 15 R`
+/// (the general window). Rows drawn at least as fast as the scan (`d_k`
+/// from `F` to `E`, `E - F <= 15 R`) give `[T C - E, T C - F - w]`: the
+/// start just before `T`. Slower rows give `[T C - F - 15 R, T C - (E - 15
+/// R) - w]`: the start right behind the scan, caught only at the last
+/// pair, the whole frame still in refresh `T` — up to `E - F` of about `2
+/// C - 2 R - w`, less what an uneven pace takes (`Racer::fits`).
+/// [`Beam::plan`] aims three quarters of the window, at most
+/// [`BEAM_LATE_ROOM_US`], inside its late edge. The player's next frame is timed to come back there
 /// ([`beam_delay_us`]), so in steady play a frame neither waits nor is
 /// late; a pair that would still come early waits for its window
 /// ([`Beam::wait`]), and one past it is written anyway and counted
@@ -455,10 +462,54 @@ pub struct BeamPlan {
     pub retarget: bool,
 }
 
+/// How a raced frame's pairs lag the scan's pace (µs): pair `k` ready `d_k`
+/// after the frame's start lags `g_k = d_k - k R`; `hi` the most and `lo`
+/// the least over its pairs. The start window is `[T C - (lo + 15 R),
+/// T C - hi - w]` ([`Beam`]), so the frame can be raced (without its
+/// pairs waiting on one another) while `hi - lo <= 15 R - w`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lags {
+    pub lo: i32,
+    pub hi: i32,
+}
+
+impl Lags {
+    /// Pairs at an even pace, the first ready `first_us` after the start and
+    /// the last `last_us` after (no sooner than the first).
+    pub fn even(row_us: u32, first_us: u32, last_us: u32) -> Lags {
+        let f = first_us.min(i32::MAX as u32) as i32;
+        let e = last_us.max(first_us).min(i32::MAX as u32) as i32;
+        let g15 = e.saturating_sub((15 * row_us).min(i32::MAX as u32) as i32);
+        Lags { lo: f.min(g15), hi: f.max(g15) }
+    }
+
+    /// The pairs lag more as the frame goes on (its last pair more than
+    /// its first): rows slower than the scan.
+    pub fn slow(row_us: u32, first_us: u32, last_us: u32) -> bool {
+        last_us.saturating_sub(first_us) > 15 * row_us
+    }
+
+    /// The window's leads on `T`'s start (µs): the early edge (`lo + 15
+    /// R`, the pair that lags least just after the scan leaves it; never
+    /// under `hi`) and the late edge less the write (`hi`).
+    fn leads(&self, row_us: u32) -> (i64, i64) {
+        let hi = i64::from(self.hi);
+        ((i64::from(self.lo) + 15 * i64::from(row_us)).max(hi), hi)
+    }
+
+    /// The start window's width after a write of `w` (µs; negative: no
+    /// start fits every pair without some waiting on others).
+    pub fn room(&self, row_us: u32, w: u32) -> i64 {
+        let (e, hi) = self.leads(row_us);
+        e - hi - i64::from(w)
+    }
+}
+
 impl Beam {
     /// Plan a frame whose drawing starts at reading `now`, its first pair
     /// expected drawn `first_us` later and its last `last_us` later (the
-    /// writes between included), each write at most `write_us`, keeping `margin` from every slot.
+    /// writes between included) at an even pace ([`Lags::even`]), each
+    /// write at most `write_us`, keeping `margin` from every slot.
     ///
     /// `spare_refresh`: the frame has a refresh to spare (it is held for two
     /// or more): a start past the late edge moves to the next refresh and
@@ -472,17 +523,31 @@ impl Beam {
         margin: u32,
         spare_refresh: bool,
     ) -> BeamPlan {
+        Self::plan_lags(row_us, now, Lags::even(row_us, first_us, last_us), write_us, margin, spare_refresh)
+    }
+
+    /// [`Beam::plan`] for pairs that lag the scan's pace by `lags` (the
+    /// general window: [`Beam`]). For rows at least as fast as the scan
+    /// the same window as before fast refresh (`[T C - E, T C - F - w]`).
+    pub fn plan_lags(
+        row_us: u32,
+        now: Reading,
+        lags: Lags,
+        write_us: u32,
+        margin: u32,
+        spare_refresh: bool,
+    ) -> BeamPlan {
         let clock = Clock::new(row_us, now);
         let c = clock.cycle() as i64;
         let u = i64::from(now.pos);
-        let e = i64::from(last_us.max(first_us));
+        let (e, hi) = lags.leads(row_us);
         let w = i64::from(write_us) + 2 * i64::from(margin);
         // The window for the start, as leads on T's start: from `e` (the
-        // last pair just after the scan leaves it) to `first + w` (the
-        // first pair written just before the scan comes back to it).
-        // Aimed `late_share` of it from its late edge: a start comes late
-        // more than early, and an early one only waits.
-        let late_lead = i64::from(first_us) + w;
+        // pair that lags least just after the scan leaves it) to `hi + w`
+        // (the pair that lags most written just before the scan comes
+        // back to it). Aimed `late_share` of it from its late edge: a
+        // start comes late more than early, and an early one only waits.
+        let late_lead = hi + w;
         let room = (e - late_lead).max(0);
         let late_room = late_share(room);
         let lead = late_lead + late_room;
@@ -1018,6 +1083,101 @@ mod tests {
     }
 
     /// Starfield-like (beam-c on a test board): a 1.5 ms draw stage ±0.6 ms,
+    /// `Beam::plan` as it was before fast refresh (1.1.0-beta.5), frozen:
+    /// the start window `[T C - E, T C - F - w]` whatever the rows' pace.
+    fn plan_before_fast_refresh(row_us: u32, now: Reading, first_us: u32, last_us: u32, write_us: u32, margin: u32, spare: bool) -> (u32, i32, u32, u32, bool) {
+        let c = i64::from(row_us * PAIRS as u32);
+        let u = i64::from(now.pos);
+        let e = i64::from(last_us.max(first_us));
+        let w = i64::from(write_us) + 2 * i64::from(margin);
+        let late_lead = i64::from(first_us) + w;
+        let room = (e - late_lead).max(0);
+        let late_room = late_share(room);
+        let lead = late_lead + late_room;
+        let mut target = ((u + lead + c / 2) / c).max(1);
+        let err = u + lead - target * c;
+        let late_by = (err - late_room).max(0) as u32;
+        let retarget = late_by > 0 && spare;
+        let wait_us = if retarget {
+            target += 1;
+            (c - err).max(0) as u32
+        } else {
+            (-err - (room - late_room)).max(0) as u32
+        };
+        (target as u32, err as i32, wait_us, late_by, retarget)
+    }
+
+    /// At the default timing every plan for rows at least as fast as the
+    /// scan (`E - F <= 15 R`: every frame held one refresh, ~6.5 ms at
+    /// most, and every held one up to 7.5 ms of rows) is exactly what it
+    /// was: target, error, wait, lateness and retarget, from every scan
+    /// position, for every first and last pair's time and write allowance.
+    /// (Only frames whose rows are slower than the scan plan differently:
+    /// they used to start just before `T` and be overtaken by the scan.)
+    #[test]
+    fn plans_at_the_default_timing_are_todays_for_rows_as_fast_as_the_scan() {
+        let r = DEFAULT_ROW_US;
+        let mut n = 0;
+        for pos in (0..r * 16).step_by(37) {
+            for first in [0, 60, 189, 250, 480, 900, 2_000] {
+                for last in (first..first + 15 * r + 1).step_by(211).chain([first + 15 * r]) {
+                    for (write, spare) in [(180, false), (180, true), (330, false), (330, true), (80, false)] {
+                        let now = Reading { pos, at: 1_000_000 + pos };
+                        let p = Beam::plan(r, now, first, last, write, 30, spare);
+                        let got = (p.beam.target(), p.err, p.wait_us, p.late_by, p.retarget);
+                        assert_eq!(got, plan_before_fast_refresh(r, now, first, last, write, 30, spare), "pos {pos} first {first} last {last} write {write}");
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert!(n > 100_000, "{n}");
+    }
+
+    /// Rows slower than the scan (a frame held two refreshes or more whose
+    /// rows take longer than ~15 pairs' slots): the old plan started them
+    /// just before `T` and the scan overtook the bottom pairs; the general
+    /// window starts them behind the scan, caught only at the last pair.
+    /// At 125, 212, 250 and 425 Hz, rows from 15 slots up to the limit
+    /// less an eighth of a refresh, from every phase: none late, and the
+    /// old plan late for most.
+    #[test]
+    fn slow_rows_start_behind_the_scan_and_are_never_overtaken() {
+        for r in [499u32, 294, 249, 147] {
+            let c = r * PAIRS as u32;
+            let w = Pacing::new(r).race_write_us(false);
+            let limit = 30 * r - w - 60 - c / 8;
+            for rows in (15 * r + 50..limit).step_by(97) {
+                let first = 300;
+                let last = first + rows;
+                let (mut late_new, mut late_old) = (0, 0);
+                for p0 in (0..c).step_by(53) {
+                    let read = |t: u32| Reading { pos: (p0 + t) % c, at: t };
+                    let new = Beam::plan(r, read(0), first, last, w, 30, true);
+                    let old = plan_before_fast_refresh(r, read(0), first, last, w, 30, true);
+                    let old_beam = Beam { clock: Clock::new(r, read(0)), target: old.0, margin: 30 };
+                    for (beam, wait, late) in [(new.beam, new.wait_us, &mut late_new), (old_beam, old.2, &mut late_old)] {
+                        let mut t = wait;
+                        let mut frame_late = false;
+                        for k in 0..PAIRS as u32 {
+                            t = t.max(wait + first + k * (last - first) / 15);
+                            t += beam.wait(k as usize, read(t));
+                            t += 74;
+                            frame_late |= beam.late(k as usize, read(t));
+                        }
+                        *late += u32::from(frame_late);
+                    }
+                }
+                assert_eq!(late_new, 0, "{r} us pairs, rows {rows}: late with the general window");
+                // (The old aim's late room absorbed the first ~1.5 ms past
+                // 15 slots.)
+                if rows > 15 * r + BEAM_LATE_ROOM_US + w + 60 {
+                    assert!(late_old > 0, "{r} us pairs, rows {rows}: the old plan was never late?");
+                }
+            }
+        }
+    }
+
     /// 16 pairs of 50 µs + their writes, a 2.5 ms spike one frame in 40.
     /// Three quarters of the window on the late side: a fifth of the late
     /// frames half of it had (waits instead, harmless); without the spikes
