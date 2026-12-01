@@ -27,10 +27,145 @@
 /// Row pairs in a refresh (rows `y` and `y + HEIGHT / 2` go out together).
 pub const PAIRS: usize = crate::canvas::HEIGHT / 2;
 
-/// A split frame's bottom pass sleeps until this long (µs) before its last
+/// The default panel timing's row-pair time on the classic ESP32 (µs):
+/// i2s 8 (a 10 MHz clock), min_refresh 60, measured 499 µs a pair, 7,984 µs
+/// a refresh (125 Hz). Every value [`Pacing`] derives from the measured row
+/// time equals the constant it replaced at exactly this row time.
+pub const DEFAULT_ROW_US: u32 = 499;
+/// A refresh at the default timing (µs).
+pub const DEFAULT_CYCLE_US: u32 = DEFAULT_ROW_US * PAIRS as u32;
+
+/// The scan reading's error at the default timing (µs): the position is
+/// read off the DMA descriptor being sent, and the longest is ~102 µs at a
+/// 10 MHz clock (`hub75_scan_pos`): 8 of the row's 39 passes, 1,024
+/// clocks. Between timings with the same plane split (the library's
+/// transition bit: 125 and 250 Hz both have T 2) it follows the row time;
+/// at T 3 (212, 425 Hz) a descriptor is 8 of 23 passes, so the row time
+/// alone gives 60 µs at 212 Hz where the clock (10 MHz) says 102, and 30
+/// at 425 Hz where it says 51: never under [`READ_ERROR_MIN_US`], so 425
+/// Hz is right and 212 Hz is 42 µs short (stage 2: the shim's descriptor
+/// time).
+pub const READ_ERROR_US: u32 = 102;
+/// The least the reading's error can be (µs): 1,024 clocks at the
+/// classic's fastest real clock, 20 MHz.
+pub const READ_ERROR_MIN_US: u32 = 51;
+/// What one row pair's write is allowed beyond the reading error (µs),
+/// raced (`racer`: ~74 measured for a full pair from IRAM, at 10 and at
+/// 20 MHz alike, plus a little) and through the GIF pacer (spans as well:
+/// ~0.68 µs a pixel), untinted and tinted. Not the scan's: the CPU's.
+pub const RACE_WRITE_BASE_US: u32 = 78;
+pub const RACE_WRITE_BASE_TINTED_US: u32 = 228;
+pub const BLIT_WRITE_BASE_US: u32 = 198;
+pub const BLIT_WRITE_BASE_TINTED_US: u32 = 348;
+
+/// A split blit's bottom pass sleeps until this long (µs) before its last
 /// pair may be written — the pairs before it are free by then, and their
-/// deadlines are most of a refresh away — then paces the rest.
+/// deadlines are most of a refresh away — then paces the rest. At the
+/// default timing; [`Pacing::split_lead_us`] at another (six pairs' slots).
 pub const SPLIT_LEAD_US: u32 = 3_000;
+
+/// The display loop's sleep when its frame is already behind, at the
+/// default timing (µs; [`Pacing::catchup_sleep_us`]): a yield, not a hold.
+pub const CATCHUP_SLEEP_US: u32 = 1_000;
+
+/// A raced frame's time left out of a refresh when every refresh is a
+/// frame: the loop's own work around it (the wake, the publishing) and
+/// the margin of its window, µs. Software time: the same at every refresh.
+pub const BEAM_SLACK_US: u32 = 1_500;
+
+/// What a raced frame held two refreshes or more may take at the least
+/// (µs): the CPU share the default timing gives a frame every refresh
+/// (`DEFAULT_CYCLE_US - BEAM_SLACK_US`, ~6.5 ms of every ~8 ms). At 125 Hz
+/// half a held frame is already more; at a fast refresh it keeps a
+/// Formula that ran every refresh at 125 Hz at that rate or faster.
+pub const RACED_FLOOR_US: u32 = DEFAULT_CYCLE_US - BEAM_SLACK_US;
+
+/// The panel's pacing at one measured row-pair time (µs; 0: the scan
+/// can't be read): the absolute times the beam, the racer and the pacer
+/// use, derived so that at [`DEFAULT_ROW_US`] each equals the constant it
+/// replaced (`pacing_equals_todays_constants_at_the_default_timing`).
+///
+/// Times that follow the scan (the reading's error, the split pass's lead,
+/// the catch-up yield) scale with the row time. Times that are the loop's
+/// or the scheduler's own (a wake's lateness, a 1 ms tick, the loop's work
+/// around a frame: [`BEAM_SLACK_US`], [`BEAM_LATE_ROOM_US`],
+/// [`SECOND_ROOM_US`], [`BURST_SLACK_US`], [`POST_US`]) do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pacing {
+    row_us: u32,
+}
+
+impl Pacing {
+    pub const fn new(row_us: u32) -> Self {
+        Pacing { row_us }
+    }
+
+    pub const fn row_us(&self) -> u32 {
+        self.row_us
+    }
+
+    pub const fn cycle_us(&self) -> u32 {
+        self.row_us * PAIRS as u32
+    }
+
+    /// `v` (µs at the default timing) at this row time, to the nearest µs:
+    /// exactly `v` at [`DEFAULT_ROW_US`].
+    const fn scaled(&self, v: u32) -> u32 {
+        ((v as u64 * self.row_us as u64 + DEFAULT_ROW_US as u64 / 2) / DEFAULT_ROW_US as u64) as u32
+    }
+
+    /// The scan reading's error ([`READ_ERROR_US`] at the default, at
+    /// least [`READ_ERROR_MIN_US`]).
+    pub const fn read_error_us(&self) -> u32 {
+        let e = self.scaled(READ_ERROR_US);
+        if e < READ_ERROR_MIN_US {
+            READ_ERROR_MIN_US
+        } else {
+            e
+        }
+    }
+
+    /// What a raced pair's write is allowed in the beam's plan: 180 µs
+    /// (330 tinted) at the default, 129 (279) at 250 Hz.
+    pub const fn race_write_us(&self, tinted: bool) -> u32 {
+        let base = if tinted { RACE_WRITE_BASE_TINTED_US } else { RACE_WRITE_BASE_US };
+        base + self.read_error_us()
+    }
+
+    /// What a blit's pair write is allowed in the GIF pacer's plan: 300 µs
+    /// (450 tinted) at the default, 249 (399) at 250 Hz, 249 at 425 Hz
+    /// (where 300 left a full frame no target at all).
+    pub const fn blit_write_us(&self, tinted: bool) -> u32 {
+        let base = if tinted { BLIT_WRITE_BASE_TINTED_US } else { BLIT_WRITE_BASE_US };
+        base + self.read_error_us()
+    }
+
+    /// The split blit's bottom-pass lead ([`SPLIT_LEAD_US`] at the
+    /// default).
+    pub const fn split_lead_us(&self) -> u32 {
+        self.scaled(SPLIT_LEAD_US)
+    }
+
+    /// The loop's catch-up yield ([`CATCHUP_SLEEP_US`] at the default; an
+    /// eighth of a refresh). 1 ms with no scan.
+    pub const fn catchup_sleep_us(&self) -> u32 {
+        if self.row_us == 0 {
+            CATCHUP_SLEEP_US
+        } else {
+            self.scaled(CATCHUP_SLEEP_US)
+        }
+    }
+
+    /// A fast refresh: one too short to hold a second pass's room
+    /// ([`SECOND_ROOM_US`]), a late wake ([`BURST_SLACK_US`]) and the
+    /// lightest frame's rows (16 full-pair writes of ~74 µs): under ~6.2
+    /// ms, so 212, 250, 326 and 425 Hz; not 125 or 137 Hz. At a fast
+    /// refresh raced frames have no [`Split::Second`] and may be held any
+    /// whole number of refreshes ([`beam_unit`], `fx_psi::Governor`).
+    pub const fn fast(&self) -> bool {
+        self.row_us > 0 && self.cycle_us() < SECOND_ROOM_US + BURST_SLACK_US + PAIRS as u32 * 74
+    }
+}
 
 /// Kept from a frame's deadline for what follows a synchronised blit's
 /// last wait: the last pair's write (up to 450 µs tinted) and the loop's
@@ -222,6 +357,11 @@ impl Pacer {
         self.target
     }
 
+    /// The clock (µs, wrapping) when the refresh this blit is for starts.
+    pub fn shown_at(&self) -> u32 {
+        self.clock.at(self.clock.slot(self.target, 0))
+    }
+
     /// The same blit's next refresh: for the bottom half of a frame whose
     /// top half this pacer placed (the panel lights rows `r` and `r + 16`
     /// together, so a frame shown whole changes the time each row is lit
@@ -262,11 +402,18 @@ impl Pacer {
 ///
 /// Pair `k`'s window is `[(T - 1) C + (k + 1) R, T C + k R)`: one refresh
 /// less a pair long, sliding a pair (`R`) down per pair. A render whose
-/// first pair is drawn `F` µs after its start `s` and its last `E` µs after
-/// fits every window (its pairs between at most a pair's scan apart) when
-/// `s` is in `[T C - E, T C - F - w]` (`w` a pair's write), and
-/// [`Beam::plan`] aims at the middle of
-/// [`BEAM_LATE_ROOM_US`] inside its late edge. The player's next frame is timed to come back there
+/// pair `k` is ready `d_k` µs after its start `s` writes it in its window
+/// when `s + d_k` is in it, less a write `w`: with `g_k = d_k - k R`, how
+/// far the pair lags a line drawn at the scan's pace ([`Lags`]), every
+/// pair fits when `s` is in `[T C - e, T C - max g - w]`, `e = min g + 15 R`
+/// (the general window). Rows drawn at least as fast as the scan (`d_k`
+/// from `F` to `E`, `E - F <= 15 R`) give `[T C - E, T C - F - w]`: the
+/// start just before `T`. Slower rows give `[T C - F - 15 R, T C - (E - 15
+/// R) - w]`: the start right behind the scan, caught only at the last
+/// pair, the whole frame still in refresh `T` — up to `E - F` of about `2
+/// C - 2 R - w`, less what an uneven pace takes (`Racer::fits`).
+/// [`Beam::plan`] aims three quarters of the window, at most
+/// [`BEAM_LATE_ROOM_US`], inside its late edge. The player's next frame is timed to come back there
 /// ([`beam_delay_us`]), so in steady play a frame neither waits nor is
 /// late; a pair that would still come early waits for its window
 /// ([`Beam::wait`]), and one past it is written anyway and counted
@@ -320,10 +467,54 @@ pub struct BeamPlan {
     pub retarget: bool,
 }
 
+/// How a raced frame's pairs lag the scan's pace (µs): pair `k` ready `d_k`
+/// after the frame's start lags `g_k = d_k - k R`; `hi` the most and `lo`
+/// the least over its pairs. The start window is `[T C - (lo + 15 R),
+/// T C - hi - w]` ([`Beam`]), so the frame can be raced (without its
+/// pairs waiting on one another) while `hi - lo <= 15 R - w`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lags {
+    pub lo: i32,
+    pub hi: i32,
+}
+
+impl Lags {
+    /// Pairs at an even pace, the first ready `first_us` after the start and
+    /// the last `last_us` after (no sooner than the first).
+    pub fn even(row_us: u32, first_us: u32, last_us: u32) -> Lags {
+        let f = first_us.min(i32::MAX as u32) as i32;
+        let e = last_us.max(first_us).min(i32::MAX as u32) as i32;
+        let g15 = e.saturating_sub((15 * row_us).min(i32::MAX as u32) as i32);
+        Lags { lo: f.min(g15), hi: f.max(g15) }
+    }
+
+    /// The pairs lag more as the frame goes on (its last pair more than
+    /// its first): rows slower than the scan.
+    pub fn slow(row_us: u32, first_us: u32, last_us: u32) -> bool {
+        last_us.saturating_sub(first_us) > 15 * row_us
+    }
+
+    /// The window's leads on `T`'s start (µs): the early edge (`lo + 15
+    /// R`, the pair that lags least just after the scan leaves it; never
+    /// under `hi`) and the late edge less the write (`hi`).
+    fn leads(&self, row_us: u32) -> (i64, i64) {
+        let hi = i64::from(self.hi);
+        ((i64::from(self.lo) + 15 * i64::from(row_us)).max(hi), hi)
+    }
+
+    /// The start window's width after a write of `w` (µs; negative: no
+    /// start fits every pair without some waiting on others).
+    pub fn room(&self, row_us: u32, w: u32) -> i64 {
+        let (e, hi) = self.leads(row_us);
+        e - hi - i64::from(w)
+    }
+}
+
 impl Beam {
     /// Plan a frame whose drawing starts at reading `now`, its first pair
     /// expected drawn `first_us` later and its last `last_us` later (the
-    /// writes between included), each write at most `write_us`, keeping `margin` from every slot.
+    /// writes between included) at an even pace ([`Lags::even`]), each
+    /// write at most `write_us`, keeping `margin` from every slot.
     ///
     /// `spare_refresh`: the frame has a refresh to spare (it is held for two
     /// or more): a start past the late edge moves to the next refresh and
@@ -337,17 +528,31 @@ impl Beam {
         margin: u32,
         spare_refresh: bool,
     ) -> BeamPlan {
+        Self::plan_lags(row_us, now, Lags::even(row_us, first_us, last_us), write_us, margin, spare_refresh)
+    }
+
+    /// [`Beam::plan`] for pairs that lag the scan's pace by `lags` (the
+    /// general window: [`Beam`]). For rows at least as fast as the scan
+    /// the same window as before fast refresh (`[T C - E, T C - F - w]`).
+    pub fn plan_lags(
+        row_us: u32,
+        now: Reading,
+        lags: Lags,
+        write_us: u32,
+        margin: u32,
+        spare_refresh: bool,
+    ) -> BeamPlan {
         let clock = Clock::new(row_us, now);
         let c = clock.cycle() as i64;
         let u = i64::from(now.pos);
-        let e = i64::from(last_us.max(first_us));
+        let (e, hi) = lags.leads(row_us);
         let w = i64::from(write_us) + 2 * i64::from(margin);
         // The window for the start, as leads on T's start: from `e` (the
-        // last pair just after the scan leaves it) to `first + w` (the
-        // first pair written just before the scan comes back to it).
-        // Aimed `late_share` of it from its late edge: a start comes late
-        // more than early, and an early one only waits.
-        let late_lead = i64::from(first_us) + w;
+        // pair that lags least just after the scan leaves it) to `hi + w`
+        // (the pair that lags most written just before the scan comes
+        // back to it). Aimed `late_share` of it from its late edge: a
+        // start comes late more than early, and an early one only waits.
+        let late_lead = hi + w;
         let room = (e - late_lead).max(0);
         let late_room = late_share(room);
         let lead = late_lead + late_room;
@@ -396,6 +601,12 @@ impl Beam {
     /// The refresh the frame is first shown by, counted on the clock.
     pub fn target(&self) -> u32 {
         self.target
+    }
+
+    /// The clock (µs, wrapping) when the refresh the frame is first shown
+    /// by starts.
+    pub fn shown_at(&self) -> u32 {
+        self.clock.at(self.clock.slot(self.target, 0))
     }
 
     /// The same frame's next refresh: its bottom half's windows when the
@@ -494,9 +705,15 @@ pub const BURST_SLACK_US: u32 = 1_500;
 /// drawn `last_us` after its rows start and the loop's work before its
 /// rows `pre_us`, leaves room for the second pass before the next frame
 /// ([`Split::Second`]). Never for rows longer than a refresh: the pass
-/// could not meet `T + 1`.
+/// could not meet `T + 1`. Never at a fast refresh ([`Pacing::fast`]: one
+/// too short for the pass's own room, a late wake and the lightest rows):
+/// there frames held two refreshes or more go whole ([`Split::Heavy`]);
+/// [`Split::Carry`] (every refresh) and the GIF split stay.
 pub fn second_room(frames: u32, last_us: u32, pre_us: u32, cycle_us: u32) -> bool {
-    frames >= 2 && last_us <= cycle_us && (frames - 1) * cycle_us >= last_us + pre_us + SECOND_ROOM_US
+    frames >= 2
+        && last_us <= cycle_us
+        && (frames - 1) * cycle_us >= last_us + pre_us + SECOND_ROOM_US
+        && !Pacing::new(cycle_us / PAIRS as u32).fast()
 }
 
 /// The split for a raced frame held `frames` refreshes of `cycle_us`
@@ -666,10 +883,28 @@ impl SplitRace {
 /// start brings the next one forward, an early one puts it back), so the
 /// frames lock onto the scan whatever the clocks' drift and the wake's
 /// lateness. The error counted is at most half a refresh either way.
+///
+/// A frame moved to the next refresh ([`BeamPlan::retarget`]) at a fast
+/// refresh comes as [`moved_err`]: it waited for its aim in the refresh
+/// after the one it was planned for, so the next frame comes `frames`
+/// refreshes after that, in full (a refresh less its error later than
+/// otherwise), not half an error sooner.
 pub fn beam_delay_us(frames: u32, cycle_us: u32, err: i32) -> u32 {
-    let half = (cycle_us / 2) as i32;
+    let c = cycle_us as i32;
+    if (-3 * c..=-5 * c / 2).contains(&err) {
+        let late = err + 3 * c;
+        return (frames.max(1) * cycle_us).saturating_add_signed(c - late);
+    }
+    let half = c / 2;
     let fix = err.clamp(-half, half) / 2;
     (frames.max(1) * cycle_us).saturating_add_signed(-fix)
+}
+
+/// A moved frame's error for [`beam_delay_us`] (its error, late, against
+/// the refresh it was planned for, `0..=C/2`, less three refreshes: a
+/// planned frame's error is never more than a refresh early).
+pub fn moved_err(err: i32, cycle_us: u32) -> i32 {
+    err - 3 * cycle_us as i32
 }
 
 /// The frames a raced Formula's frame grid holds each picture for: the
@@ -682,6 +917,88 @@ pub fn beam_frames(grid_us: u32, cycle_us: u32) -> u32 {
         n *= 2;
     }
     n
+}
+
+/// The frame time `smooth` (and `fps 100`, its old spelling) asks, µs:
+/// every refresh, at any refresh.
+pub const SMOOTH_GRID_US: u32 = 10_000;
+
+/// The most refreshes a raced picture is held for.
+pub const MAX_HOLD: u32 = 64;
+
+/// The holds a raced Formula's frames may take on a refresh of `cycle_us`
+/// for the frame time it asked (`grid_us`): from `unit` (its rate) to
+/// `max` (the governor's slowest), and whether any whole number between
+/// is one (`fine`) or only `unit` times 1, 2, 4, 8 (as before fast refresh).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holds {
+    pub unit: u32,
+    pub max: u32,
+    pub cycle: u32,
+    pub fine: bool,
+}
+
+/// [`Holds`] for a frame time asked of `grid_us` on a refresh of
+/// `cycle_us`.
+///
+/// At a refresh that is not fast ([`Pacing::fast`]: the default 125 Hz,
+/// 137 Hz and the slow ones) exactly as before: [`beam_frames`] times 1,
+/// 2, 4 or 8. At a fast refresh what a Formula asks keeps the frame rate
+/// it has at the default timing:
+/// - `smooth` means every refresh: 250 frames a second at 250 Hz for a
+///   light one. `fps 100` compiles to the same program (the language
+///   defines it as the old spelling of `smooth`, "every refresh of the
+///   panel": the same 10 ms frame time in the compiled file, nothing tells
+///   them apart), so it is every refresh too: [`SMOOTH_GRID_US`];
+/// - any other rate asked keeps the frame rate it has at the default
+///   timing, never more: the fewest refreshes lasting at least its 125 Hz
+///   frame time (one default refresh for a path's fps 63-99, every 2nd for
+///   the default 50 fps, every 4th for `fps 25`) less a quarter refresh.
+///   A path's fps 70 every 2nd refresh at 250 Hz (125.5, as at 125 Hz),
+///   the default 50 fps every 4th (62.7), `fps 25` every 8th; at 212 Hz
+///   every 2nd and 4th, at 425 Hz every 4th and 7th;
+/// - any whole number of refreshes up to the default timing's slowest
+///   frame time (8 of its holds), at most [`MAX_HOLD`].
+pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
+    let p = Pacing::new(cycle_us / PAIRS as u32);
+    if !p.fast() {
+        let unit = beam_frames(grid_us, cycle_us);
+        return Holds { unit, max: unit << 3, cycle: cycle_us, fine: false };
+    }
+    let n = beam_frames(grid_us, DEFAULT_CYCLE_US);
+    let unit = if grid_us <= SMOOTH_GRID_US {
+        1
+    } else {
+        (n * DEFAULT_CYCLE_US - cycle_us / 4).div_ceil(cycle_us).clamp(1, MAX_HOLD)
+    };
+    let max = ((n << 3) * DEFAULT_CYCLE_US + cycle_us / 2) / cycle_us;
+    Holds { unit, max: max.clamp(unit, MAX_HOLD), cycle: cycle_us, fine: true }
+}
+
+/// The fewest refreshes of `cycle_us` a Formula's frame of `avg_us` (drawn
+/// whole, its writes counted) needs when it is blitted paced instead of
+/// raced: its time, a wait of up to a refresh for the scan to pass its
+/// pairs, and the loop's work around it ([`BEAM_SLACK_US`]) and after the
+/// blit ([`POST_US`]).
+pub fn blit_hold(avg_us: u32, cycle_us: u32) -> u32 {
+    (avg_us + cycle_us + BEAM_SLACK_US + POST_US).div_ceil(cycle_us.max(1))
+}
+
+/// What a raced frame held for `frame_us` (render and writes, µs) may take
+/// on a refresh of `cycle_us`: a refresh less [`BEAM_SLACK_US`] when every
+/// refresh is a frame; held longer, half the frame but at least
+/// [`RACED_FLOOR_US`] (today's every-refresh budget at 125 Hz), and never
+/// more than the frame less the slack: `min(F - slack, max(6.5 ms, F / 2))`.
+/// At a refresh of 6.5 ms or more (the default, 137 Hz, the slow ones)
+/// that is exactly the old rule (the refresh less 1.5 ms, else half the
+/// frame); at 250 Hz a frame held two refreshes may take 6.5 ms of 8, as a
+/// frame every refresh may at 125 Hz.
+pub fn raced_budget_us(frame_us: u32, cycle_us: u32) -> u32 {
+    if frame_us <= cycle_us {
+        cycle_us.saturating_sub(BEAM_SLACK_US)
+    } else {
+        frame_us.saturating_sub(BEAM_SLACK_US).min(RACED_FLOOR_US.max(frame_us / 2))
+    }
 }
 
 /// A blit checked afterwards: the scan read before and after each pair's
@@ -883,6 +1200,101 @@ mod tests {
     }
 
     /// Starfield-like (beam-c on a test board): a 1.5 ms draw stage ±0.6 ms,
+    /// `Beam::plan` as it was before fast refresh (1.1.0-beta.5), frozen:
+    /// the start window `[T C - E, T C - F - w]` whatever the rows' pace.
+    fn plan_before_fast_refresh(row_us: u32, now: Reading, first_us: u32, last_us: u32, write_us: u32, margin: u32, spare: bool) -> (u32, i32, u32, u32, bool) {
+        let c = i64::from(row_us * PAIRS as u32);
+        let u = i64::from(now.pos);
+        let e = i64::from(last_us.max(first_us));
+        let w = i64::from(write_us) + 2 * i64::from(margin);
+        let late_lead = i64::from(first_us) + w;
+        let room = (e - late_lead).max(0);
+        let late_room = late_share(room);
+        let lead = late_lead + late_room;
+        let mut target = ((u + lead + c / 2) / c).max(1);
+        let err = u + lead - target * c;
+        let late_by = (err - late_room).max(0) as u32;
+        let retarget = late_by > 0 && spare;
+        let wait_us = if retarget {
+            target += 1;
+            (c - err).max(0) as u32
+        } else {
+            (-err - (room - late_room)).max(0) as u32
+        };
+        (target as u32, err as i32, wait_us, late_by, retarget)
+    }
+
+    /// At the default timing every plan for rows at least as fast as the
+    /// scan (`E - F <= 15 R`: every frame held one refresh, ~6.5 ms at
+    /// most, and every held one up to 7.5 ms of rows) is exactly what it
+    /// was: target, error, wait, lateness and retarget, from every scan
+    /// position, for every first and last pair's time and write allowance.
+    /// (Only frames whose rows are slower than the scan plan differently:
+    /// they used to start just before `T` and be overtaken by the scan.)
+    #[test]
+    fn plans_at_the_default_timing_are_todays_for_rows_as_fast_as_the_scan() {
+        let r = DEFAULT_ROW_US;
+        let mut n = 0;
+        for pos in (0..r * 16).step_by(37) {
+            for first in [0, 60, 189, 250, 480, 900, 2_000] {
+                for last in (first..first + 15 * r + 1).step_by(211).chain([first + 15 * r]) {
+                    for (write, spare) in [(180, false), (180, true), (330, false), (330, true), (80, false)] {
+                        let now = Reading { pos, at: 1_000_000 + pos };
+                        let p = Beam::plan(r, now, first, last, write, 30, spare);
+                        let got = (p.beam.target(), p.err, p.wait_us, p.late_by, p.retarget);
+                        assert_eq!(got, plan_before_fast_refresh(r, now, first, last, write, 30, spare), "pos {pos} first {first} last {last} write {write}");
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert!(n > 100_000, "{n}");
+    }
+
+    /// Rows slower than the scan (a frame held two refreshes or more whose
+    /// rows take longer than ~15 pairs' slots): the old plan started them
+    /// just before `T` and the scan overtook the bottom pairs; the general
+    /// window starts them behind the scan, caught only at the last pair.
+    /// At 125, 212, 250 and 425 Hz, rows from 15 slots up to the limit
+    /// less an eighth of a refresh, from every phase: none late, and the
+    /// old plan late for most.
+    #[test]
+    fn slow_rows_start_behind_the_scan_and_are_never_overtaken() {
+        for r in [499u32, 294, 249, 147] {
+            let c = r * PAIRS as u32;
+            let w = Pacing::new(r).race_write_us(false);
+            let limit = 30 * r - w - 60 - c / 8;
+            for rows in (15 * r + 50..limit).step_by(97) {
+                let first = 300;
+                let last = first + rows;
+                let (mut late_new, mut late_old) = (0, 0);
+                for p0 in (0..c).step_by(53) {
+                    let read = |t: u32| Reading { pos: (p0 + t) % c, at: t };
+                    let new = Beam::plan(r, read(0), first, last, w, 30, true);
+                    let old = plan_before_fast_refresh(r, read(0), first, last, w, 30, true);
+                    let old_beam = Beam { clock: Clock::new(r, read(0)), target: old.0, margin: 30 };
+                    for (beam, wait, late) in [(new.beam, new.wait_us, &mut late_new), (old_beam, old.2, &mut late_old)] {
+                        let mut t = wait;
+                        let mut frame_late = false;
+                        for k in 0..PAIRS as u32 {
+                            t = t.max(wait + first + k * (last - first) / 15);
+                            t += beam.wait(k as usize, read(t));
+                            t += 74;
+                            frame_late |= beam.late(k as usize, read(t));
+                        }
+                        *late += u32::from(frame_late);
+                    }
+                }
+                assert_eq!(late_new, 0, "{r} us pairs, rows {rows}: late with the general window");
+                // (The old aim's late room absorbed the first ~1.5 ms past
+                // 15 slots.)
+                if rows > 15 * r + BEAM_LATE_ROOM_US + w + 60 {
+                    assert!(late_old > 0, "{r} us pairs, rows {rows}: the old plan was never late?");
+                }
+            }
+        }
+    }
+
     /// 16 pairs of 50 µs + their writes, a 2.5 ms spike one frame in 40.
     /// Three quarters of the window on the late side: a fifth of the late
     /// frames half of it had (waits instead, harmless); without the spikes
@@ -983,6 +1395,10 @@ mod tests {
         assert_eq!(beam_delay_us(1, 8_000, 0), 8_000);
         assert_eq!(beam_delay_us(2, 8_000, 1_000), 15_500);
         assert_eq!(beam_delay_us(1, 8_000, -100_000), 10_000);
+        // A moved frame (fast refresh): a refresh less its error later.
+        assert_eq!(beam_delay_us(1, 3_984, moved_err(1_000, 3_984)), 3_984 + 2_984);
+        assert_eq!(beam_delay_us(2, 3_984, moved_err(0, 3_984)), 3 * 3_984);
+        assert_eq!(beam_delay_us(2, 3_984, moved_err(1_992, 3_984)), 2 * 3_984 + 1_992);
     }
 
     #[test]
@@ -1248,6 +1664,90 @@ mod tests {
         }
     }
 
+    /// Fast refresh stage 1: every pacing time derived from the measured
+    /// row time equals, at the default timing's 499 µs, the constant it
+    /// replaced (the values frozen here as they were in 1.1.0-beta.5); and
+    /// at 250 Hz (249 µs) and 425 Hz (147 µs) the values the scan needs.
+    #[test]
+    fn pacing_equals_todays_constants_at_the_default_timing() {
+        let p = Pacing::new(DEFAULT_ROW_US);
+        // (name, the constant as it was, derived at 499 µs)
+        let today: [(&str, u32, u32); 9] = [
+            ("racer WRITE_US", 180, p.race_write_us(false)),
+            ("racer WRITE_US_TINTED", 330, p.race_write_us(true)),
+            ("panel PAIR_WRITE_US", 300, p.blit_write_us(false)),
+            ("panel PAIR_WRITE_US_TINTED", 450, p.blit_write_us(true)),
+            ("scan SPLIT_LEAD_US", 3_000, p.split_lead_us()),
+            ("config CATCHUP_SLEEP", 1_000, p.catchup_sleep_us()),
+            ("fx_psi BEAM_SLACK_US", 1_500, BEAM_SLACK_US),
+            ("fx_psi every-refresh budget at 125 Hz", 6_484, RACED_FLOOR_US),
+            ("refresh at the default", 7_984, p.cycle_us()),
+        ];
+        for (name, was, now) in today {
+            assert_eq!(now, was, "{name}");
+        }
+        assert!(!p.fast(), "the default timing is not a fast refresh");
+        assert_eq!(WRITE_US_OF_RACER, (180, 330));
+        // The absolute ones (software time) are what they were.
+        assert_eq!((BEAM_LATE_ROOM_US, SECOND_ROOM_US, BURST_SLACK_US, POST_US), (1_500, 3_500, 1_500, 1_000));
+        // 250 Hz: 249 µs a pair, 3,984 a refresh.
+        let f = Pacing::new(249);
+        assert_eq!(
+            (f.race_write_us(false), f.race_write_us(true), f.blit_write_us(false), f.blit_write_us(true)),
+            (129, 279, 249, 399)
+        );
+        assert_eq!((f.split_lead_us(), f.catchup_sleep_us(), f.read_error_us()), (1_497, 499, 51));
+        assert!(f.fast());
+        // 425 Hz: a full frame's blit plans again (300 µs a pair could not:
+        // 16 writes chasing the scan need w ≤ (30 R - 2 m) / 16, 271 µs);
+        // the reading's error at its floor, 51 µs (20 MHz).
+        let q = Pacing::new(147);
+        assert_eq!((q.read_error_us(), q.blit_write_us(false), q.race_write_us(false)), (51, 249, 129));
+        assert!(16 * q.blit_write_us(false) <= 30 * 147 - 60);
+        assert!(Pacer::plan(147, Reading { pos: 5 * 147, at: 0 }, 0xFFFF, q.blit_write_us(false), 30, 1 << 20).is_some());
+        assert!(Pacer::plan(147, Reading { pos: 5 * 147, at: 0 }, 0xFFFF, 300, 30, 1 << 20).is_none(), "today's at 425 Hz");
+        // Which refreshes are fast: 212, 250, 326, 425 Hz; not 137 or 125
+        // (nor the slow 68.8 / 72.3 Hz timings, nor no scan).
+        for (row, fast) in [(294, true), (249, true), (192, true), (147, true), (454, false), (499, false), (907, false), (0, false)] {
+            assert_eq!(Pacing::new(row).fast(), fast, "{row}");
+        }
+    }
+
+    /// The racer's write allowance at the default timing, as it was.
+    const WRITE_US_OF_RACER: (u32, u32) = (crate::racer::WRITE_US, crate::racer::WRITE_US_TINTED);
+
+    /// At a fast refresh only `smooth` (and `fps 100`, the same program)
+    /// is every refresh; any other rate asked keeps its 125 Hz frame rate
+    /// at most: a path's fps 70 (14 ms) every 2nd refresh at 250 Hz, not
+    /// every one.
+    #[test]
+    fn a_rate_asked_keeps_its_default_frame_rate_at_a_fast_refresh() {
+        for (cycle, grid_ms, unit) in [
+            (3_984, 10, 1),
+            (3_984, 12, 2),
+            (3_984, 14, 2),
+            (3_984, 15, 2),
+            (3_984, 16, 4),
+            (3_984, 20, 4),
+            (3_984, 40, 8),
+            (4_704, 10, 1),
+            (4_704, 14, 2),
+            (4_704, 20, 4),
+            (2_352, 10, 1),
+            (2_352, 14, 4),
+            (2_352, 20, 7),
+        ] {
+            let h = beam_holds(grid_ms * 1000, cycle);
+            assert!(h.fine);
+            assert_eq!(h.unit, unit, "{grid_ms} ms on {cycle} us refreshes");
+            if grid_ms > 10 {
+                // Never faster than at the default timing.
+                let today = beam_frames(grid_ms * 1000, DEFAULT_CYCLE_US) * DEFAULT_CYCLE_US;
+                assert!(h.unit * cycle >= today - cycle / 4, "{grid_ms} ms on {cycle}: {} us frames against {today}", h.unit * cycle);
+            }
+        }
+    }
+
     #[test]
     fn the_split_follows_the_hold_and_the_room_for_a_second_pass() {
         let c = 7_984;
@@ -1262,6 +1762,15 @@ mod tests {
         assert!(second_room(4, 7_000, 2_000, c));
         assert!(!second_room(4, c + 1, 0, c), "rows over a refresh: the pass can't meet T + 1");
         assert!(!second_room(1, 0, 0, c));
+        // A fast refresh: no second pass whatever the room (250 Hz: frames
+        // held 2-8 of light rows; 212 Hz; 425 Hz), and 137 Hz keeps it.
+        for (row, frames) in [(249, 2), (249, 8), (294, 4), (147, 16)] {
+            assert!(!second_room(frames, 1_200, 200, row * PAIRS as u32), "{row} {frames}");
+        }
+        assert!(second_room(2, 1_200, 200, 454 * PAIRS as u32), "137 Hz");
+        // (Carry, every refresh, stays.)
+        assert_eq!(race_split(true, 1, false, 3_984), Split::Carry);
+        assert_eq!(race_split(true, 2, false, 3_984), Split::Heavy);
     }
 
     #[test]

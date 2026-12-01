@@ -12,7 +12,7 @@ use esp_idf_sys::hub75;
 use opendmd_core::canvas::{Canvas, DirtyMap, Rgb, HEIGHT, WIDTH};
 use opendmd_core::look::{tint, Glow, GlowLevel, Look, GLOW_STEP};
 use opendmd_core::panel_timing::PanelTiming;
-use opendmd_core::scan::{Budget, Judge, Pacer, Reading, SPLIT_LEAD_US};
+use opendmd_core::scan::{Budget, Judge, Pacer, Pacing, Reading};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -212,16 +212,28 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
 /// `display.pre_start`: `{n, us, mean_us, max_us, spikes}` — a raced frame's
 /// time from the loop's wake to its start (the loop's work, the tick, the
 /// frame's steps and draw stage), since boot; `spikes` those over their
-/// running mean by more than 300 µs.
+/// running mean by more than 300 µs; `loop` and `frame` the same split at
+/// the tick's start (`{mean_us, spikes}`: the loop's own work before the
+/// tick, and the tick to the rows).
 pub fn pre_start_json() -> String {
     let n = beam::PRE_N.load(Relaxed);
     let sum = beam::PRE_SUM.load(Relaxed);
     format!(
-        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{}}}"#,
+        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{},"loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}}}"#,
         sum.checked_div(n).unwrap_or(0),
         beam::PRE_MAX.load(Relaxed),
-        beam::PRE_SPIKES.load(Relaxed)
+        beam::PRE_SPIKES.load(Relaxed),
+        beam::PRE_LOOP.mean.load(Relaxed),
+        beam::PRE_LOOP.spikes.load(Relaxed),
+        beam::PRE_FRAME.mean.load(Relaxed),
+        beam::PRE_FRAME.spikes.load(Relaxed),
     )
+}
+
+/// The display loop's tick begins now (`display.pre_start` `loop` and
+/// `frame`: the time before a raced frame's rows split at it).
+pub fn note_tick(at_us: u32) {
+    beam::TICK_AT.store(at_us, Relaxed);
 }
 
 /// `scan.beam` alone (psi-probe's play lines).
@@ -231,14 +243,15 @@ pub fn beam_json() -> String {
 }
 
 /// The longest one row pair's write may take (µs, 240 MHz), untinted and
-/// through the tint's staging rows: what the pacer allows each pair
-/// before the scan reaches it (`hub75_draw_row_pair` 74 µs measured for a
-/// full pair; spans ~0.68 µs a pixel). `Judge` counts what really happened.
-const PAIR_WRITE_US: u32 = 300;
-const PAIR_WRITE_US_TINTED: u32 = 450;
+/// through the tint's staging rows, and the scan reading's error: what
+/// the pacer allows each pair before the scan reaches it
+/// ([`Pacing::blit_write_us`]: 300 and 450 µs at the default timing; the
+/// reading's part follows the row time, so 249 at 250 Hz and at 425,
+/// where 300 found no target for a full frame). `Judge` counts what really
+/// happened.
 /// Keep this far (µs of scan) from a pair's slot while writing it. The
-/// scan reading's own error (up to ~102 µs, see `hub75_scan_pos`) is
-/// absorbed by [`PAIR_WRITE_US`]'s slack, not by this.
+/// scan reading's own error (up to ~102 µs at 10 MHz, see
+/// `hub75_scan_pos`) is absorbed by the write's allowance, not by this.
 const SYNC_MARGIN_US: u32 = 30;
 /// A wait longer than this sleeps a tick (`vTaskDelay(1)`: until the next
 /// 1 ms tick, so 0-1 ms) and looks again; shorter ones spin on the scan
@@ -355,7 +368,10 @@ impl Panel {
             begin: beam::begin,
             start: beam::start,
             pair: beam::pair,
+            pair_lags: beam::pair_lags,
             end: beam::end,
+            fits: beam::fits,
+            scan_pos: beam::scan_pos,
         }));
     }
 
@@ -902,7 +918,14 @@ fn push(
     let scan = sync.row_us > 0;
     // What is left of the budget now (a glow step may have spent some).
     let spent = now_us().wrapping_sub(start);
+    // A Formula's frame the racer sent here (the scan would have overtaken
+    // it): whole, as raced frames that slow are, its refresh noted; and
+    // never written unpaced for want of time: waiting up to two refreshes
+    // more for the scan makes it (and the next frame) late, a lower frame
+    // rate, never a seam (the spare at 250 Hz: 1-2 gave up a minute).
+    let formula_whole = beam::take_blit_whole();
     let fit_us = budget.fit_us().saturating_sub(spent);
+    let fit_us = if formula_whole { fit_us.max(2 * sync.row_us * HALF as u32 + 1) } else { fit_us };
     let plan = if !(scan && sync.on && budget.sync) {
         None
     } else if fit_us > 0 {
@@ -913,15 +936,18 @@ fn push(
         None
     };
     let pacer = plan.map(|(p, _)| p);
+    if let (true, Some(p)) = (formula_whole, &pacer) {
+        beam::shown(p.shown_at());
+    }
     // Split: the top half now (for refresh T), the bottom half paced to
     // T + 1 — if that still ends inside the budget.
     let bottom = pacer
-        .filter(|_| sync.split && bottom_rows != 0)
+        .filter(|_| sync.split && bottom_rows != 0 && !formula_whole)
         .and_then(|top| {
             let next = top.next();
             let last = 31 - bottom_rows.leading_zeros() as usize;
             let ends = next.free_at(last).wrapping_sub(now_us());
-            let fits = ends < fit_us.saturating_sub(PAIR_WRITE_US);
+            let fits = ends < fit_us.saturating_sub(Pacing::new(sync.row_us).blit_write_us(false));
             if !fits {
                 counters::UNSPLIT.fetch_add(1, Relaxed);
             }
@@ -954,7 +980,7 @@ fn push(
         let t = now_us();
         let first_bottom = bottom_rows.trailing_zeros() as usize;
         let last = 31 - bottom_rows.leading_zeros() as usize;
-        let lead = next.free_at(last).wrapping_sub(SPLIT_LEAD_US);
+        let lead = next.free_at(last).wrapping_sub(Pacing::new(sync.row_us).split_lead_us());
         let from = if lead.wrapping_sub(next.free_at(first_bottom)) < u32::MAX / 2 {
             lead
         } else {
@@ -1093,11 +1119,7 @@ fn now_us() -> u32 {
 #[inline(never)]
 fn pace_plan(pairs: u32, tinted: bool, row_us: u32, budget_us: u32) -> Option<(Pacer, u32)> {
     let now = read_scan()?;
-    let write_us = if tinted {
-        PAIR_WRITE_US_TINTED
-    } else {
-        PAIR_WRITE_US
-    };
+    let write_us = Pacing::new(row_us).blit_write_us(tinted);
     let plan = Pacer::plan(row_us, now, pairs, write_us, SYNC_MARGIN_US, budget_us);
     if plan.is_none() {
         counters::GAVE_UP.fetch_add(1, Relaxed);
@@ -1271,6 +1293,26 @@ mod beam {
     /// A stretch: this much over the running mean.
     pub(super) const PRE_SPIKE_US: u32 = 300;
 
+    /// The display loop's tick began (µs clock): `start` splits the time
+    /// before a raced frame's rows at it.
+    pub(super) static TICK_AT: AtomicU32 = AtomicU32::new(0);
+    /// A part of that time: running mean (µs, 1/16) and spikes (over the
+    /// mean by more than [`PRE_SPIKE_US`]).
+    pub(super) struct Part {
+        pub(super) mean: AtomicU32,
+        pub(super) spikes: AtomicU32,
+    }
+    pub(super) static PRE_LOOP: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+    pub(super) static PRE_FRAME: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+
+    fn note_part(p: &Part, us: u32) {
+        let mean = p.mean.load(Relaxed);
+        if mean > 0 && us > mean + PRE_SPIKE_US {
+            p.spikes.fetch_add(1, Relaxed);
+        }
+        p.mean.store(if mean == 0 { us } else { mean - mean / 16 + us / 16 }, Relaxed);
+    }
+
     /// One more start `pre` µs after its wake; the running mean.
     fn note_pre(pre: u32) -> u32 {
         let mean = PRE_MEAN.load(Relaxed);
@@ -1294,14 +1336,24 @@ mod beam {
     /// `fx_psi::BeamHooks::start`: the rows start (the frame's steps and
     /// draw stage done): the race planned from here, so a heavy draw stage
     /// (Starfield's 192 lines) is not the first pair's time.
-    pub(super) fn start(est_us: u32, frames: u32) {
+    pub(super) fn start(est_us: u32, frames: u32) -> bool {
         // From the loop's wake to here: its work before the tick, the
         // tick, the frame's steps and draw stage (what moves the start;
         // the next frame's too, which the second pass must leave room for).
-        let pre = now_us().wrapping_sub(crate::wake::woke_at_us());
+        let now = now_us();
+        let woke = crate::wake::woke_at_us();
+        let pre = now.wrapping_sub(woke);
         let mean = if pre < 1_000_000 { note_pre(pre) } else { PRE_MEAN.load(Relaxed) };
+        // Which part a spike is in: the loop's own work before the tick,
+        // or the tick to the rows (the engine, the frame's steps, the draw
+        // stage).
+        let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
+        if loop_us < pre {
+            note_part(&PRE_LOOP, loop_us);
+            note_part(&PRE_FRAME, pre - loop_us);
+        }
         let (r, mut io) = state();
-        r.start(&mut io, est_us, frames, mean);
+        r.start(&mut io, est_us, frames, mean)
     }
 
     /// `fx_psi::BeamHooks::pair` (`opendmd_core::racer::Racer::pair`,
@@ -1312,6 +1364,17 @@ mod beam {
     pub(super) fn pair(p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
         let (r, mut io) = state();
         r.pair(&mut io, p, bytes, dirty);
+    }
+
+    /// `fx_psi::BeamHooks::pair_lags` (`Racer::pair_lags`): [`pair`] for a
+    /// frame whose rows may be slower than the scan, its pairs' lags noted.
+    /// In flash: IRAM has no room for a second copy, and such frames come
+    /// at a fast refresh only (`Racer::start`); `pair` stays the code it
+    /// was before fast refresh.
+    #[inline(never)]
+    pub(super) fn pair_lags(p: usize, bytes: &[u8], dirty: &mut DirtyMap) {
+        let (r, mut io) = state();
+        r.pair_lags(&mut io, p, bytes, dirty);
     }
 
     /// The second pass's bursts due now ([`Racer::pass_step`]); µs to the
@@ -1339,9 +1402,33 @@ mod beam {
         state().0.whole_next(n);
     }
 
+    /// `fx_psi::BeamHooks::fits`: can a frame of `est_us` be raced
+    /// ([`Racer::fits`]; else it goes through the paced blit, held on the
+    /// refresh grid).
+    pub(super) fn fits(est_us: u32, fresh: bool) -> bool {
+        state().0.fits(est_us, fresh)
+    }
+
+    /// `fx_psi::BeamHooks::scan_pos`: the scan's position in its refresh.
+    pub(super) fn scan_pos() -> Option<u32> {
+        read_scan().map(|r| r.pos)
+    }
+
+    /// This blit is a Formula's frame the racer sent through it
+    /// ([`Racer::take_blit_whole`]): whole, its refresh noted. Once.
+    pub(super) fn take_blit_whole() -> bool {
+        state().0.take_blit_whole()
+    }
+
+    /// A blitted Formula frame is first shown by the refresh starting at
+    /// `at` ([`Racer::shown`]).
+    pub(super) fn shown(at: u32) {
+        state().0.shown(at);
+    }
+
     /// `fx_psi::BeamHooks::end`: the frame drawn (its second pass, if any,
     /// runs between frames: [`pass_step`]).
-    pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool) {
+    pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool, bool) {
         let (r, mut io) = state();
         r.end(&mut io, bytes, dirty)
     }

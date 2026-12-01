@@ -430,8 +430,17 @@ pub const STILL_SHED_HEAP: usize = 24 * 1024;
 // ---------------------------------------------------------------------------
 /// Nothing to draw yet: back off briefly rather than spinning the CPU.
 pub const IDLE_SLEEP: Duration = Duration::from_millis(5);
-/// A frame whose deadline has already passed: yield the tick, don't skid.
-pub const CATCHUP_SLEEP: Duration = Duration::from_millis(1);
+/// A frame whose deadline has already passed: yield, don't skid. 1 ms at
+/// the default panel timing, an eighth of a refresh at another
+/// (`opendmd_core::scan::Pacing::catchup_sleep_us`; 1 ms with no scan).
+/// (The S3 preview, double-buffered and not raced, keeps 1 ms.)
+pub fn catchup_sleep() -> Duration {
+    if cfg!(esp32s3) {
+        return Duration::from_millis(1);
+    }
+    let row_us = crate::panel::refresh_us() / opendmd_core::scan::PAIRS as u32;
+    Duration::from_micros(u64::from(opendmd_core::scan::Pacing::new(row_us).catchup_sleep_us()))
+}
 /// Nothing playable, or no card: log and retry on this cadence, forever.
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
