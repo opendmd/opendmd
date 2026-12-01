@@ -187,6 +187,11 @@ def stage1_criteria():
     ]:
         lines = sw.stage1_checks(run(r125, r250), base)
         check(any(not ok for ok, _ in lines), f"red: stage 1 criteria fail when {what}")
+    # The hold over a play's first 5 s, from the settle's reads.
+    early = [(0.2, None, "being checked"), (0.7, 1, "trial"), (1.2, 2, "being checked in play (the VM's frames)"),
+             (4.9, 2, "in-play"), (5.4, 1, "won")]
+    check(sw.early_holds(early, 5.0) == {1: 1, 2: 2}, "the first 5 s' holds: the reads up to 5 s with a hold")
+    check(sw.early_holds([], 5.0) is None, "no reads: None")
 
 
 def main():

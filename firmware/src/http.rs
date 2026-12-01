@@ -3202,7 +3202,8 @@ fn psi_abi() -> String {
 /// frames are not raced) and the refreshes that is (its tier: 1, 2, 4 …;
 /// 0 not raced), the last formula compile's time, the heap its still cache
 /// holds (B, 0 none), and the JIT: `{"on":true,"bytes":N,"why":"trial"|
-/// "in-play"|"won"}` while a kernel draws its pixel stage, else
+/// "in-play"|"won"}` while a kernel draws its pixel stage (`on` false, why
+/// "being checked in play …", during the in-play check's VM frames), else
 /// `{"on":false,"why":"…"}`, with `trial_us`/`play_us` ([kernel, VM] µs)
 /// once timed; empty otherwise.
 #[cfg(feature = "psi")]
@@ -3240,7 +3241,7 @@ fn jit_json_of(look: bool) -> String {
         // VM] µs, with what they decided (the kernel drawing, or the VM
         // faster); none before.
         let (trial, play) = opendmd_core::fx_psi::jit_figures(usize::from(look));
-        let timed = on || why.starts_with("the VM is faster");
+        let timed = on || why.starts_with("the VM is faster") || why.starts_with("being checked in play");
         let figures = |name: &str, f: [u32; 2]| {
             if timed && f != [0; 2] {
                 format!(r#","{name}":[{},{}]"#, f[0], f[1])

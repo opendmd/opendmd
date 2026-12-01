@@ -239,6 +239,7 @@ def gauges(run):
         "holds": dict(sorted(hist.items())), "stage1": all(x.get("stage1") for x in g),
         "jit_trial": g[-1].get("jit_trial"), "kernel": g[-1].get("kernel"),
         "jit_play": g[-1].get("jit_play"), "jit_why": g[-1].get("jit_why"),
+        "hold_end": g[-1].get("refreshes"),
         # (Not the first reading's: `interval.max` is the longest since the
         # last read, which was before this item started: the switch, a JIT
         # trial's frames off the grid.)
@@ -267,10 +268,26 @@ def gif_rates(run):
     return {p: {"fps": round(n / dt, 2) if dt else None, "seconds": round(dt, 1)} for p, (n, dt) in acc.items()}
 
 
+def early(dev, settle):
+    """The settle's first seconds, read every half second: (s since the
+    play, the refreshes a raced frame is held for, the JIT's `why`) — a
+    Formula's first frames: its trial, the JIT's in-play check, and whether
+    the governor moved its hold meanwhile."""
+    t0, out = time.monotonic(), []
+    while (t := time.monotonic() - t0) < settle:
+        try:
+            f = ((dev.status().get("now_playing") or {}).get("formula") or {})
+            out.append((round(t, 1), f.get("refreshes"), (f.get("jit") or {}).get("why")))
+        except Exception:  # noqa: BLE001 (a missed read: the next one)
+            pass
+        time.sleep(max(0.0, min(0.5, settle - (time.monotonic() - t0))))
+    return out
+
+
 def measure(dev, path, seconds, settle, play=True):
     if play:
         rt.play(dev, path)
-    time.sleep(settle)
+    first = early(dev, settle) if play else (time.sleep(settle) or [])
     r = Run(dev)
     r.sample()
     r.wait(seconds)
@@ -278,7 +295,17 @@ def measure(dev, path, seconds, settle, play=True):
     d["seconds"] = round(r.samples[-1][0] - r.samples[0][0], 1)
     d["gauge"] = gauges(r)
     d["gif_rates"] = gif_rates(r)
+    d["early"] = first
     return d
+
+
+def early_holds(early, upto):
+    """{refreshes: reads} over `early`'s first `upto` s (None: none read)."""
+    hist = {}
+    for t, refr, _ in early:
+        if t <= upto and refr is not None:
+            hist[refr] = hist.get(refr, 0) + 1
+    return dict(sorted(hist.items())) or None
 
 
 def metrics(d, slot_us):
@@ -314,6 +341,10 @@ def metrics(d, slot_us):
         "holds": g["holds"], "lag_lo": g["lag_lo"], "lag_hi": g["lag_hi"],
         "jit_trial": g.get("jit_trial"), "kernel": g.get("kernel"),
         "jit_play": g.get("jit_play"), "jit_why": g.get("jit_why"),
+        # The hold over the play's first 5 s ({refreshes: reads}, read every
+        # half second from the play) and at the run's end.
+        "holds_5s": early_holds(d.get("early") or [], 5.0),
+        "hold_end": g.get("hold_end"),
         # The render split: the pair hook's time a frame (writes, waits for
         # the scan, its bookkeeping) and the rest (the VM or the JIT drawing).
         "hook_us": round(d.get("pair_us", 0) / fr) if fr else None,
@@ -453,7 +484,7 @@ def table(rate, res):
             m["wake_late"], m["heap_free_min"])))
         extra = {k: m[k] for k in ("causes", "late_ms", "split_counters", "holds", "late_holds", "pre_us_mean",
                                    "pre_spikes", "pre_loop_spikes", "pre_frame_spikes", "hook_us", "draw_us",
-                                   "jit_trial", "jit_play", "jit_why", "kernel") if m.get(k)}
+                                   "jit_trial", "jit_play", "jit_why", "kernel", "holds_5s", "hold_end") if m.get(k)}
         if m.get("lag_hi") is not None:
             extra["lags"] = (m.get("lag_lo"), m.get("lag_hi"))
         if extra or m["jit"] is not None:

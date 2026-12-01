@@ -104,6 +104,10 @@ pub struct PsiFx {
     trial_us: u32,
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     trial_kernel: bool,
+    /// This frame was drawn by the VM only to compare it with the kernel
+    /// (a trial's, the in-play check's): the governor not told
+    /// ([`Choice::governs`]).
+    gov_skip: bool,
     /// The formula's bytes' hash ([`jit_key`]): the key the in-play
     /// check remembers a kernel it dropped by.
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -766,9 +770,15 @@ thread_local! {
 static BEAM_US: AtomicU32 = AtomicU32::new(0);
 
 /// Install (or remove) the beam's hooks: the firmware, when the panel's
-/// scan can be read.
+/// scan can be read (`Panel::new`, at boot: a panel timing tried or kept
+/// restarts the device). A new scan, other frame times: the in-play
+/// check's verdicts are forgotten ([`Dropped`]), should it ever be made
+/// again without a restart.
 pub fn set_beam(hooks: Option<BeamHooks>) {
     *BEAM.lock().unwrap() = hooks;
+    if let Ok(mut d) = DROPPED.lock() {
+        *d = Dropped::new();
+    }
     if hooks.is_none() {
         BEAM_US.store(0, Ordering::Relaxed);
     }
@@ -1677,6 +1687,10 @@ impl PsiFx {
         // (A raced trial frame is timed at its end: `beam_end`; so are the
         // in-play check's, raced only.)
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        {
+            self.gov_skip = !Choice::governs(trial, drawn);
+        }
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if trial {
             if clock.is_some() {
                 if hooks.is_some() {
@@ -1684,7 +1698,7 @@ impl PsiFx {
                     // the scan (`beam_end`).
                     (self.trial_us, self.trial_kernel) = (t2.wrapping_sub(t1).max(1), drawn);
                 } else {
-                    self.jit.timed(0, drawn, t2.wrapping_sub(t1), false);
+                    self.jit.timed(0, drawn, t2.wrapping_sub(t1), false, self.prog.rate().is_none());
                 }
             }
         } else if !drawn {
@@ -1700,7 +1714,7 @@ impl PsiFx {
         };
         let us = c().wrapping_sub(t0).wrapping_sub(slow_us).wrapping_add(slow_fair);
         note_render(us);
-        if self.gov.observe(us, grid) {
+        if !std::mem::take(&mut self.gov_skip) && self.gov.observe(us, grid) {
             log::info!(
                 "formula: {} us a frame -> {} ms frames (asked {grid})",
                 self.gov.avg_us(),
@@ -1816,11 +1830,12 @@ impl PsiFx {
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if self.trial_us > 0 {
             let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
-            self.jit.timed(0, self.trial_kernel, us, true);
+            self.jit.timed(0, self.trial_kernel, us, true, self.prog.rate().is_none());
         }
         let unit = crate::scan::beam_frames(grid * 1000, cycle);
         let budget = beam_budget_us(self.gov.beam_frames(unit) * cycle, cycle);
-        if self.gov.note_late(late, budget) {
+        let govern = !std::mem::take(&mut self.gov_skip);
+        if govern && self.gov.note_late(late, budget) {
             log::info!(
                 "formula: over 1 in 1,000 raced frames late near its budget -> every {} refreshes for a while",
                 self.gov.beam_frames(unit)
@@ -1829,7 +1844,7 @@ impl PsiFx {
         if let Some(c) = clock {
             let us = c().wrapping_sub(t0).saturating_sub(waited);
             note_render(us);
-            if self.gov.observe_beam(us, unit * cycle, cycle) {
+            if govern && self.gov.observe_beam(us, unit * cycle, cycle) {
                 log::info!(
                     "formula: {} us a frame raced -> every {} refreshes (asked {grid} ms)",
                     self.gov.avg_us(),
@@ -2422,7 +2437,7 @@ impl FormulaLook {
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         let trial = self.jit.trialing();
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
-        let drawn = match self.jit.kernel_for(1, &self.prog, self.vm_only, 0) {
+        let drawn = match self.jit.kernel_for(1, &self.prog, self.vm_only, 0, false) {
             // (False when the VM drew it: the inputs out of range.)
             Some(k) => k.render(
                 &self.prog,
@@ -2459,7 +2474,7 @@ impl FormulaLook {
             if trial {
                 if let Some(c) = clock {
                     let us = c().wrapping_sub(t_start);
-                    self.jit.timed(1, drawn, us / rows.count_ones().max(1), false);
+                    self.jit.timed(1, drawn, us / rows.count_ones().max(1), false, false);
                 }
             } else if !drawn {
                 self.jit.check(
@@ -2614,43 +2629,68 @@ pub fn raced_trial_us(drawn_us: u32, waited_us: u32) -> u32 {
     drawn_us.saturating_sub(waited_us).max(1)
 }
 
-/// The in-play check: after the trial gives a raced Formula to its kernel,
-/// the frames as they will be played decide again, once. The trial's few
-/// frames sample a raced frame poorly: its time depends on where the code
-/// it runs from flash sits against the rest of the image's in the flash
-/// cache, which moves with any change anywhere (2026-12-01: f1.6 at 50 fps,
-/// its kernel 1,482 to 2,253 µs a frame from one build to another, the
-/// VM's 1,408 to 1,462; a trial of 1,014 against 1,075 drawn whole). So
-/// [`IN_PLAY_VM`] VM frames, then [`IN_PLAY_KERNEL`] kernel frames, each
-/// engine's first [`IN_PLAY_SKIP`] not counted (the cache filling), all
-/// timed as the trial's raced frames are ([`raced_trial_us`]); the kernel
-/// stays only if its mean is at least 5 % under the VM's
-/// ([`kernel_holds`]). The VM's figure is timed again here, not taken
-/// from the trial: the trial keeps each engine's best frame of four, these
-/// are means, and the one pair of figures there is (the spare's f1.6: the
-/// VM 1,075 µs in its trial, 1,612 a frame in play) says a trial's figure
-/// is not a played frame's.
+/// The in-play check: once the trial gives a Formula that can race (an
+/// effect's, not a `rate` one's) to its kernel, its raced frames decide
+/// again, once, however the trial's frames were drawn (a play's first
+/// frames are drawn whole: its transition in, its first frame). The
+/// trial's few frames sample a raced frame poorly: its time depends on
+/// where the code it runs from flash sits against the rest of the image's
+/// in the flash cache, which moves with any change anywhere (2026-12-01:
+/// f1.6 at 50 fps, its kernel 1,482 to 2,253 µs a frame from one build to
+/// another, the VM's 1,408 to 1,462; a trial of 1,014 against 1,075 drawn
+/// whole). So [`IN_PLAY_VM`] raced VM frames, then [`IN_PLAY_KERNEL`]
+/// raced kernel frames, each engine's first [`IN_PLAY_SKIP`] not counted
+/// (the cache filling), all timed as the trial's raced frames are
+/// ([`raced_trial_us`]); the kernel stays only if its median is at least
+/// 5 % under the VM's ([`kernel_holds`]). Medians: one stalled frame (a
+/// 30 ms flash write) must not decide. The VM's figure is timed again
+/// here, not taken from the trial: the trial keeps each engine's best
+/// frame of four, and the one pair of figures there is (the spare's f1.6:
+/// the VM 1,075 µs in its trial, 1,612 a frame in play) says a trial's
+/// figure is not a played frame's. Frames drawn whole meanwhile are the
+/// kernel's and not counted (a Formula that never races keeps its trial's
+/// verdict), and the governor learns nothing from the VM's frames
+/// ([`Choice::governs`]).
 pub const IN_PLAY_SKIP: u8 = 4;
 /// The in-play check's VM frames timed (after its skipped ones).
 pub const IN_PLAY_VM: u8 = 16;
 /// The in-play check's kernel frames timed (after its skipped ones).
 pub const IN_PLAY_KERNEL: u8 = 64;
+/// The trial's frames, kernel and VM in turn.
+pub const TRIAL_FRAMES: u8 = 8;
 
-/// The in-play check's verdict: the kernel keeps drawing when its mean
+/// The in-play check's verdict: the kernel keeps drawing when its median
 /// raced frame is at least 5 % under the VM's.
 pub fn kernel_holds(kernel_us: u32, vm_us: u32) -> bool {
     u64::from(kernel_us) * 100 <= u64::from(vm_us) * 95
 }
 
-/// The in-play check's count ([`IN_PLAY_SKIP`]): frames seen and µs timed,
-/// `[0]` the kernel's, `[1]` the VM's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InPlay {
-    n: [u8; 2],
-    sum: [u64; 2],
+fn median(v: &mut [u32]) -> u32 {
+    v.sort_unstable();
+    let n = v.len();
+    match n {
+        0 => 0,
+        _ if !n.is_multiple_of(2) => v[n / 2],
+        _ => ((u64::from(v[n / 2 - 1]) + u64::from(v[n / 2])) / 2) as u32,
+    }
 }
 
-/// What the in-play check decided: the kernel's and the VM's mean µs.
+/// The in-play check's frames ([`IN_PLAY_SKIP`]): seen, `[0]` the kernel's
+/// and `[1]` the VM's, and the µs of those counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InPlay {
+    n: [u8; 2],
+    kernel: [u32; IN_PLAY_KERNEL as usize],
+    vm: [u32; IN_PLAY_VM as usize],
+}
+
+impl Default for InPlay {
+    fn default() -> Self {
+        InPlay { n: [0; 2], kernel: [0; IN_PLAY_KERNEL as usize], vm: [0; IN_PLAY_VM as usize] }
+    }
+}
+
+/// What the in-play check decided: the kernel's and the VM's median µs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InPlayVerdict {
     Keep { kernel_us: u32, vm_us: u32 },
@@ -2658,7 +2698,7 @@ pub enum InPlayVerdict {
 }
 
 impl InPlay {
-    /// Whether the kernel draws the next frame (the VM's frames first).
+    /// Whether the kernel draws the next raced frame (the VM's first).
     pub fn kernel_next(&self) -> bool {
         self.n[1] >= IN_PLAY_SKIP + IN_PLAY_VM
     }
@@ -2673,19 +2713,144 @@ impl InPlay {
         }
         let i = usize::from(!kernel);
         self.n[i] = self.n[i].saturating_add(1);
-        if self.n[i] > IN_PLAY_SKIP {
-            self.sum[i] += u64::from(us);
-        }
-        if !kernel || self.n[0] < IN_PLAY_SKIP + IN_PLAY_KERNEL {
+        if self.n[i] <= IN_PLAY_SKIP {
             return None;
         }
-        let kernel_us = (self.sum[0] / u64::from(IN_PLAY_KERNEL)) as u32;
-        let vm_us = (self.sum[1] / u64::from(IN_PLAY_VM)) as u32;
+        let k = usize::from(self.n[i] - IN_PLAY_SKIP - 1);
+        if kernel {
+            self.kernel[k] = us;
+        } else {
+            self.vm[k] = us;
+            return None;
+        }
+        if self.n[0] < IN_PLAY_SKIP + IN_PLAY_KERNEL {
+            return None;
+        }
+        let kernel_us = median(&mut self.kernel.clone());
+        let vm_us = median(&mut self.vm.clone());
         Some(if kernel_holds(kernel_us, vm_us) {
             InPlayVerdict::Keep { kernel_us, vm_us }
         } else {
             InPlayVerdict::Drop { kernel_us, vm_us }
         })
+    }
+}
+
+/// What a timed frame changed in the engine's choice ([`Choice::timed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceEvent {
+    /// The trial gave the kernel the frames (`kernel_us`, `vm_us`: each
+    /// one's best); `checking`: an in-play check follows.
+    TrialKernel { kernel_us: u32, vm_us: u32, checking: bool },
+    /// The trial gave the VM the frames.
+    TrialVm { kernel_us: u32, vm_us: u32 },
+    /// The in-play check's first raced frame: the VM's frames now.
+    InPlayVm,
+    /// The in-play check's VM frames done: the kernel's now.
+    InPlayKernel,
+    /// The in-play check's verdict ([`InPlay`]).
+    InPlay(InPlayVerdict),
+}
+
+/// Which engine draws a checked kernel's Formula, frame by frame: the
+/// trial ([`TRIAL_FRAMES`]: kernel and VM in turn, the frames of one kind,
+/// raced or whole: a change of kind starts it again, so a trial that
+/// straddles a transition's end never mixes them), then for a Formula that
+/// can race an in-play check ([`InPlay`]). The device's `jit::Jit` holds
+/// the kernel and asks this; everything it decides is here, tested on
+/// the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    trial: u8,
+    best: [u32; 2],
+    /// The trial's frames so far raced (`Some(true)`) or drawn whole.
+    raced: Option<bool>,
+    decided: bool,
+    in_play: Option<InPlay>,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Choice { trial: 0, best: [u32::MAX; 2], raced: None, decided: false, in_play: None }
+    }
+}
+
+impl Choice {
+    /// The trial is running.
+    pub fn trialing(&self) -> bool {
+        !self.decided
+    }
+
+    /// A frame now is timed (the trial's, or the in-play check's).
+    pub fn timing(&self) -> bool {
+        !self.decided || self.in_play.is_some()
+    }
+
+    /// The in-play check is running.
+    pub fn checking(&self) -> bool {
+        self.in_play.is_some()
+    }
+
+    /// The kernel draws the next frame (`raced`, or drawn whole): the
+    /// trial's even frames; the in-play check's raced frames once its VM's
+    /// are done; every frame after (or drawn whole during the check).
+    pub fn kernel_draws(&self, raced: bool) -> bool {
+        if !self.decided {
+            return self.trial.is_multiple_of(2);
+        }
+        match self.in_play {
+            Some(p) if raced => p.kernel_next(),
+            _ => true,
+        }
+    }
+
+    /// The governor learns from a frame the kernel did not draw only when
+    /// nothing is timed: the trial's and the check's VM frames are drawn
+    /// to compare, not to steer (the VM can be much slower: f4.5's 7,124
+    /// µs raced against a 6,500 µs budget would hold it at every 2nd
+    /// refresh for 100 frames, or after two late ones for 4,096).
+    pub fn governs(timing: bool, kernel_drew: bool) -> bool {
+        kernel_drew || !timing
+    }
+
+    /// A frame drawn by the kernel (`kernel`) or the VM in `us`, raced or
+    /// whole; `can_race`: the Formula's frames race when the beam is armed
+    /// (an effect's, not a `rate` one's), so a kernel it wins gets an
+    /// in-play check. What it changed, if anything.
+    pub fn timed(&mut self, kernel: bool, us: u32, raced: bool, can_race: bool) -> Option<ChoiceEvent> {
+        if !self.decided {
+            if self.raced.is_some_and(|r| r != raced) {
+                *self = Choice::default();
+            }
+            self.raced = Some(raced);
+            let b = &mut self.best[usize::from(!kernel)];
+            *b = (*b).min(us);
+            self.trial += 1;
+            if self.trial < TRIAL_FRAMES {
+                return None;
+            }
+            self.decided = true;
+            let [kernel_us, vm_us] = self.best;
+            if !kernel_keeps(kernel_us, vm_us, raced) {
+                return Some(ChoiceEvent::TrialVm { kernel_us, vm_us });
+            }
+            if can_race {
+                self.in_play = Some(InPlay::default());
+            }
+            return Some(ChoiceEvent::TrialKernel { kernel_us, vm_us, checking: can_race });
+        }
+        let p = self.in_play.as_mut().filter(|_| raced)?;
+        let first = p.n == [0; 2];
+        let vm_phase = !p.kernel_next();
+        match p.timed(kernel, us) {
+            Some(v) => {
+                self.in_play = None;
+                Some(ChoiceEvent::InPlay(v))
+            }
+            None if vm_phase && p.kernel_next() => Some(ChoiceEvent::InPlayKernel),
+            None if first && p.n != [0; 2] => Some(ChoiceEvent::InPlayVm),
+            None => None,
+        }
     }
 }
 
@@ -2722,7 +2887,6 @@ impl Dropped {
     }
 }
 
-#[allow(dead_code)]
 static DROPPED: std::sync::Mutex<Dropped> = std::sync::Mutex::new(Dropped::new());
 
 #[allow(dead_code)]
@@ -2780,7 +2944,7 @@ fn set_jit_status(which: usize, on: bool, why: &'static str, bytes: u32) {
 
 #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
 mod jit {
-    use super::{psi, set_jit_figures, set_jit_status, tables, InPlay, InPlayVerdict, PsiFx};
+    use super::{psi, set_jit_figures, set_jit_status, tables, Choice, ChoiceEvent, InPlayVerdict, PsiFx};
 
     /// A formula's kernel: made at its first frame (never at open: the
     /// HTTP server's open check must not take executable heap), checked
@@ -2791,15 +2955,10 @@ mod jit {
     pub struct Jit {
         kernel: Option<Box<psi::jit::Kernel>>,
         checked: bool,
-        /// Frames timed after the check (kernel and VM in turn), and each
-        /// one's best render (µs).
-        trial: u8,
-        best: [u32; 2],
-        /// The trial's frames were raced ([`super::kernel_keeps`]).
-        raced: bool,
-        /// The in-play check, once the trial gave a raced Formula to the
-        /// kernel ([`super::InPlay`]); `None` before and once decided.
-        in_play: Option<InPlay>,
+        /// Which engine draws, frame by frame, once checked: the trial,
+        /// then the in-play check ([`super::Choice`]; set at the check:
+        /// all-zero is not a valid one).
+        choice: Choice,
         /// The Formula's key ([`super::jit_key`]; 0 the look's: never
         /// remembered).
         key: u64,
@@ -2812,8 +2971,6 @@ mod jit {
 
     /// Why, with the switch off.
     const OFF: &str = "off (setting)";
-    /// Frames timed, kernel and VM in turn, before the faster is kept.
-    const TRIAL: u8 = 8;
     /// Why, when the VM drew the formula faster in the trial.
     const SLOWER: &str = "the VM is faster for this formula";
     /// Why, when the VM drew it faster in play ([`super::InPlay`]).
@@ -2821,11 +2978,14 @@ mod jit {
     /// Why, played again after that since boot.
     const SLOWER_BEFORE: &str = "the VM was faster for this formula in play (since boot)";
     /// How the kernel came to draw (`now_playing.formula.jit.why` with
-    /// `on`): its trial won, frames drawn whole (no in-play check); its
-    /// trial won and the in-play check is running; the check kept it.
-    pub(super) const BY_TRIAL: &str = "trial";
-    pub(super) const BY_IN_PLAY: &str = "in-play";
-    pub(super) const BY_WON: &str = "won";
+    /// `on`): its trial won (an in-play check to come when its frames
+    /// race, for an effect); the in-play check's kernel frames; the check
+    /// kept it.
+    const BY_TRIAL: &str = "trial";
+    const BY_IN_PLAY: &str = "in-play";
+    const BY_WON: &str = "won";
+    /// Why, with `on` false, during the in-play check's VM frames.
+    pub(super) const CHECKING: &str = "being checked in play (the VM's frames)";
     /// Why, for a `rate` formula as a look.
     const LOOK_RATE: &str = "a formula with `rate` as a look draws on the VM";
     /// Why, after a self-check found a difference.
@@ -2853,7 +3013,14 @@ mod jit {
         /// The kernel, if it draws this frame (a trial's frames kernel and
         /// VM in turn). Not made yet: made now, and the VM draws this frame
         /// (the check reads its bytes).
-        pub(super) fn kernel_for(&mut self, which: usize, prog: &psi::Prog, vm_only: bool, key: u64) -> Option<&mut psi::jit::Kernel> {
+        pub(super) fn kernel_for(
+            &mut self,
+            which: usize,
+            prog: &psi::Prog,
+            vm_only: bool,
+            key: u64,
+            raced: bool,
+        ) -> Option<&mut psi::jit::Kernel> {
             // First, before any build: a program held to the VM never
             // reaches the JIT (`super::jit_refusal`).
             if let Some(why) = super::jit_refusal(vm_only) {
@@ -2924,26 +3091,23 @@ mod jit {
                 }
                 return None;
             }
-            let trial = self.trial < TRIAL;
+            // (The trial's odd frames are the VM's; so are the in-play
+            // check's first raced ones.)
             match &mut self.kernel {
-                // (The trial's odd frames are the VM's; so are the in-play
-                // check's first.)
-                Some(_) if self.checked && trial && self.trial % 2 == 1 => None,
-                Some(_) if self.in_play.is_some_and(|p| !p.kernel_next()) => None,
-                Some(k) if self.checked => Some(&mut **k),
+                Some(k) if self.checked && self.choice.kernel_draws(raced) => Some(&mut **k),
                 _ => None,
             }
         }
 
         /// Whether a frame now is one of the trial's (kernel against VM).
         pub(super) fn trialing(&self) -> bool {
-            super::jit_allowed() && self.kernel.is_some() && self.checked && self.trial < TRIAL
+            super::jit_allowed() && self.kernel.is_some() && self.checked && self.choice.trialing()
         }
 
         /// Whether a frame now is timed: the trial's, or the in-play
         /// check's (raced frames only: [`Self::timed`]).
         pub(super) fn timing(&self) -> bool {
-            self.trialing() || (super::jit_allowed() && self.kernel.is_some() && self.in_play.is_some())
+            super::jit_allowed() && self.kernel.is_some() && self.checked && self.choice.timing()
         }
 
         /// A trial frame took `us` (the kernel's or the VM's; a look's for
@@ -2953,55 +3117,41 @@ mod jit {
         /// formula never gets slower with the JIT on). A raced Formula's
         /// win is checked again in play ([`super::InPlay`]): its frames
         /// come here too, the kernel dropped (and freed) if it loses.
-        pub(super) fn timed(&mut self, which: usize, kernel: bool, us: u32, raced: bool) {
+        pub(super) fn timed(&mut self, which: usize, kernel: bool, us: u32, raced: bool, can_race: bool) {
             let Some(bytes) = self.kernel.as_ref().map(|k| k.code_bytes() as u32) else { return };
-            if let Some(p) = self.in_play.as_mut() {
-                // (Raced frames only: a frame drawn whole is another cost.)
-                match raced.then(|| p.timed(kernel, us)).flatten() {
-                    None => {}
-                    Some(InPlayVerdict::Keep { kernel_us, vm_us }) => {
-                        log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the kernel draws");
-                        self.in_play = None;
-                        set_jit_figures(which, 1, [kernel_us, vm_us]);
-                        set_jit_status(which, true, BY_WON, bytes);
-                    }
-                    Some(InPlayVerdict::Drop { kernel_us, vm_us }) => {
-                        log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the VM draws");
-                        // (The kernel's executable memory freed now.)
-                        self.kernel = None;
-                        self.in_play = None;
-                        self.why = Some(SLOWER_IN_PLAY);
-                        super::dropped_add(self.key);
-                        set_jit_figures(which, 1, [kernel_us, vm_us]);
-                        set_jit_status(which, false, SLOWER_IN_PLAY, 0);
-                    }
+            let Some(event) = self.choice.timed(kernel, us, raced, can_race) else { return };
+            match event {
+                ChoiceEvent::TrialKernel { kernel_us, vm_us, checking } => {
+                    log::info!(
+                        "formula: kernel {kernel_us} us a frame against the VM's {vm_us}: the kernel draws{}",
+                        if checking { " (checked again in play)" } else { "" }
+                    );
+                    set_jit_figures(which, 0, [kernel_us, vm_us]);
+                    set_jit_status(which, true, BY_TRIAL, bytes);
                 }
-                return;
-            }
-            let b = &mut self.best[usize::from(!kernel)];
-            *b = (*b).min(us);
-            self.raced |= raced;
-            self.trial += 1;
-            if self.trial < TRIAL {
-                return;
-            }
-            let [kb, vb] = self.best;
-            set_jit_figures(which, 0, [kb, vb]);
-            if super::kernel_keeps(kb, vb, self.raced) {
-                log::info!("formula: kernel {kb} us a frame against the VM's {vb}: the kernel draws");
-                // (Raced: checked again in play, the VM's frames first.)
-                let by = if self.raced {
-                    self.in_play = Some(InPlay::default());
-                    BY_IN_PLAY
-                } else {
-                    BY_TRIAL
-                };
-                set_jit_status(which, true, by, bytes);
-            } else {
-                log::info!("formula: kernel {kb} us a frame against the VM's {vb}: the VM draws");
-                self.kernel = None;
-                self.why = Some(SLOWER);
-                set_jit_status(which, false, SLOWER, 0);
+                ChoiceEvent::TrialVm { kernel_us, vm_us } => {
+                    log::info!("formula: kernel {kernel_us} us a frame against the VM's {vm_us}: the VM draws");
+                    set_jit_figures(which, 0, [kernel_us, vm_us]);
+                    self.kernel = None;
+                    self.why = Some(SLOWER);
+                    set_jit_status(which, false, SLOWER, 0);
+                }
+                ChoiceEvent::InPlayVm => set_jit_status(which, false, CHECKING, bytes),
+                ChoiceEvent::InPlayKernel => set_jit_status(which, true, BY_IN_PLAY, bytes),
+                ChoiceEvent::InPlay(InPlayVerdict::Keep { kernel_us, vm_us }) => {
+                    log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the kernel draws");
+                    set_jit_figures(which, 1, [kernel_us, vm_us]);
+                    set_jit_status(which, true, BY_WON, bytes);
+                }
+                ChoiceEvent::InPlay(InPlayVerdict::Drop { kernel_us, vm_us }) => {
+                    log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the VM draws");
+                    // (The kernel's executable memory freed now.)
+                    self.kernel = None;
+                    self.why = Some(SLOWER_IN_PLAY);
+                    super::dropped_add(self.key);
+                    set_jit_figures(which, 1, [kernel_us, vm_us]);
+                    set_jit_status(which, false, SLOWER_IN_PLAY, 0);
+                }
             }
         }
 
@@ -3058,8 +3208,7 @@ mod jit {
             match k.check(prog, scratch, ink, inputs, &tables(), under, frame_bytes) {
                 Ok(true) => {
                     self.checked = true;
-                    self.trial = 0;
-                    self.best = [u32::MAX; 2];
+                    self.choice = Choice::default();
                     log::info!("formula: kernel of {} B checked against the VM: the same bytes; timing it", k.code_bytes());
                     set_jit_status(which, false, "being timed against the VM", k.code_bytes() as u32);
                 }
@@ -3093,7 +3242,7 @@ mod jit {
             if rate && self.held.is_none() {
                 return false;
             }
-            let Some(k) = self.jit.kernel_for(0, &self.prog, self.vm_only, self.jit_key) else {
+            let Some(k) = self.jit.kernel_for(0, &self.prog, self.vm_only, self.jit_key, beam.is_some()) else {
                 return false;
             };
             // (Its slow rows are already brought up to date: `render`.)
@@ -4141,6 +4290,112 @@ mod tests {
         let before = p;
         assert_eq!(p.timed(false, 1), None);
         assert_eq!(p, before, "a VM frame in the kernel's part: nothing counted");
+    }
+
+    #[test]
+    fn one_stalled_frame_does_not_drop_a_kernel() {
+        // A light kernel 6 % under the VM; one of its 64 frames a 30 ms stall.
+        let mut p = InPlay::default();
+        let mut v = None;
+        let mut n = 0u32;
+        while v.is_none() {
+            let k = p.kernel_next();
+            n += 1;
+            let us = if !k { 1_000 } else if n == 40 { 30_000 } else { 940 };
+            v = p.timed(k, us);
+        }
+        assert_eq!(v, Some(InPlayVerdict::Keep { kernel_us: 940, vm_us: 1_000 }));
+    }
+
+    /// A trial and an in-play check, frame by frame: `raced(n)` says
+    /// whether frame `n` races; the kernel's frames take `k` µs, the VM's
+    /// `v`. The events, and the frames to the last.
+    fn play(c: &mut Choice, can_race: bool, raced: impl Fn(u32) -> bool, k: u32, v: u32, frames: u32) -> Vec<(u32, ChoiceEvent)> {
+        let mut out = Vec::new();
+        for n in 0..frames {
+            let r = raced(n);
+            let kernel = c.kernel_draws(r);
+            if let Some(e) = c.timed(kernel, if kernel { k } else { v }, r, can_race) {
+                out.push((n, e));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_trial_drawn_whole_in_a_transition_still_gets_its_check_in_play() {
+        // The play's first 30 frames whole (its transition in), then raced:
+        // the trial (whole) gives f1.6-smooth the kernel, the faster by 3 %
+        // (the rig, 2026-12-01: 1,050 against 1,080); the raced frames then
+        // check it, VM first, and drop it: 3 % is not 5 %.
+        let mut c = Choice::default();
+        let ev = play(&mut c, true, |n| n >= 30, 1_625, 1_410, 400);
+        assert_eq!(ev, vec![(7, ChoiceEvent::TrialVm { kernel_us: 1_625, vm_us: 1_410 })], "slower whole: the VM, at once");
+        let mut c = Choice::default();
+        let ev = play(&mut c, true, |n| n >= 30, 1_050, 1_080, 400);
+        let kinds: Vec<_> = ev.iter().map(|(n, e)| (*n, *e)).collect();
+        assert_eq!(kinds[0], (7, ChoiceEvent::TrialKernel { kernel_us: 1_050, vm_us: 1_080, checking: true }), "the trial whole: the faster");
+        assert_eq!(kinds[1], (30, ChoiceEvent::InPlayVm), "the first raced frame: the check's VM frames");
+        assert_eq!(kinds[2].1, ChoiceEvent::InPlayKernel);
+        assert_eq!(kinds[3].1, ChoiceEvent::InPlay(InPlayVerdict::Drop { kernel_us: 1_050, vm_us: 1_080 }), "3 % is not 5 %");
+        assert_eq!(kinds.len(), 4);
+        assert!(!c.timing() && c.kernel_draws(true), "decided: nothing timed after");
+    }
+
+    #[test]
+    fn whole_frames_in_the_check_are_the_kernels_and_not_counted() {
+        let mut c = Choice::default();
+        // Raced from the start: the trial raced, f4.5's kernel a third faster.
+        let ev = play(&mut c, true, |_| true, 4_250, 6_125, 8);
+        assert_eq!(ev, vec![(7, ChoiceEvent::TrialKernel { kernel_us: 4_250, vm_us: 6_125, checking: true })]);
+        // Into the check's VM frames, then the beam disarmed (a look on):
+        // the kernel draws the whole frames, the check waits.
+        play(&mut c, true, |_| true, 4_250, 6_125, 10);
+        assert!(!c.kernel_draws(true) && c.kernel_draws(false));
+        let before = c;
+        assert_eq!(play(&mut c, true, |_| false, 4_250, 6_125, 1_000), vec![]);
+        assert_eq!(c, before, "1,000 frames drawn whole: nothing counted, nothing decided");
+        // Racing again: the check goes on and keeps it.
+        let ev = play(&mut c, true, |_| true, 4_250, 6_125, 200);
+        assert_eq!(ev.last().unwrap().1, ChoiceEvent::InPlay(InPlayVerdict::Keep { kernel_us: 4_250, vm_us: 6_125 }));
+    }
+
+    #[test]
+    fn a_trial_straddling_the_transitions_end_starts_again_raced() {
+        // Three whole frames (the kernel's fast, the VM's slow), then raced
+        // ones: the bests are the raced frames' alone, under the 10 % rule.
+        let mut c = Choice::default();
+        let mut ev = Vec::new();
+        for n in 0..20u32 {
+            let r = n >= 3;
+            let k = c.kernel_draws(r);
+            let us = match (r, k) {
+                (false, true) => 500,
+                (false, false) => 5_000,
+                (true, true) => 1_000,
+                (true, false) => 1_050,
+            };
+            if let Some(e) = c.timed(k, us, r, true) {
+                ev.push((n, e));
+            }
+        }
+        assert_eq!(ev[0], (10, ChoiceEvent::TrialVm { kernel_us: 1_000, vm_us: 1_050 }), "{ev:?}");
+    }
+
+    #[test]
+    fn a_formula_that_cannot_race_keeps_its_trials_verdict() {
+        // A `rate` Formula, a look: drawn whole, no check in play.
+        let mut c = Choice::default();
+        let ev = play(&mut c, false, |_| false, 1_050, 1_080, 8);
+        assert_eq!(ev, vec![(7, ChoiceEvent::TrialKernel { kernel_us: 1_050, vm_us: 1_080, checking: false })]);
+        assert!(!c.timing() && !c.checking() && c.kernel_draws(true));
+    }
+
+    #[test]
+    fn the_governor_learns_only_from_the_frames_kept() {
+        assert!(Choice::governs(false, false), "nothing timed: the VM's frames as ever");
+        assert!(Choice::governs(true, true), "the kernel's trial and check frames");
+        assert!(!Choice::governs(true, false), "the VM's frames drawn to compare");
     }
 
     #[test]

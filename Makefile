@@ -1039,12 +1039,15 @@ fw-release-variant: FW_CHANNEL_FEATURES = $(if $(FW_BETA),$(FW_BETA_FEATURES))
 ifneq ($(filter $(FW_CONNECT_FEATURES),$(subst $(comma), ,$(FW_RELEASE_FEATURES))),)
 FW_VERSION := $(FW_VERSION)-connect
 endif
-# A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio): its files and app descriptor say so
+# A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio,
+# FW_SRAM1_IRAM=1, FW_L2_COPY=1): its files and app descriptor say so
 # ("<version>-m.p4" …), it needs a DIST of its own, and `make release`
 # refuses it.
 # (Short: the app descriptor's version field holds 31 characters with the
-# layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio.)
-FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q)))
+# layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio,
+# s1 SRAM1 as IRAM, l2 lwIP's L2 copy; a longer one fails the descriptor
+# check below.)
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter 1,$(FW_L2_COPY)),l2)))
 ifneq ($(FW_MEASURE),)
 FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
 endif
