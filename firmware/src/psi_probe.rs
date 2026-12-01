@@ -1524,10 +1524,16 @@ fn speed2(out: &mut [u8]) {
         }
         let mut fused = zeroed::<psi::Program>();
         let mut steps = zeroed::<psi::Program>();
-        let ok = crate::psi_stack::run(|| psi::compile_into(src, &mut fused)).is_some_and(|r| r.is_ok())
-            && crate::psi_stack::run(|| psi::compile_unfused(src, &mut steps)).is_some_and(|r| r.is_ok());
-        if !ok {
-            say!(error, "psi-probe: speed2 {name}: does not compile");
+        let (h, b) = (heap(), crate::state::largest_free_block());
+        let why = |r: Option<Result<psi::Info, psi::Error>>| match r {
+            None => Some(String::from("no task to compile on")),
+            Some(Err(e)) => Some(e.msg.to_string()),
+            Some(Ok(_)) => None,
+        };
+        let failed = why(crate::psi_stack::run(|| psi::compile_into(src, &mut fused)))
+            .or_else(|| why(crate::psi_stack::run(|| psi::compile_unfused(src, &mut steps))));
+        if let Some(e) = failed {
+            say!(error, "psi-probe: speed2 {name}: does not compile: {e} ({h} B free, largest {b} B)");
             continue;
         }
         {
@@ -1921,33 +1927,63 @@ fn swap(root: &str, canvas: &mut Canvas) {
 /// main loop sends it (`Engine::retune`, else `play_now_with`), with the
 /// heap made like the test panel's (free with a GIF on screen, as measured
 /// there). `make emu-probe` requires the summary line.
+const SWAP_NEON: &str = "/formulas/neon-city.psi";
+const SWAP_WORM: &str = "/formulas/wormhole-run.psi";
+
+/// [`swap_card`]'s two card Formulas written: each `.psi` and the compiled
+/// `.psb` beside it (the player plays the `.psb`; the web app writes both,
+/// as here). Run at the start, on the heap the probe starts with: built
+/// late (after the formula-over-formula sections, on a 32 KB std thread)
+/// the compile's buffers no longer found a block once the thread's stack
+/// had the largest (64.5 KB free, largest 34,816 B: "not enough memory",
+/// 2026-12-01). Built on the formula stack (`psi_stack::run`, 12 KB, the
+/// stack every compile the player makes has), which also leaves nothing
+/// behind as a std thread does. `Err`: what failed, said.
 #[inline(never)]
-fn swap_card(root: &str, canvas: &mut Canvas) {
+fn swap_card_files(root: &str) -> Result<(), String> {
+    swap_card_write(root, SWAP_NEON, SWAP_NEON_SRC)?;
+    swap_card_write(root, SWAP_WORM, SWAP_WORM_SRC)
+}
+const SWAP_NEON_SRC: &str = include_str!("../../opendmd-web/formulas/neon-city.psi");
+const SWAP_WORM_SRC: &str = include_str!("../../opendmd-web/formulas/wormhole-run.psi");
+
+/// Card Formula `file` written anew while one plays, as the web app writes
+/// it: its `.psi` (`src`, then `tail`, a comment), then its `.psb`, the same
+/// compiled bytes (a comment compiles to nothing). Without a copy of the
+/// source (Neon city's is ~35 KB: `format!` of it took the block the play
+/// had, an abort, 2026-12-01) and without a compile on the device.
+#[inline(never)]
+fn swap_card_rewrite(root: &str, file: &str, src: &str, tail: &str) -> Result<(), String> {
+    use std::io::Write;
+    let psb_path = format!("{root}{}", opendmd_core::synth::compiled_path(file));
+    let psb = std::fs::read(&psb_path).map_err(|e| format!("{file}'s .psb: {e}"))?;
+    let mut f = std::fs::File::create(format!("{root}{file}")).map_err(|e| format!("{file}: {e}"))?;
+    f.write_all(src.as_bytes()).and_then(|_| f.write_all(tail.as_bytes())).map_err(|e| format!("{file}: {e}"))?;
+    drop(f);
+    std::fs::write(&psb_path, psb).map_err(|e| format!("{file}'s .psb: {e}"))
+}
+
+/// A card Formula `file` (its `.psi`, `src`, and its `.psb`) written.
+#[inline(never)]
+fn swap_card_write(root: &str, file: &str, src: &str) -> Result<(), String> {
+    let (h, b) = (heap(), crate::state::largest_free_block());
+    std::fs::write(format!("{root}{file}"), src).map_err(|e| format!("{file}: {e}"))?;
+    let psb = crate::psi_stack::run(|| psi::build(src))
+        .ok_or_else(|| format!("{file}: no task to build on ({h} B free, largest {b} B)"))?
+        .map_err(|e| format!("{file}: {} ({h} B free, largest {b} B)", e.msg))?;
+    std::fs::write(format!("{root}{}", opendmd_core::synth::compiled_path(file)), psb)
+        .map_err(|e| format!("{file}'s .psb: {e}"))
+}
+
+#[inline(never)]
+fn swap_card(root: &str, canvas: &mut Canvas, files: Result<(), String>) {
     use opendmd_core::{DwellPolicy, Engine, FileCatalog, Filter, Mode, Scheduler};
-    const NEON: &str = "/formulas/neon-city.psi";
-    const WORM: &str = "/formulas/wormhole-run.psi";
-    const NEON_SRC: &str = include_str!("../../opendmd-web/formulas/neon-city.psi");
-    const WORM_SRC: &str = include_str!("../../opendmd-web/formulas/wormhole-run.psi");
+    const NEON: &str = SWAP_NEON;
+    const WORM: &str = SWAP_WORM;
     // A test panel with a GIF on screen.
     const RIG_FREE_WITH_GIF: u32 = 95_060;
-    // A card Formula is its `.psi` and the compiled `.psb` beside it (the
-    // player plays the `.psb`; the web app writes both, as here).
-    let write = |file: &str, src: &str| {
-        std::fs::write(format!("{root}{file}"), src)?;
-        // (Built on a thread of its own: the compiler's recursion is more
-        // than the main task's stack.)
-        let owned = src.to_string();
-        let psb = std::thread::Builder::new()
-            .stack_size(32 * 1024)
-            .spawn(move || psi::build(&owned).map_err(|e| e.msg))
-            .map_err(std::io::Error::other)?
-            .join()
-            .map_err(|_| std::io::Error::other("the build panicked"))?
-            .map_err(std::io::Error::other)?;
-        std::fs::write(format!("{root}{}", opendmd_core::synth::compiled_path(file)), psb)
-    };
-    if write(NEON, NEON_SRC).and_then(|_| write(WORM, WORM_SRC)).is_err() {
-        say!(error, "psi-probe: card formula over card formula: could not write the files");
+    if let Err(e) = files {
+        say!(error, "psi-probe: card formula over card formula: could not write the files: {e}");
         return;
     }
     let gif = std::fs::read_to_string(format!("{root}/filelist.txt"))
@@ -2022,9 +2058,13 @@ fn swap_card(root: &str, canvas: &mut Canvas) {
         rows.push(r);
     };
     step(&mut e, canvas, "Neon city over the GIF", NEON, false);
-    let _ = write(NEON, &format!("{NEON_SRC}-- v2\n"));
+    if let Err(e) = swap_card_rewrite(root, NEON, SWAP_NEON_SRC, "-- v2\n") {
+        say!(error, "psi-probe: card formula over card formula: Neon city written anew: {e}");
+    }
     step(&mut e, canvas, "Neon city over itself, its file written anew", NEON, false);
-    let _ = write(NEON, NEON_SRC);
+    if let Err(e) = swap_card_rewrite(root, NEON, SWAP_NEON_SRC, "") {
+        say!(error, "psi-probe: card formula over card formula: Neon city written back: {e}");
+    }
     step(&mut e, canvas, "Neon city over the next file's transition (a skip 200 ms before)", NEON, true);
     step(&mut e, canvas, "Wormhole run over Neon city", WORM, false);
     step(&mut e, canvas, "Neon city over Wormhole run", NEON, false);
@@ -2409,9 +2449,10 @@ pub fn run(root: &str) {
         return;
     }
     if SWAP_ONLY {
+        let files = swap_card_files(root);
         let mut canvas = Canvas::new();
         swap(root, &mut canvas);
-        swap_card(root, &mut canvas);
+        swap_card(root, &mut canvas, files);
         say!(info, "{DONE}: swap only, heap {} B free (largest {} B), lowest {} B, {} ms in all", heap(), crate::state::largest_free_block(), crate::state::min_free_heap(), start.elapsed().as_millis());
         return;
     }
@@ -2442,6 +2483,8 @@ pub fn run(root: &str) {
         std::mem::size_of::<psi::Scratch<64>>(),
         std::mem::size_of::<psi::Ink>()
     );
+    // The card Formulas `swap_card` plays, written and built first.
+    let card_files = swap_card_files(root);
     // Golden frames: the host's and wasm's hashes, here (plain with the
     // still cache's variants, over the picture, drawn), then the same
     // through the JIT's kernels (the emulator lane's check of the
@@ -2485,7 +2528,7 @@ pub fn run(root: &str) {
     // buffer (a test panel has 95 KB free with a GIF on screen; here 73 KB with
     // that buffer held). Taken again after, in the same place as a rule.
     drop(out);
-    swap_card(root, &mut canvas);
+    swap_card(root, &mut canvas, card_files);
     // (Before the frame buffer is taken back: the index build wants
     // the heap.) The settings file on the card: a save cut between its renames loads
     // the new settings (settings_card).
@@ -2528,7 +2571,6 @@ pub fn run(root: &str) {
 
     speed2(&mut out);
     say!(info, "psi-probe: main stack {} B unused after the speed2 rows", stack_unused());
-    compile_leak();
     // (The golden frames ran first, on the fresh heap: see `run`.)
     let mut under = vec![0u8; psi::W * psi::H * 3];
     psi::golden::picture(&mut under);
@@ -2560,6 +2602,13 @@ pub fn run(root: &str) {
             stack_unused()
         );
     }
+
+    // Last: the old std thread's compiles leave ~180 B each behind for good
+    // (40 of them, ~7 KB), which left the raced golden frames short (16.5 KB
+    // free under their 40 KB line, 2026-12-01).
+    drop(under);
+    drop(out);
+    compile_leak();
 
     let stack1 = stack_unused();
     say!(info,
