@@ -130,7 +130,7 @@ refresh the scan comes round sooner, so there is less time per frame.
 At 250 Hz, for example, a light Formula like a moving line still shows
 every refresh (about 250 frames a second); a heavier one that needs 5 ms
 shows every second refresh (125 a second); and one at 7 ms every
-second or third, whichever fits. In short:
+fourth (about 62 a second). In short:
 
 - A Formula can be held for any whole number of refreshes, not only 1, 2
   or 4, so it runs as fast as its drawing allows.
