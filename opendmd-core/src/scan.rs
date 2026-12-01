@@ -519,6 +519,7 @@ impl Beam {
     /// `spare_refresh`: the frame has a refresh to spare (it is held for two
     /// or more): a start past the late edge moves to the next refresh and
     /// waits for it, rather than writing its first pairs late.
+    #[inline]
     pub fn plan(
         row_us: u32,
         now: Reading,
@@ -534,6 +535,7 @@ impl Beam {
     /// [`Beam::plan`] for pairs that lag the scan's pace by `lags` (the
     /// general window: [`Beam`]). For rows at least as fast as the scan
     /// the same window as before fast refresh (`[T C - E, T C - F - w]`).
+    #[inline]
     pub fn plan_lags(
         row_us: u32,
         now: Reading,

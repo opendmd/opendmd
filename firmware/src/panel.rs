@@ -218,22 +218,34 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
 pub fn pre_start_json() -> String {
     let n = beam::PRE_N.load(Relaxed);
     let sum = beam::PRE_SUM.load(Relaxed);
-    format!(
-        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{},"loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}}}"#,
-        sum.checked_div(n).unwrap_or(0),
-        beam::PRE_MAX.load(Relaxed),
-        beam::PRE_SPIKES.load(Relaxed),
+    // (`loop` and `frame`: a psi-probe build's.)
+    #[cfg(feature = "psi-probe")]
+    let parts = format!(
+        r#","loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}"#,
         beam::PRE_LOOP.mean.load(Relaxed),
         beam::PRE_LOOP.spikes.load(Relaxed),
         beam::PRE_FRAME.mean.load(Relaxed),
         beam::PRE_FRAME.spikes.load(Relaxed),
+    );
+    #[cfg(not(feature = "psi-probe"))]
+    let parts = "";
+    format!(
+        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{}{parts}}}"#,
+        sum.checked_div(n).unwrap_or(0),
+        beam::PRE_MAX.load(Relaxed),
+        beam::PRE_SPIKES.load(Relaxed),
     )
 }
 
 /// The display loop's tick begins now (`display.pre_start` `loop` and
-/// `frame`: the time before a raced frame's rows split at it).
+/// `frame`, a psi-probe build's: the time before a raced frame's rows
+/// split at it; nothing in other builds).
+#[inline(always)]
 pub fn note_tick(at_us: u32) {
+    #[cfg(feature = "psi-probe")]
     beam::TICK_AT.store(at_us, Relaxed);
+    #[cfg(not(feature = "psi-probe"))]
+    let _ = at_us;
 }
 
 /// `scan.beam` alone (psi-probe's play lines).
@@ -1294,17 +1306,23 @@ mod beam {
     pub(super) const PRE_SPIKE_US: u32 = 300;
 
     /// The display loop's tick began (µs clock): `start` splits the time
-    /// before a raced frame's rows at it.
+    /// before a raced frame's rows at it (a psi-probe build's: the split
+    /// costs a once-a-frame path the light Formulas feel).
+    #[cfg(feature = "psi-probe")]
     pub(super) static TICK_AT: AtomicU32 = AtomicU32::new(0);
     /// A part of that time: running mean (µs, 1/16) and spikes (over the
     /// mean by more than [`PRE_SPIKE_US`]).
+    #[cfg(feature = "psi-probe")]
     pub(super) struct Part {
         pub(super) mean: AtomicU32,
         pub(super) spikes: AtomicU32,
     }
+    #[cfg(feature = "psi-probe")]
     pub(super) static PRE_LOOP: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+    #[cfg(feature = "psi-probe")]
     pub(super) static PRE_FRAME: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
 
+    #[cfg(feature = "psi-probe")]
     fn note_part(p: &Part, us: u32) {
         let mean = p.mean.load(Relaxed);
         if mean > 0 && us > mean + PRE_SPIKE_US {
@@ -1347,10 +1365,13 @@ mod beam {
         // Which part a spike is in: the loop's own work before the tick,
         // or the tick to the rows (the engine, the frame's steps, the draw
         // stage).
-        let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
-        if loop_us < pre {
-            note_part(&PRE_LOOP, loop_us);
-            note_part(&PRE_FRAME, pre - loop_us);
+        #[cfg(feature = "psi-probe")]
+        {
+            let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
+            if loop_us < pre {
+                note_part(&PRE_LOOP, loop_us);
+                note_part(&PRE_FRAME, pre - loop_us);
+            }
         }
         let (r, mut io) = state();
         r.start(&mut io, est_us, frames, mean)

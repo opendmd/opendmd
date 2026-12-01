@@ -1919,14 +1919,14 @@ impl PsiFx {
         #[cfg(not(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf")))]
         let _ = drawn;
         if let Some(h) = hooks {
-            return self.beam_end(h, bytes, dirty, cycle.unwrap_or(0), clock, t0, grid);
+            return self.beam_end(h, bytes, dirty, cycle.unwrap_or(0), clock, t0, grid, holds);
         }
         let Some(c) = clock else {
             return self.delay();
         };
         let us = c().wrapping_sub(t0).wrapping_sub(slow_us).wrapping_add(slow_fair);
         if let Some((h, cycle)) = blit_cycle {
-            return self.blit_end(h, us, cycle, grid);
+            return self.blit_end(h, us, cycle, grid, holds);
         }
         note_render(us);
         if !std::mem::take(&mut self.gov_skip) && self.gov.observe(us, grid) {
@@ -2040,6 +2040,7 @@ impl PsiFx {
         clock: Option<Clock>,
         t0: u32,
         grid: u32,
+        holds: crate::scan::Holds,
     ) -> Duration {
         let (err, waited, late, hitch) = (h.end)(bytes, dirty);
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -2047,7 +2048,7 @@ impl PsiFx {
             let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
             self.jit.timed(0, self.trial_kernel, us, true, self.prog.rate().is_none());
         }
-        let holds = crate::scan::beam_holds(grid * 1000, cycle);
+        // (`holds`: the frame's, worked out once in `render`.)
         // (An in-play check's VM frame: the hold it was given.)
         let held = match std::mem::take(&mut self.hold_vm) {
             0 => self.gov.beam_hold(&holds),
@@ -2055,7 +2056,8 @@ impl PsiFx {
         };
         let budget = beam_budget_us(held * cycle, cycle);
         let govern = !std::mem::take(&mut self.gov_skip);
-        if govern && self.gov.note_hitch(hitch, &holds) {
+        // (Hitches are a fast refresh's: not asked at the default timing.)
+        if govern && holds.fine && self.gov.note_hitch(hitch, &holds) {
             log::info!("formula: over 1 in 100 frames every refresh hitched -> every 2nd refresh for a while");
         }
         if govern && self.gov.note_late(late, budget) {
@@ -2067,7 +2069,13 @@ impl PsiFx {
         if let Some(c) = clock {
             let us = c().wrapping_sub(t0).saturating_sub(waited);
             note_render(us);
-            if govern && self.gov.observe_beam_hold(us, &holds) {
+            // (At the default timing straight to the rule before fast
+            // refresh: its once-a-frame code as it was.)
+            let stepped = match holds.fine {
+                false => govern && self.gov.observe_beam(us, holds.unit * holds.cycle, holds.cycle),
+                true => govern && self.gov.observe_beam_hold(us, &holds),
+            };
+            if stepped {
                 GOV_STEPS.fetch_add(1, Ordering::Relaxed);
                 log::info!(
                     "formula: {} us a frame raced -> every {} refreshes (asked {grid} ms)",
@@ -2092,9 +2100,8 @@ impl PsiFx {
     /// makes (as a raced frame's are), and it is held on the refresh grid
     /// for the governor's hold or, if more, [`blit_hold`]: lateness becomes
     /// a lower frame rate, never a seam.
-    fn blit_end(&mut self, h: BeamHooks, us: u32, cycle: u32, grid: u32) -> Duration {
+    fn blit_end(&mut self, h: BeamHooks, us: u32, cycle: u32, grid: u32, holds: crate::scan::Holds) -> Duration {
         note_render(us);
-        let holds = crate::scan::beam_holds(grid * 1000, cycle);
         let us = us.saturating_add(crate::scan::PAIRS as u32 * crate::scan::RACE_WRITE_BASE_US);
         // (A VM frame drawn to compare with the kernel: not the governor's,
         // `Choice::governs`.)
