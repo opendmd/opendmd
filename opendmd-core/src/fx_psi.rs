@@ -1665,7 +1665,7 @@ impl PsiFx {
         }
         // After a VM frame: a trial's frame is timed, else a kernel not yet
         // checked is checked against it; a kernel's trial frame is timed.
-        // (A raced frame is never a trial's.)
+        // (A raced trial frame is timed at its end: `beam_end`.)
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if trial {
             if clock.is_some() {
@@ -1674,7 +1674,7 @@ impl PsiFx {
                     // the scan (`beam_end`).
                     (self.trial_us, self.trial_kernel) = (t2.wrapping_sub(t1).max(1), drawn);
                 } else {
-                    self.jit.timed(0, drawn, t2.wrapping_sub(t1));
+                    self.jit.timed(0, drawn, t2.wrapping_sub(t1), false);
                 }
             }
         } else if !drawn {
@@ -1714,7 +1714,6 @@ impl PsiFx {
     /// each way's ~10-argument call written once, not per path in
     /// `render`).
     #[inline(never)]
-    #[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
     fn draw(&mut self, bytes: &mut [u8], mut changed: Option<&mut [u32; psi::H]>, sink: Option<psi::PairSink<'_>>) -> bool {
         self.note_buffers();
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -1806,8 +1805,8 @@ impl PsiFx {
         let (err, waited, late) = (h.end)(bytes, dirty);
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if self.trial_us > 0 {
-            let us = std::mem::take(&mut self.trial_us).saturating_sub(waited);
-            self.jit.timed(0, self.trial_kernel, us);
+            let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
+            self.jit.timed(0, self.trial_kernel, us, true);
         }
         let unit = crate::scan::beam_frames(grid * 1000, cycle);
         let budget = beam_budget_us(self.gov.beam_frames(unit) * cycle, cycle);
@@ -1906,7 +1905,7 @@ pub fn mark_changed(dirty: &mut crate::canvas::DirtyMap, changed: &[u32; psi::H]
 /// changed groups `a` and `b`): what racing the beam marks as each pair is
 /// drawn. Returns the pixels it marked.
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.b")]
+#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_2a")]
 pub fn mark_pair(dirty: &mut crate::canvas::DirtyMap, p: usize, a: u32, b: u32) -> u32 {
     const HALF: usize = psi::H / 2;
     let whole = spans_cost(u32::MAX);
@@ -2451,7 +2450,7 @@ impl FormulaLook {
             if trial {
                 if let Some(c) = clock {
                     let us = c().wrapping_sub(t_start);
-                    self.jit.timed(1, drawn, us / rows.count_ones().max(1));
+                    self.jit.timed(1, drawn, us / rows.count_ones().max(1), false);
                 }
             } else if !drawn {
                 self.jit.check(
@@ -2574,15 +2573,36 @@ static JIT_STATUS: [std::sync::Mutex<(bool, &'static str, u32)>; 2] = [
     std::sync::Mutex::new((false, "not built in", 0)),
 ];
 
-/// The JIT trial's verdict: the kernel draws only when its best frame is at
-/// least a tenth faster than the VM's (both timed as the frames will be
-/// drawn: raced, the pair sink's calls and marks included). A near tie went
-/// to the kernel before, and a light raced Formula's kernel could then draw
-/// slower than the VM would have (the spare: f1.6 at 50 fps, a trial of
-/// 1,014 against 1,075 µs drawn whole, then 2,253 µs raced against the VM's
-/// 1,612).
+/// The JIT trial's verdict for raced frames: the kernel draws only when its
+/// best frame is at least a tenth faster than the VM's (both timed as the
+/// frames will be drawn: raced, the pair sink's calls and marks included).
+/// A near tie went to the kernel before, and a light raced Formula's kernel
+/// could then draw slower than the VM would have (the spare: f1.6 at 50
+/// fps, a trial of 1,014 against 1,075 µs drawn whole, then 2,253 µs raced
+/// against the VM's 1,612): a raced frame's time depends on where its pairs
+/// fall against the scan and on the flash cache, which a few trial frames
+/// sample poorly.
 pub fn kernel_wins(kernel_us: u32, vm_us: u32) -> bool {
     u64::from(kernel_us) * 10 <= u64::from(vm_us) * 9
+}
+
+/// The trial's verdict: [`kernel_wins`] for raced frames; for frames drawn
+/// whole (a `rate` Formula, a formula look), whose trial times exactly what
+/// will run, the faster as before.
+pub fn kernel_keeps(kernel_us: u32, vm_us: u32, raced: bool) -> bool {
+    if raced {
+        kernel_wins(kernel_us, vm_us)
+    } else {
+        kernel_us < vm_us
+    }
+}
+
+/// A raced trial frame's time: its draw (`drawn_us`, from before its rows'
+/// draw to after the last pair, the pair writes in it) less the µs it waited
+/// for the scan (at its start and for pairs' windows: not the kernel's or
+/// the VM's work).
+pub fn raced_trial_us(drawn_us: u32, waited_us: u32) -> u32 {
+    drawn_us.saturating_sub(waited_us).max(1)
 }
 
 /// The playing formula's JIT status: (on, why not, code bytes).
@@ -2619,6 +2639,8 @@ mod jit {
         /// one's best render (µs).
         trial: u8,
         best: [u32; 2],
+        /// The trial's frames were raced ([`super::kernel_keeps`]).
+        raced: bool,
         /// Why the VM draws this formula (`None`: not decided yet).
         why: Option<&'static str>,
         /// When the heap last had no room for the kernel's build (the
@@ -2736,20 +2758,21 @@ mod jit {
         }
 
         /// A trial frame took `us` (the kernel's or the VM's; a look's for
-        /// a row, its frames drawing the rows its picture changed): after
-        /// [`TRIAL`] of them the kernel draws from then on if it was a tenth
-        /// faster ([`super::kernel_wins`]), else the VM (a formula never
-        /// gets slower with the JIT on).
-        pub(super) fn timed(&mut self, which: usize, kernel: bool, us: u32) {
+        /// a row, its frames drawing the rows its picture changed), `raced`
+        /// or drawn whole: after [`TRIAL`] of them the kernel draws from
+        /// then on if it wins ([`super::kernel_keeps`]), else the VM (a
+        /// formula never gets slower with the JIT on).
+        pub(super) fn timed(&mut self, which: usize, kernel: bool, us: u32, raced: bool) {
             let Some(k) = self.kernel.as_ref() else { return };
             let b = &mut self.best[usize::from(!kernel)];
             *b = (*b).min(us);
+            self.raced |= raced;
             self.trial += 1;
             if self.trial < TRIAL {
                 return;
             }
             let [kb, vb] = self.best;
-            if super::kernel_wins(kb, vb) {
+            if super::kernel_keeps(kb, vb, self.raced) {
                 log::info!("formula: kernel {kb} us a frame against the VM's {vb}: the kernel draws");
                 set_jit_status(which, true, "", k.code_bytes() as u32);
             } else {
@@ -3827,6 +3850,18 @@ mod tests {
         assert!(!kernel_wins(1_000, 1_000));
         assert!(!kernel_wins(u32::MAX, u32::MAX));
         assert!(kernel_wins(0, 1));
+        // Drawn whole (a `rate` Formula, a look): the faster, as before.
+        assert!(kernel_keeps(1_014, 1_075, false));
+        assert!(!kernel_keeps(1_014, 1_075, true));
+        assert!(!kernel_keeps(1_075, 1_075, false));
+    }
+
+    /// A raced trial frame is timed less its waits for the scan.
+    #[test]
+    fn a_raced_trial_frame_is_timed_without_its_waits() {
+        assert_eq!(raced_trial_us(3_000, 1_200), 1_800);
+        assert_eq!(raced_trial_us(3_000, 0), 3_000);
+        assert_eq!(raced_trial_us(1_000, 1_500), 1, "never 0 (0 is no trial frame)");
     }
 
     #[test]
@@ -4255,7 +4290,7 @@ mod tests {
     /// (4,840-4,850, past the 20 ms grid's 242 frames) and wraps at 4,850,
     /// the time past it carried into the next loop; an on-grid `loop 4`
     /// carries its remainder too (it restarted up to a frame late). A grid
-    /// frame (not raced: the first, a JIT trial, a `rate` one) in that last
+    /// frame (not raced: the first, a `rate` one) in that last
     /// partial frame draws `t` = 0, once.
     /// (Called from `a_raced_formula_writes_each_pair_as_it_is_drawn`: the
     /// hooks are the process's.)
