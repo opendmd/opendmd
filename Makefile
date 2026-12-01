@@ -93,7 +93,12 @@ FW_TRIPLE_ENV := $(subst -,_,$(shell echo $(FW_TRIPLE) | tr a-z A-Z))
 # The classic's builds name neither (firmware/.cargo/config.toml's defaults);
 # the S3's pass both.
 FW_TARGET_FLAG := $(if $(filter esp32,$(FW_CHIP)),, --target $(FW_TRIPLE))
-FW_MCU_ENV := $(if $(filter esp32,$(FW_CHIP)),,MCU=$(FW_CHIP) )
+FW_MCU_ENV := $(if $(filter esp32,$(FW_CHIP)),,MCU=$(FW_CHIP) )$(if $(filter-out 0,$(FW_PAD_KB)),OPENDMD_PAD_KB=$(FW_PAD_KB) )
+# A measurement option (never a release): FW_PAD_KB=N puts N KB of dead
+# code into the firmware's flash text (firmware/src/main.rs `PAD`), which
+# moves where the linker puts what follows it: an unrelated change's effect
+# on placement, at will. `make hot-map` shows where the hot path went.
+FW_PAD_KB ?= 0
 # The chip's own sdkconfig, layered after sdkconfig.defaults (the S3's only).
 FW_CHIP_SDKCONFIG := $(if $(filter esp32,$(FW_CHIP)),,$(CURDIR)/$(FW)/sdkconfig.s3)
 FW_PARTITIONS_4mb := $(FW)/partitions.csv
@@ -185,7 +190,7 @@ PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
-	fw-release fw-release-variant fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
+	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
 	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release refresh-tools-test
 
 # No request URL the web app makes may match EasyPrivacy or EasyList (uBlock
@@ -211,6 +216,8 @@ test:
 	target/updater-panel-timing-test ota/updater/test/panel_timing_vectors.txt
 	@echo "==> Testing tools/release-test-features-check.sh (no emulator test hooks in a release image)"
 	tools/release-test-features-check.sh --selftest
+	@echo "==> Testing tools/hot-map.py (the hot path's map: missing names, the block, cache conflicts)"
+	uv run --quiet tools/hot-map.py --selftest
 	@echo "==> Testing tools/fw-sign.py (the bundle signer: layouts, tampering, www packs)"
 	uv run --quiet tools/fw-sign.py selftest
 	@echo "==> Testing tools/gallery-key-check.py (an image with formula-add holds the committed gallery key, none a test key)"
@@ -828,6 +835,12 @@ fw-sdkconfig-flavour:
 	   echo $$want > $(FW)/target/sdkconfig.flavour; \
 	 fi
 	@$(call FW_SDKCONFIG_GUARD,$(FW)/target/$(FW_TRIPLE)/*/build/esp-idf-sys-*/out/sdkconfig)
+
+# Where the hot drawing path is in the last release build (or ELF=…), and
+# what it does to the flash cache (tools/hot-map.py; its list is
+# tools/hot_set.py, shared with check-iram.py): fails on a stale name.
+hot-map:
+	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(or $(ELF),$(FW_RELEASE_BINARY)) --check'
 
 fw-build: fw-sdkconfig-flavour
 	@$(FW_CONNECT_BENCH_GUARD)

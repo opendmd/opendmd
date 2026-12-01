@@ -21,44 +21,14 @@ Each entry is a regex matched against nm's demangled symbol names; at least
 one symbol must match, and every match must be in IRAM. Extend REQUIRED when
 something new is placed.
 """
+import pathlib
 import re
 import subprocess
 import sys
 
-# (regex on the demangled name, why it is in IRAM)
-REQUIRED = [
-    (r"^opendmd_psi::vm::frame::<128>$", "the VM's frame loop: every pixel step's dispatch"),
-    (r"^<opendmd_psi::vm::Rows>::begin::<128>$", "the VM's per-row entry"),
-    (r"^<opendmd_psi::vm::Rows>::finish$", "the VM's per-row compare"),
-    (r"^opendmd_psi::vm::fused::<128>$", "the fused runs"),
-    (r"^opendmd_firmware::panel::beam::pair$", "the raced pair hook (Formulas only)"),
-    (r"^opendmd_firmware::panel::write_pair$", "the pair writer (Formulas only)"),
-    (r"^opendmd_firmware::panel::write_row$", "the row writer"),
-    (r"^hub75_draw_span$", "the shim's span writer"),
-    (r"^hub75_draw_row_pair$", "the shim's row-pair writer"),
-    (r"^hub75_scan_pos$", "the scan read, twice a raced pair"),
-    (r"^opendmd_firmware::wake::give$", "the display's wake, run in the esp_timer ISR"),
-    (r"^opendmd_psi::draw::run::<128>$", "the draw stage's dispatch (display-isolation: Endless road)"),
-    (r"^<opendmd_psi::draw::Pen>::line$", "the line walker"),
-    (r"^opendmd_psi::draw::lane_prim::<128>$", "a lane loop's lines and dots"),
-    (r"^opendmd_psi::vm::run1_hot::", "recip's lane loop"),
-    (r"^opendmd_psi::vm::run2_hot::", "hash's lane loops"),
-    (r"^opendmd_psi::jit::changed_groups$", "the JIT's per-row compare"),
-    (r"^opendmd_psi::jit::device::shim_pick$", "the JIT's pick helper, a pixel"),
-    (r"^opendmd_psi::vm::cmp_lane::<128>$", "the fused compares' lane loop (P0b-4)"),
-]
-
-# A build without Formulas (FW_DISABLE=formulas): the GIF path's hottest
-# code, in the IRAM the Formulas' code leaves (opendmd-core `player`). Measured in
-# esp32sim (8 s of GIF playback with transitions, block profile, 2026-11-04):
-# 29 % of the instructions came from flash, these five 23 % of all of them.
-REQUIRED_NO_FORMULAS = [
-    (r"^<opendmd_core::gifslim::Lzw>::run::<", "the LZW decoder's loop (13 % of a GIF's instructions)"),
-    (r"^<opendmd_core::gifslim::Painter>::segment$", "the painter (6.5 %)"),
-    (r"^opendmd_core::compositor::compose_step$", "a transition's step"),
-    (r"^<opendmd_core::compositor::At>::value$", "a transition's pixel"),
-    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
-]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# The lists, shared with tools/hot-map.py.
+from hot_set import REQUIRED, REQUIRED_NO_FORMULAS, REQUIRED_S1  # noqa: E402
 
 # With SRAM1 as IRAM (FW_SRAM1_IRAM=1, the `sram1-iram` feature): .iram0.text
 # runs past 0x400A0000, and these are placed there too.
@@ -71,22 +41,6 @@ CLASSIC_IRAM_END = 0x400C0000
 def in_sram1(lo, hi):
     """.iram0.text runs into the classic's SRAM1 window (a `sram1-iram` build)."""
     return lo < CLASSIC_IRAM_END and hi > SRAM1_START
-REQUIRED_S1 = [
-    (r"^opendmd_psi::draw::run_lanes::<128>$", "the lane loops' driver (Starfield)"),
-    (r"^opendmd_psi::vm::lane_draw::<128>$", "a lane loop's step"),
-    (r"^opendmd_psi::program::eval$", "the scalar steps (Endless road)"),
-    (r"^opendmd_psi::program::code::writes_scalar$", "run_lanes' step test"),
-    (r"^opendmd_psi::program::code::arity$", "run_lanes' operand count"),
-    (r"^<opendmd_psi::program::Program>::vector_loop$", "a lane loop's shape"),
-    (r"^opendmd_psi::program::unpack_palettes$", "the palettes, a frame"),
-    (r"^opendmd_psi::vm::row_steps::<128>$", "the row steps"),
-    (r"^opendmd_psi::vm::next_row::<128>$", "the next row"),
-    (r"^opendmd_psi::jit::fill::<", "the JIT's words"),
-    (r"^opendmd_psi::jit::device::shim_div$", "the JIT's div helper"),
-    (r"^opendmd_psi::jit::device::shim_noise_o$", "the JIT's noise helper"),
-    (r"^opendmd_core::fx_psi::mark_pair$", "a raced pair's dirty marks"),
-    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
-]
 
 
 def sections(elf):
