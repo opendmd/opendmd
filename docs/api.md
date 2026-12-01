@@ -1364,8 +1364,8 @@ for this formula (in play)`, `the VM was faster for this formula in play
 (since boot)`, `no executable memory`, `too many values for the kernel`,
 `not in this build`). The kernel draws only if it is faster, decided twice:
 a trial of 8 frames (kernel and VM in turn, all drawn the same way:
-raced, or whole as in a play's transition; a raced trial's kernel must be
-a tenth faster), then, for a Formula whose frames race (not a `rate` one),
+raced, or whole as in a play's transition; the faster goes on), then, for
+a Formula whose frames race (not a `rate` one),
 a check in play once its frames race: 16 VM frames, then 64 of the
 kernel's, each engine's first 4 not counted, and the kernel stays only if
 its median frame is at least 5 % under the VM's (else the VM draws for the
@@ -1373,7 +1373,9 @@ rest of the play, and plays of the same Formula skip the kernel until the
 device restarts). With `on`, `why` says how far it got: `trial` (won the
 trial; for a raced Formula the check is still to come), `in-play` (the
 check's kernel frames), `won` (kept by the check); during the check's VM
-frames `on` is false, `why` `being checked in play (the VM's frames)`.
+frames `on` is false, `why` `being checked in play (the VM's frames)`
+(those frames are held for the refreshes the VM needs, and neither they
+nor the frames that build and check the kernel move the frame rate).
 `trial_us` and `play_us`, once timed: `[kernel, VM]` µs a frame, the
 trial's best and the check's medians (drawn less any wait for the scan). Also
 `render_us_total`/`renders`: the playing
