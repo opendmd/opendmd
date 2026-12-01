@@ -63,8 +63,8 @@ sprite ship {
   .DDGGWWWGD....
   ..DD..GGD.....
 }
-sprite drone {
-  key . 0, R #ff3058, P #c01890, Y #ffe040, K #601030
+sprite foe[2] {
+  key . 0, R #ff3058, P #c01890, Y #ffe040, K #601030, l #b8a898, m #7c6c60, d #483c38
   ..RRR..
   .RRRRR.
   RRYYRRP
@@ -72,6 +72,14 @@ sprite drone {
   RRYYRRP
   .PRRRP.
   ..PPP..
+
+  ..lmm..
+  .llmmm.
+  lmmmdmm
+  lmmdmmd
+  mmmmmdd
+  .mmddd.
+  ..ddd..
 }
 sprite dart {
   key . 0, G #50f070, D #189048, W #fff, Y #ffe040
@@ -104,16 +112,6 @@ sprite hulk {
   ...VVVPPPPVVVK..
   .....VVVKKK.....
 }
-sprite rock {
-  key . 0, l #b8a898, m #7c6c60, d #483c38
-  ..lmm..
-  .llmmm.
-  lmmmdmm
-  lmmdmmd
-  mmmmmdd
-  .mmddd.
-  ..ddd..
-}
 sprite crag {
   key . 0, l #b8a898, m #7c6c60, d #483c38
   ...lllmm....
@@ -135,8 +133,8 @@ sprite pod {
   CCCBB
   .BBB.
 }
-sprite boom1 {
-  key . 0, W #fff, Y #ffe040
+sprite boom[3] {
+  key . 0, W #fff, Y #ffe040, O #ff8c1a, R #d02818
   .......
   ...Y...
   ..YWY..
@@ -144,9 +142,7 @@ sprite boom1 {
   ..YWY..
   ...Y...
   .......
-}
-sprite boom2 {
-  key . 0, W #fff, Y #ffe040, O #ff8c1a
+
   ..OYO..
   .OYYYO.
   OYYWYYO
@@ -154,9 +150,7 @@ sprite boom2 {
   OYYWYYO
   .OYYYO.
   ..OYO..
-}
-sprite boom3 {
-  key . 0, O #ff8c1a, R #d02818
+
   .O...R.
   R..O...
   ......O
@@ -270,11 +264,7 @@ draw {
     if act * (s == r) * (age < fl) {
       if kind < 2 {
         if kind < 1 {
-          if rk {
-            spr(rock, ox - 3, oy - 3, j%4)
-          } else {
-            spr(drone, ox - 3, oy - 3)
-          }
+          spr(foe[rk], ox - 3, oy - 3, rk*(j%4))
         } else {
           spr(dart, ox - 4, oy - 2)
         }
@@ -291,16 +281,8 @@ draw {
       }
     } else {
       -- the hit: a flash, a fireball, embers
-      if bo < .3 {
-        spr(boom1, sx - 3, oy - 3)
-      } else {
-        if bo < .8 {
-          spr(boom2, sx - 3, oy - 3)
-        } else {
-          if bo < 1.5 {
-            spr(boom3, sx - 3, oy - 3)
-          }
-        }
+      if bo < 1.5 {
+        spr(boom[(bo >= .3) + (bo >= .8)], sx - 3, oy - 3)
       }
     }
     if act * (kind < 4) * (age >= 0) * (age < fl) {
