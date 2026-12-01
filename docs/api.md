@@ -1357,10 +1357,23 @@ every refresh),
 its frames are not raced, see `scan.beam`), `refreshes` (that in
 refreshes, its tier: 1 every refresh, 2 every 2nd, 4 …; 0 not raced),
 `compile_us` (the load's time, µs), `still` (the still cache's bytes) and `jit`:
-`{"on":true,"bytes":N}` while the JIT's kernel (N bytes of code) draws
+`{"on":true,"bytes":N,"why":…}` while the JIT's kernel (N bytes of code) draws
 its pixel stage, else `{"on":false,"why":"…"}` (e.g. `off (setting)`,
-`being checked`, `the VM is faster for this formula`, `no executable
-memory`, `too many values for the kernel`, `not in this build`), and `render_us_total`/`renders`: the playing
+`being checked`, `the VM is faster for this formula`, `the VM is faster
+for this formula (in play)`, `the VM was faster for this formula in play
+(since boot)`, `no executable memory`, `too many values for the kernel`,
+`not in this build`). The kernel draws only if it is faster, decided twice:
+a trial of 8 frames (kernel and VM in turn; a raced Formula's kernel must
+be a tenth faster), then, for a raced Formula, a check in play: 16 VM
+frames, then 64 of the kernel's, each engine's first 4 not counted, and
+the kernel stays only if its mean frame is at least 5 % under the VM's
+(else the VM draws for the rest of the play, and plays of the same
+Formula skip the kernel until the device restarts). With `on`, `why` says
+how far it got: `trial` (won the trial, frames not raced: no check in
+play), `in-play` (being checked in play), `won` (kept by the check).
+`trial_us` and `play_us`, once timed: `[kernel, VM]` µs a frame, the
+trial's best and the check's means (drawn less any wait for the scan). Also
+`render_us_total`/`renders`: the playing
 formula's render µs in all (wrapping) and renders since boot, whose
 differences give a stretch's exact mean (`frame_us` is a running mean of
 the last few frames). The whole inline path is at most 6,144 B (a longer

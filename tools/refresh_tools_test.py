@@ -12,10 +12,12 @@ The mock has no panel: its scan counters stay 0, so this tests the
 driving, not the numbers. Blue: a sweep of two rates and an A/B run each
 end with the saved timing back (checked through /api/config and the
 classic refresh the mock reports), the GIFs picked by their delays, a
-non-default saved timing put back as it was. Red: a refresh unlike the
+non-default saved timing put back as it was; the stage 1 pass criteria
+(`--check stage1`) pass a run that meets them. Red: a refresh unlike the
 table's stops the sweep (exit 1) and restores; a SIGTERM mid-run restores
 (exit 1); a device that goes away exits 2; a trial already running, and a
-saved timing whose refresh isn't the table's, are refused untouched. The
+saved timing whose refresh isn't the table's, are refused untouched; each
+way of missing a stage 1 criterion fails it. The
 refresh arithmetic of the tools, the mock and the docs' table agree.
 Needs the psi binary (PSI=, else opendmd-psi-cli/target/release/psi,
 built if missing).
@@ -140,7 +142,55 @@ def arithmetic():
           "the library's figure: 100 at the default, 339 at 425 Hz")
 
 
+def stage1_criteria():
+    """refresh-sweep's stage 1 pass criteria on made-up results: a run that
+    meets them passes; each way of missing one fails (red)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("refresh_sweep", TOOLS / "refresh-sweep.py")
+    sw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sw)
+
+    def row(fps, late=0.0, misses=0, **more):
+        m = {"fps": fps, "late_pct": late, "misses": misses, "steps": 0, "mode_flips": 0, "blitted_per_s": 0.0,
+             "torn": 0, "gave_up": 0, "iv_std": 0.1, "iv_mean": 2.0, "iv_max": 3.0, "holds": {2: 60}}
+        return {"m": m | more}
+
+    def gifs(torn=0, gave_up=0, misses=0):
+        return {"m": {"torn": torn, "gave_up": gave_up, "misses": misses}}
+
+    def run(r125, r250):
+        return {"125": {"items": r125}, "250": {"items": r250}}
+
+    base125 = {"f1.6-smooth": row(125.3, 0.01, 3), "f1.6-50": row(62.5), "f3-smooth": row(125.1, 0, 4),
+               "f4.5-smooth": row(63.6, 0.03, 4), "f7-smooth": row(62.5, retargets=2), "f7-50": row(62.5), "gifs": gifs()}
+    good250 = {"f1.6-smooth": row(250.9), "f1.6-50": row(62.7), "f3-smooth": row(125.4, 0.02), "f4.5-smooth": row(125.3),
+               "f7-smooth": row(96.0, 0.05), "f7-50": row(62.7), "gifs": gifs()}
+    base = run(base125, {})
+    lines = sw.stage1_checks(run(dict(base125), good250), base)
+    check(lines and all(ok for ok, _ in lines), f"stage 1 criteria: a run that meets them passes ({[l for ok, l in lines if not ok]})")
+    for what, r125, r250 in [
+        ("125 Hz slower than the baseline", base125 | {"f3-smooth": row(118.0, 0, 4)}, good250),
+        ("125 Hz later than the baseline", base125 | {"f7-smooth": row(62.5, 0.2)}, good250),
+        ("250 Hz light one not ~250", base125, good250 | {"f1.6-smooth": row(125.1)}),
+        ("250 Hz late frames", base125, good250 | {"f4.5-smooth": row(125.3, 0.3)}),
+        ("250 Hz slower than 125 Hz", base125, good250 | {"f7-50": row(31.3)}),
+        ("250 Hz a rate not kept", base125, good250 | {"f7-50": row(125.0)}),
+        ("250 Hz GIFs torn", base125, good250 | {"gifs": gifs(torn=2)}),
+        ("250 Hz misses", base125, good250 | {"f3-smooth": row(125.4, 0, 9)}),
+        ("250 Hz a steady Formula's hold flaps", base125, good250 | {"f7-smooth": row(96.0, 0.05, steps=4, mode_flips=5)}),
+        ("250 Hz a blitted Formula tears", base125, good250 | {"f7-smooth": row(96.0, 0.05, blitted_per_s=60.0, torn=1)}),
+        ("250 Hz judder", base125, good250 | {"f3-smooth": row(125.4, 0, iv_std=0.8)}),
+        ("250 Hz a long frame interval", base125, good250 | {"f3-smooth": row(125.4, 0, iv_max=6.0)}),
+        ("250 Hz no stage 1 counters", base125, good250 | {"f3-smooth": row(125.4, 0, steps=None)}),
+        ("125 Hz retargets over the baseline", base125 | {"f7-smooth": row(62.5, retargets=40)},
+         good250),
+    ]:
+        lines = sw.stage1_checks(run(r125, r250), base)
+        check(any(not ok for ok, _ in lines), f"red: stage 1 criteria fail when {what}")
+
+
 def main():
+    stage1_criteria()
     if not os.environ.get("PSI"):
         psi = ROOT / "opendmd-psi-cli" / "target" / "release" / "psi"
         if not psi.exists():
@@ -191,6 +241,17 @@ def main():
             m.req("PUT", "/api/config", {"panel": None})
             m.req("POST", "/api/reboot", {})
             time.sleep(0.5)
+
+            # Blue: the extended set's plumbing: a heavy Formula, its tinted
+            # run (the look amber while it runs, put back after).
+            out2 = tmp / "sweep-ext.json"
+            r = run("refresh-sweep.py", f"127.0.0.1:{m.port}", "--rates", "125", "--seconds", "1", "--settle", "0.2",
+                    "--formulas", "f12,fu", "--only-smooth", "--tinted", "fsw", "--gifs", "none", "--json", str(out2))
+            items = json.loads(out2.read_text())["rates"]["125"]["items"] if out2.exists() else {}
+            check(r.returncode == 0 and set(items) == {"f12-smooth", "fu-smooth", "fsw-smooth-amber"},
+                  f"extended: heavy, uneven and a tinted run measured ({r.returncode}, {list(items)}) {r.stderr[-300:]}")
+            check(m.get("/api/config").get("look") == "colour", "extended: the look back to colour after the tinted run")
+            check("iv_sd" in r.stdout and "flips" in r.stdout, "extended: the stage 1 columns in the table")
 
             # Red: a refresh unlike the table's at 16 MHz.
             m.get("/mock/refresh?model=classic&off_for=16")
