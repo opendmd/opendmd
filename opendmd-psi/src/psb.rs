@@ -33,6 +33,11 @@
 //! numbers (a `TAB`'s and an `SPR`'s place byte counts fours:
 //! `program::store_at`), and the built-in inputs (`ins`, flag bit 2).
 //!
+//! ABI 4 (after 1.1.0-beta.5): sprites with frames (`sprite NAME[n] {`):
+//! a sprite's header word carries `frames − 1` in bits 25..=30 and its rows
+//! are every frame's, and `spr`'s paint takes a fifth value, the frame (0
+//! for a plain sprite, whose store words are as before).
+//!
 //! A program is *portable*: laid out by the compiler but not narrowed or
 //! fused, and with no lane-loop marks (every `FOR`'s `c` 0). [`ABI`]
 //! changes whenever what a program means does; a player refuses another
@@ -50,7 +55,7 @@ use alloc::vec::Vec;
 /// The program format and the meaning of its steps. Bumped with any change
 /// to either; the web app reads the player's from `/api/status`
 /// (`psi_abi`) and the www pack carries the compiler that writes it.
-pub const ABI: u8 = 3;
+pub const ABI: u8 = 4;
 
 const MAGIC: &[u8; 3] = b"PSB";
 const F_LOOK: u8 = 1;
@@ -940,7 +945,8 @@ fn spr_ok(p: &Prog, place: u8) -> bool {
     }
     let h = crate::program::SprHead::new(&p.tables, place);
     let keys = ((p.tables[at] as u32) >> 20) & 31;
-    if !(h.w >= 1 && h.w <= 64 && h.h >= 1 && h.h <= 32 && keys <= 16)
+    // (Its frames' rows, all walked: `h` is every frame's.)
+    if !(h.w >= 1 && h.w <= 64 && h.fh >= 1 && h.fh <= 32 && h.frames <= 64 && keys <= 16)
         || at + h.words() > p.tables.len()
     {
         return false;

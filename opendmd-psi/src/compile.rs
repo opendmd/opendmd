@@ -6032,6 +6032,7 @@ impl<'s> Parser<'s> {
                     "`spr` draws a sprite: `spr(name, x, y)`, its name a `sprite name { … }`'s",
                 );
             };
+            let frame = self.dag.constant(0, at)?;
             // (Its place in fours, as `SPR` steps name it: `store_at`.)
             let at_tab = self.sprites[k].start / STORE_ALIGN;
             v[0] = self.dag.constant((at_tab as i32) << 16, at)?;
@@ -6051,6 +6052,9 @@ impl<'s> Parser<'s> {
             if n != 4 {
                 return self.err(t, format!("{usage} takes a sprite and its place"));
             }
+            // The frame (a plain sprite's: 0).
+            v[4] = frame;
+            n = 5;
         } else if kind == paint::PRINT {
             // The text: in quotes (its characters into the tables), or a value.
             let st = self.peek();

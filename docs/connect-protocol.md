@@ -320,8 +320,8 @@ other member of `a` is `bad-arg`, so a later controller can tell a panel
 that lacks a later argument.
 
 ```json
-{"abi":3,"gk":[0],"builtin":[["fire","Fire"],["big-clock","Big clock"]],"card":[["my-road","My road"]],"more":false}
-{"abi":3,"gk":[0],"builtin":[],"card":[["saved-023","Saved"],["saved-024","Saved"]],"more":true,"next":"saved-024"}
+{"abi":4,"gk":[0],"builtin":[["fire","Fire"],["big-clock","Big clock"]],"card":[["my-road","My road"]],"more":false}
+{"abi":4,"gk":[0],"builtin":[],"card":[["saved-023","Saved"],["saved-024","Saved"]],"more":true,"next":"saved-024"}
 ```
 
 - `abi` and `gk` (a build with `formula-add`, 5.7): the compiled format it

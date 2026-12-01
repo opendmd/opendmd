@@ -1334,7 +1334,7 @@ def live_parse(path: str):
     return head[1:], params
 
 
-PSI_ABI = 3
+PSI_ABI = 4
 # A build without Formulas (`--no-formulas`; the firmware without `psi`):
 # its own words for a Formula asked of it.
 NO_FORMULAS = "Formulas aren’t in this firmware build"

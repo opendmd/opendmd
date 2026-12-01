@@ -625,9 +625,10 @@ fn paint_prim(
         SPR => {
             // A sprite whose key gives colours (its keys' numbers paint
             // indices): a[0] its header's place in the tables (in fours:
-            // `store_at`), a[3] flip (1 across, 2 down, 3 both).
+            // `store_at`), a[3] flip (1 across, 2 down, 3 both), a[4] the
+            // frame (floored, wrapped; 0 for a plain sprite).
             let at = (a[0] >> 16) as u8;
-            let h = SprHead::new(&prog.tables, at);
+            let h = SprHead::new(&prog.tables, at).frame(a[4]);
             let (x0, y0) = (px(a[1]), py(a[2]));
             let flip = (a[3] >> 16) & 3;
             for v in 0..h.h as i32 {
