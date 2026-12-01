@@ -4,7 +4,7 @@
 # ///
 """Fail if a function that must run from IRAM was linked into flash.
 
-    uv run tools/check-iram.py <elf> [--tier none|lite|s1]
+    uv run tools/check-iram.py <elf> [--tier none|lite|s1] [--no-sram1]
 
 Code in flash runs through the 32 KB flash cache, and the board's flash is
 DIO at 40 MHz: a refill is microseconds. Which hot loops collide in the
@@ -63,6 +63,9 @@ def main():
         del args[k:k + 2]
         if tier not in ("none", "lite", "s1"):
             sys.exit("--tier none|lite|s1 (FW_SRAM1_IRAM=0|lite|1)")
+    # FW_HOT_IRAM: the hot set in IRAM proper, nothing in the SRAM1 window.
+    no_sram1 = "--no-sram1" in args
+    args = [a for a in args if a != "--no-sram1"]
     if len(args) != 1:
         sys.exit(__doc__)
     elf = args[0]
@@ -103,12 +106,15 @@ def main():
         for pat, why in [e for e in REQUIRED_LITE + REQUIRED_S1 if e not in tiers]:
             if not any(re.search(pat, n) for _, n in syms):
                 bad.append(f"  {pat}: no such function ({why}; FW_SRAM1_IRAM's lists): renamed or inlined?")
+    if no_sram1 and in_sram1(lo, hi):
+        bad.append(f"  .iram0.text ends at {hi:#x}, {hi - SRAM1_START:,} B into the SRAM1 window: the hot set does not fit IRAM proper")
     if bad:
         print("IRAM placement: hot functions outside IRAM or missing:\n" + "\n".join(bad))
         sys.exit(1)
     s1 = f", {hi - SRAM1_START:,} B of it in SRAM1" if in_sram1(lo, hi) else ""
     n = sum(1 for pat, why in required if psi or not ("opendmd_psi" in pat or "Formulas only" in why))
-    print(f"IRAM placement: {n} hot functions in .iram0.text ({hi - lo:,} B{s1}){'' if psi else ', a build without Formulas'}")
+    left = f", {SRAM1_START - hi:,} B of IRAM left" if hi < SRAM1_START and lo < CLASSIC_IRAM_END else ""
+    print(f"IRAM placement: {n} hot functions in .iram0.text ({hi - lo:,} B{s1}{left}){'' if psi else ', a build without Formulas'}")
 
 
 if __name__ == "__main__":

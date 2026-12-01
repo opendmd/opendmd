@@ -995,6 +995,11 @@ pub const FATIDX_CRASHES_OFF: u32 = 3;
 pub const CARD_COMPILE_CRASHES_OFF: u32 = 3;
 /// The read-ahead's filling task (`readahead`): card reads only (the SD
 /// probe's 4 KB does the same), at httpd's priority on CPU0 so a busy
-/// network does not starve it.
-pub const READAHEAD_STACK: usize = 4 * 1024;
+/// network does not starve it. 3 KB with FW_STACK_TRIM=1 (the classic's
+/// default: 2,120 B unused at 4 KB in the 2026-11-20 census;
+/// `display.readahead`'s stack low says what it leaves).
+pub const READAHEAD_STACK: usize = match option_env!("OPENDMD_STACK_TRIM") {
+    Some(_) => 3 * 1024,
+    None => 4 * 1024,
+};
 pub const READAHEAD_PRIORITY: u8 = 5;
