@@ -32,7 +32,9 @@ opendmd-psi = { path = "../opendmd-psi" }
 soak-test = []
 # The ESP32 build with SRAM1 as IRAM (opendmd-psi's `sram1-iram`): more hot
 # functions in IRAM.
-sram1-iram = ["opendmd-psi?/sram1-iram"]
+sram1-iram = ["iram-lite", "opendmd-psi?/sram1-iram"]
+# The light path's flash functions in IRAM (opendmd-psi's `iram-lite`).
+iram-lite = ["opendmd-psi?/iram-lite"]
 # Smooth motion (src/tween.rs): the shift tweener for prepared copies. Only
 # opendmd-pack and the art wasm module enable it; the firmware never does.
 tween = []

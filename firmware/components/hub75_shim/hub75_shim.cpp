@@ -104,6 +104,10 @@ static uint32_t s_scan_first = 0;
 static uint32_t s_scan_rest = 0;
 static uint32_t s_scan_row_bytes = 0;
 static uint32_t s_scan_row_us = 0;
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+/* The I2S device the scan reads (getDev(), once, at hub75_scan_init). */
+static i2s_dev_t *s_scan_dev = nullptr;
+#endif
 
 /*
  * OE driven high as a plain GPIO: GPIO_OUT's bit first, output enable, the
@@ -190,7 +194,9 @@ static inline uint32_t scan_desc_index(void) {
      * the end of this file. */
     return s3_scan_desc_index();
 #else
-    const uint32_t addr = getDev()->out_link_dscr;
+    /* (The device, kept at hub75_scan_init: getDev() is the library's, in
+     * flash, and this runs twice a raced pair from IRAM.) */
+    const uint32_t addr = s_scan_dev->out_link_dscr;
     const uint32_t off = addr - s_scan_desc;
     const uint32_t idx = off / sizeof(HUB75_DMA_DESCRIPTOR_T);
     return idx < s_scan_count ? idx : UINT32_MAX;
@@ -251,6 +257,7 @@ extern "C" void hub75_scan_init(void) {
             return;
         }
     }
+    s_scan_dev = getDev();
     s_scan_count = count;
     s_scan_per_row = per_row;
     s_scan_first = first;

@@ -814,7 +814,7 @@ static ORDERS: [[u8; H]; 2] = {
 /// The frame loop's next row of `rows` in the scratch's order (`H`: none
 /// left). (Out of IRAM: once a row.)
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 fn next_row<const N: usize>(scratch: &mut Scratch<N>, rows: u32) -> usize {
     loop {
         let i = usize::from(scratch.next);
@@ -1365,7 +1365,7 @@ pub fn scene_rows<const N: usize>(
 /// `cycle`'s turns (`code::TURN`, the section's last steps) turn the
 /// formula's palette slots in `own` for the row.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
 pub(crate) fn row_steps<const N: usize>(
     prog: &Prog,
     scratch: &mut Scratch<N>,
@@ -1425,6 +1425,7 @@ impl<'a> Rows<'a> {
     /// pair's second (`p + 16`), the pair told to the scratch's sink. (Out
     /// of the IRAM loop: 16 pairs a frame.)
     #[inline(never)]
+    #[cfg_attr(all(target_os = "espidf", feature = "iram-lite"), link_section = ".iram1.lite")]
     fn tell<const N: usize>(&mut self, out: &[u8], scratch: &mut Scratch<N>) {
         self.finish(out);
         let last = core::mem::replace(&mut scratch.last, 0) as usize;

@@ -13,8 +13,12 @@ publish = false
 
 [features]
 # The ESP32 build with SRAM1 as IRAM (sdkconfig ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM,
-# the Makefile's FW_SRAM1_IRAM=1): the next hottest functions placed there too.
-sram1-iram = []
+# the Makefile's FW_SRAM1_IRAM=1): the next hottest functions placed there too
+# (tools/hot_set.py REQUIRED_S1), the light path's first (`iram-lite`).
+sram1-iram = ["iram-lite"]
+# The light path's flash functions in IRAM (FW_SRAM1_IRAM=lite; REQUIRED_LITE):
+# a light Formula's row and pair code, ~4 KB.
+iram-lite = []
 default = ["tables", "compiler"]
 # The compiler (text -> program). The player never compiles: it loads
 # programs the browser or the build compiled (`psb`), so the firmware

@@ -43,6 +43,34 @@ intervals — is a constant in `firmware/src/config.rs`, except the panel
 timing, which is a setting (below). If the panels stay dark, the first thing
 to try is the `fm6126a` driver chip.
 
+## Memory options of the classic build
+
+Three choices about where the classic ESP32's memory goes are on in its
+release build. Each has an off-switch for A/B builds (`make fw-release …
+FW_HOT_IRAM=0`); a build with one switched off is marked as a measurement
+build in its version (`-m.ni`, `-m.ns`, `-m.nr`) and `make release` refuses
+it. The ESP32-S3 build has none of them.
+
+- **`FW_HOT_IRAM`** (default `1`): the drawing path's hottest flash code
+  (`tools/hot_set.py`: a Formula's row and pair code, the lane loops, the
+  JIT's helpers, ~10.5 KB) runs from internal RAM, so its speed does not
+  depend on where other code lands in flash. The room comes from the WiFi
+  driver's receive path, moved to flash (it runs on the other CPU, whose
+  flash cache is its own), and two small IDF options (encrypted flash
+  writes off, the ring buffer in flash). On the spare a light Formula drew
+  ~9 % faster than 1.1.0-beta.5 (2026-12-01); uploads ran at 155-267 KB/s
+  against 264-313 with it off (three runs each: one slow one so far).
+  `FW_HOT_IRAM=heap` makes the room by moving the heap's code to flash
+  instead (a fallback); `0` leaves it all in flash, as before.
+- **`FW_STACK_TRIM`** (default `1`): two task stacks smaller, lwIP's
+  (3 KB -> 2.5 KB) and each idle task's (1.5 KB -> 1.25 KB), each leaving at
+  least 512 B unused on its deepest measured path. `FW_STACK_WATCH=1` (test
+  builds only) stops at the first write past any task's stack.
+- **`FW_RTC_HEAP`** (default `1`): the 8 KB of RTC FAST memory, unused
+  otherwise and reachable from CPU0 only, holds Remote control's TLS
+  buffers while a session is open, so they don't come out of the main heap.
+  `/api/status` `heap.rtc` shows how much it holds.
+
 ## Panel timing
 
 The HUB75 driver's five timing options are settings, so a fussy panel can

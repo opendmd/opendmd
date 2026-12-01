@@ -17,7 +17,8 @@
 //! - A slot's close forgets it before the slot is free (`fatidx::v_close`),
 //!   and a block read for a slot that was closed meanwhile is dropped (the
 //!   generation changed), so no freed cluster's bytes are ever served.
-//! - The filling task is resident: started once (4 KB of stack, kept), it
+//! - The filling task is resident: started once ([`crate::config::READAHEAD_STACK`]
+//!   of stack, kept), it
 //!   waits on a semaphore of its own while no file is followed, and
 //!   the network worker wakes it ([`tick`]). Until 2026-11-03 it was a task
 //!   started for each file, which ended after it: every start and end cost

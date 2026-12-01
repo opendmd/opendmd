@@ -55,6 +55,8 @@ mod diag;
 mod dns_server;
 mod events;
 mod fatidx;
+#[cfg(feature = "rtc-heap")]
+mod rtcheap;
 mod task;
 mod uclock;
 mod files;
@@ -564,6 +566,32 @@ const TURN_WHOLE: Duration = Duration::from_millis(50);
 fn arm_beam(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &opendmd_core::engine::Engine) {
     opendmd_core::fx_psi::arm_beam(!off && panel.beam_ok() && !looks.is_on() && !eng.is_transitioning());
 }
+
+/// `FW_PAD_KB` (a measurement build only; `OPENDMD_PAD_KB` at build
+/// time): that many KB of dead bytes at the start of flash text
+/// (`.flash_pad`, hub75_shim's opendmd_pad.lf), so every function in flash
+/// moves by the same amount against the rodata (`make hot-map` shows
+/// where). Empty in every other build.
+const PAD_KB: usize = match option_env!("OPENDMD_PAD_KB") {
+    Some(s) => parse_kb(s),
+    None => 0,
+};
+
+const fn parse_kb(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut n = 0;
+    while i < b.len() {
+        assert!(b[i].is_ascii_digit(), "OPENDMD_PAD_KB: a number of KB");
+        n = n * 10 + (b[i] - b'0') as usize;
+        i += 1;
+    }
+    n
+}
+
+#[used]
+#[link_section = ".flash_pad"]
+static PAD: [u8; PAD_KB * 1024] = [0; PAD_KB * 1024];
 
 fn main() -> Result<()> {
     esp_idf_svc::sys::link_patches();

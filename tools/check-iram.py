@@ -4,7 +4,7 @@
 # ///
 """Fail if a function that must run from IRAM was linked into flash.
 
-    uv run tools/check-iram.py <elf>
+    uv run tools/check-iram.py <elf> [--tier none|lite|s1] [--no-sram1]
 
 Code in flash runs through the 32 KB flash cache, and the board's flash is
 DIO at 40 MHz: a refill is microseconds. Which hot loops collide in the
@@ -21,44 +21,14 @@ Each entry is a regex matched against nm's demangled symbol names; at least
 one symbol must match, and every match must be in IRAM. Extend REQUIRED when
 something new is placed.
 """
+import pathlib
 import re
 import subprocess
 import sys
 
-# (regex on the demangled name, why it is in IRAM)
-REQUIRED = [
-    (r"^opendmd_psi::vm::frame::<128>$", "the VM's frame loop: every pixel step's dispatch"),
-    (r"^<opendmd_psi::vm::Rows>::begin::<128>$", "the VM's per-row entry"),
-    (r"^<opendmd_psi::vm::Rows>::finish$", "the VM's per-row compare"),
-    (r"^opendmd_psi::vm::fused::<128>$", "the fused runs"),
-    (r"^opendmd_firmware::panel::beam::pair$", "the raced pair hook (Formulas only)"),
-    (r"^opendmd_firmware::panel::write_pair$", "the pair writer (Formulas only)"),
-    (r"^opendmd_firmware::panel::write_row$", "the row writer"),
-    (r"^hub75_draw_span$", "the shim's span writer"),
-    (r"^hub75_draw_row_pair$", "the shim's row-pair writer"),
-    (r"^hub75_scan_pos$", "the scan read, twice a raced pair"),
-    (r"^opendmd_firmware::wake::give$", "the display's wake, run in the esp_timer ISR"),
-    (r"^opendmd_psi::draw::run::<128>$", "the draw stage's dispatch (display-isolation: Endless road)"),
-    (r"^<opendmd_psi::draw::Pen>::line$", "the line walker"),
-    (r"^opendmd_psi::draw::lane_prim::<128>$", "a lane loop's lines and dots"),
-    (r"^opendmd_psi::vm::run1_hot::", "recip's lane loop"),
-    (r"^opendmd_psi::vm::run2_hot::", "hash's lane loops"),
-    (r"^opendmd_psi::jit::changed_groups$", "the JIT's per-row compare"),
-    (r"^opendmd_psi::jit::device::shim_pick$", "the JIT's pick helper, a pixel"),
-    (r"^opendmd_psi::vm::cmp_lane::<128>$", "the fused compares' lane loop (P0b-4)"),
-]
-
-# A build without Formulas (FW_DISABLE=formulas): the GIF path's hottest
-# code, in the IRAM the Formulas' code leaves (opendmd-core `player`). Measured in
-# esp32sim (8 s of GIF playback with transitions, block profile, 2026-11-04):
-# 29 % of the instructions came from flash, these five 23 % of all of them.
-REQUIRED_NO_FORMULAS = [
-    (r"^<opendmd_core::gifslim::Lzw>::run::<", "the LZW decoder's loop (13 % of a GIF's instructions)"),
-    (r"^<opendmd_core::gifslim::Painter>::segment$", "the painter (6.5 %)"),
-    (r"^opendmd_core::compositor::compose_step$", "a transition's step"),
-    (r"^<opendmd_core::compositor::At>::value$", "a transition's pixel"),
-    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
-]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# The lists, shared with tools/hot-map.py.
+from hot_set import REQUIRED, REQUIRED_LITE, REQUIRED_NO_FORMULAS, REQUIRED_S1  # noqa: E402
 
 # With SRAM1 as IRAM (FW_SRAM1_IRAM=1, the `sram1-iram` feature): .iram0.text
 # runs past 0x400A0000, and these are placed there too.
@@ -71,22 +41,6 @@ CLASSIC_IRAM_END = 0x400C0000
 def in_sram1(lo, hi):
     """.iram0.text runs into the classic's SRAM1 window (a `sram1-iram` build)."""
     return lo < CLASSIC_IRAM_END and hi > SRAM1_START
-REQUIRED_S1 = [
-    (r"^opendmd_psi::draw::run_lanes::<128>$", "the lane loops' driver (Starfield)"),
-    (r"^opendmd_psi::vm::lane_draw::<128>$", "a lane loop's step"),
-    (r"^opendmd_psi::program::eval$", "the scalar steps (Endless road)"),
-    (r"^opendmd_psi::program::code::writes_scalar$", "run_lanes' step test"),
-    (r"^opendmd_psi::program::code::arity$", "run_lanes' operand count"),
-    (r"^<opendmd_psi::program::Program>::vector_loop$", "a lane loop's shape"),
-    (r"^opendmd_psi::program::unpack_palettes$", "the palettes, a frame"),
-    (r"^opendmd_psi::vm::row_steps::<128>$", "the row steps"),
-    (r"^opendmd_psi::vm::next_row::<128>$", "the next row"),
-    (r"^opendmd_psi::jit::fill::<", "the JIT's words"),
-    (r"^opendmd_psi::jit::device::shim_div$", "the JIT's div helper"),
-    (r"^opendmd_psi::jit::device::shim_noise_o$", "the JIT's noise helper"),
-    (r"^opendmd_core::fx_psi::mark_pair$", "a raced pair's dirty marks"),
-    (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
-]
 
 
 def sections(elf):
@@ -101,9 +55,20 @@ def sections(elf):
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    tier = None
+    if "--tier" in args:
+        k = args.index("--tier")
+        tier = args[k + 1] if k + 1 < len(args) else ""
+        del args[k:k + 2]
+        if tier not in ("none", "lite", "s1"):
+            sys.exit("--tier none|lite|s1 (FW_SRAM1_IRAM=0|lite|1)")
+    # FW_HOT_IRAM: the hot set in IRAM proper, nothing in the SRAM1 window.
+    no_sram1 = "--no-sram1" in args
+    args = [a for a in args if a != "--no-sram1"]
+    if len(args) != 1:
         sys.exit(__doc__)
-    elf = sys.argv[1]
+    elf = args[0]
     try:
         lo, hi = sections(elf)
         text = subprocess.run(["xtensa-esp32-elf-nm", "-C", "--defined-only", elf], capture_output=True, text=True, check=True).stdout
@@ -118,7 +83,12 @@ def main():
     # place, and no raced pairs (only Formulas race the beam).
     psi = any(n.startswith("opendmd_psi::") for _, n in syms)
     bad = []
-    required = REQUIRED + (REQUIRED_S1 if in_sram1(lo, hi) else []) + ([] if psi else REQUIRED_NO_FORMULAS)
+    # The tier the build asked for (FW_SRAM1_IRAM: the Makefile says),
+    # else what the image shows (.iram0.text into the SRAM1 window: 1).
+    if tier is None:
+        tier = "s1" if in_sram1(lo, hi) else "none"
+    tiers = {"none": [], "lite": REQUIRED_LITE, "s1": REQUIRED_LITE + REQUIRED_S1}[tier]
+    required = REQUIRED + tiers + ([] if psi else REQUIRED_NO_FORMULAS)
     for pat, why in required:
         if not psi and ("opendmd_psi" in pat or "Formulas only" in why):
             continue
@@ -129,12 +99,22 @@ def main():
         for a, n in hits:
             if not lo <= a < hi:
                 bad.append(f"  {n} at {a:#x} is in flash, not IRAM ({why})")
+    # The SRAM1 list's names exist in every build with Formulas (in flash
+    # without SRAM1): a renamed one fails here, not first in the rare
+    # FW_SRAM1_IRAM=1 build (an `unpack_palettes` gone stale broke it).
+    if psi:
+        for pat, why in [e for e in REQUIRED_LITE + REQUIRED_S1 if e not in tiers]:
+            if not any(re.search(pat, n) for _, n in syms):
+                bad.append(f"  {pat}: no such function ({why}; FW_SRAM1_IRAM's lists): renamed or inlined?")
+    if no_sram1 and in_sram1(lo, hi):
+        bad.append(f"  .iram0.text ends at {hi:#x}, {hi - SRAM1_START:,} B into the SRAM1 window: the hot set does not fit IRAM proper")
     if bad:
-        print("IRAM placement: hot functions outside IRAM:\n" + "\n".join(bad))
+        print("IRAM placement: hot functions outside IRAM or missing:\n" + "\n".join(bad))
         sys.exit(1)
     s1 = f", {hi - SRAM1_START:,} B of it in SRAM1" if in_sram1(lo, hi) else ""
     n = sum(1 for pat, why in required if psi or not ("opendmd_psi" in pat or "Formulas only" in why))
-    print(f"IRAM placement: {n} hot functions in .iram0.text ({hi - lo:,} B{s1}){'' if psi else ', a build without Formulas'}")
+    left = f", {SRAM1_START - hi:,} B of IRAM left" if hi < SRAM1_START and lo < CLASSIC_IRAM_END else ""
+    print(f"IRAM placement: {n} hot functions in .iram0.text ({hi - lo:,} B{s1}{left}){'' if psi else ', a build without Formulas'}")
 
 
 if __name__ == "__main__":

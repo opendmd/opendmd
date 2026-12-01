@@ -29,6 +29,9 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # Makefile with this: FW_SRAM1_IRAM=1): up to 40 KB more IRAM, taken from the
 # top of the D/IRAM heap byte for byte, for the next hottest functions.
 sram1-iram = ["opendmd-core/sram1-iram"]
+# The light path's tier of it alone (FW_SRAM1_IRAM=lite, tools/hot_set.py
+# REQUIRED_LITE): ~4 KB.
+iram-lite = ["opendmd-core/iram-lite"]
 # The emulator's no-card lane (`make emu-nocard`, src/nocard_test.rs): a
 # settings change with no card, kept across a restart. Never in a release.
 nocard-test = []
@@ -119,6 +122,10 @@ jit = ["formulas", "opendmd-core/psi-jit"]
 # trusted-certificate callback, one more socket), so a build without it is
 # today's, bit for bit.
 connect = ["opendmd-core/connect"]
+# The RTC FAST memory (8 KB, the classic's CPU0 only) as a private heap for
+# Remote control's TLS on its CPU0 worker (src/rtcheap.rs; FW_RTC_HEAP=1,
+# the classic's default).
+rtc-heap = []
 # The device tests' measuring half (src/connect/measure.rs: the telemetry,
 # the /api/debug/connect hooks, full and resumed handshake jobs, mbedTLS's
 # byte counts), never in a shipping build: what is left of spike S0's for

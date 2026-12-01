@@ -3201,8 +3201,11 @@ fn psi_abi() -> String {
 /// opened at, its raced frame time (µs on the refresh grid; 0 when its
 /// frames are not raced) and the refreshes that is (its tier: 1, 2, 4 …;
 /// 0 not raced), the last formula compile's time, the heap its still cache
-/// holds (B, 0 none), and the JIT: `{"on":true,"bytes":N}` while a kernel
-/// draws its pixel stage, else `{"on":false,"why":"…"}`; empty otherwise.
+/// holds (B, 0 none), and the JIT: `{"on":true,"bytes":N,"why":"trial"|
+/// "in-play"|"won"}` while a kernel draws its pixel stage (`on` false, why
+/// "being checked in play …", during the in-play check's VM frames), else
+/// `{"on":false,"why":"…"}`, with `trial_us`/`play_us` ([kernel, VM] µs)
+/// once timed; empty otherwise.
 #[cfg(feature = "psi")]
 fn formula_json(path: &str) -> String {
     let (us, ms, asked, compile_us) = opendmd_core::fx_psi::stats();
@@ -3234,13 +3237,26 @@ fn jit_json_of(look: bool) -> String {
         } else {
             opendmd_core::fx_psi::jit_status()
         };
+        // The trial's best frames and the in-play check's means, [kernel,
+        // VM] µs, with what they decided (the kernel drawing, or the VM
+        // faster); none before.
+        let (trial, play) = opendmd_core::fx_psi::jit_figures(usize::from(look));
+        let timed = on || why.starts_with("the VM is faster") || why.starts_with("being checked in play");
+        let figures = |name: &str, f: [u32; 2]| {
+            if timed && f != [0; 2] {
+                format!(r#","{name}":[{},{}]"#, f[0], f[1])
+            } else {
+                String::new()
+            }
+        };
+        let figures = figures("trial_us", trial) + &figures("play_us", play);
         if on {
-            return format!(r#"{{"on":true,"bytes":{bytes}}}"#);
+            return format!(r#"{{"on":true,"bytes":{bytes},"why":{}{figures}}}"#, json_string(why));
         }
         if !opendmd_core::fx_psi::jit_allowed() {
             return r#"{"on":false,"why":"off (setting)"}"#.into();
         }
-        format!(r#"{{"on":false,"why":{}}}"#, json_string(why))
+        format!(r#"{{"on":false,"why":{}{figures}}}"#, json_string(why))
     }
     #[cfg(not(feature = "jit"))]
     {
@@ -3296,9 +3312,21 @@ fn main_stack_json() -> String {
         r#","transitions_cut":{cut},"transitions_cut_upload":{up},"main_stack":{},"pushed":{}"#,
         crate::state::MAIN_STACK_UNUSED.load(Relaxed),
         crate::state::PIXELS_PUSHED.load(Relaxed)
-    );
+    ) + &rtc_heap_json();
     #[cfg(not(feature = "probe"))]
-    format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up}"#)
+    {
+        format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up}"#) + &rtc_heap_json()
+    }
+}
+
+/// `heap.rtc`: the RTC FAST memory's private heap (`rtc-heap`), `null`
+/// without it.
+fn rtc_heap_json() -> String {
+    #[cfg(feature = "rtc-heap")]
+    let j = crate::rtcheap::status_json();
+    #[cfg(not(feature = "rtc-heap"))]
+    let j = "null";
+    format!(r#","rtc":{j}"#)
 }
 
 /// `formula_look` in the status: `null`, or what is drawn over the picture

@@ -3,6 +3,7 @@
 # `net`'s counts and the abort of a dead connection at close. Hence lwip below.
 idf_component_register(SRCS "hub75_shim.cpp" "netdiag.c" "netstat.c"
                        INCLUDE_DIRS "include"
+                       LDFRAGMENTS "opendmd_pad.lf"
                        REQUIRES ESP32-HUB75-MatrixPanel-I2S-DMA esp_timer lwip)
 
 # The project builds C components at -Os (CONFIG_COMPILER_OPTIMIZATION_SIZE).

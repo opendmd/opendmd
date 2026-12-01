@@ -777,8 +777,18 @@ mod on {
             w.stacks[k] = (b, 0);
             w.stack_n = k + 1;
         }
+        // (With `rtc-heap`, the internal heaps only: the RTC FAST memory's
+        // private heap is the PRO CPU's alone, and this may run on CPU1.)
+        #[cfg(feature = "rtc-heap")]
         // SAFETY: the callback only writes the `Walk` passed as its user data.
-        unsafe { sys::heap_caps_walk_all(Some(walker), (&mut *w as *mut Walk).cast()) };
+        unsafe {
+            sys::heap_caps_walk(sys::MALLOC_CAP_INTERNAL, Some(walker), (&mut *w as *mut Walk).cast())
+        };
+        #[cfg(not(feature = "rtc-heap"))]
+        // SAFETY: the callback only writes the `Walk` passed as its user data.
+        unsafe {
+            sys::heap_caps_walk_all(Some(walker), (&mut *w as *mut Walk).cast())
+        };
         w
     }
 

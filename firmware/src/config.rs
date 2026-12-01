@@ -995,6 +995,7 @@ pub const FATIDX_CRASHES_OFF: u32 = 3;
 pub const CARD_COMPILE_CRASHES_OFF: u32 = 3;
 /// The read-ahead's filling task (`readahead`): card reads only (the SD
 /// probe's 4 KB does the same), at httpd's priority on CPU0 so a busy
-/// network does not starve it.
+/// network does not starve it. (Not trimmed: its card error paths were
+/// never measured; `display.readahead`'s stack low says what it leaves.)
 pub const READAHEAD_STACK: usize = 4 * 1024;
 pub const READAHEAD_PRIORITY: u8 = 5;

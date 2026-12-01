@@ -280,7 +280,7 @@ Sent chunked (`Transfer-Encoding: chunked`), written out as it is made; a client
 | `entries`, `manifest` | playlist length; the playlist file in play (`/sdcard/…`) |
 | `index_state` | `"ready"`, `"building"` or `"unavailable"` |
 | `www_version`, `www` | the web app's version (null if none is good); `GET /api/www`'s object |
-| `heap` | `{free, floor, idf_min, transitions_cut, transitions_cut_upload}`: bytes now, lowest, the system's lowest; transitions the heap gate cut since boot; `transitions_cut_upload` the transitions cut because an upload (a LAN one or a Connect send) was in hand or in the last 10 s (a probe build adds `main_stack`, the main task's stack bytes never used, and `pushed`, pixels pushed to the panel) |
+| `heap` | `{free, floor, idf_min, transitions_cut, transitions_cut_upload, rtc}`: bytes now, lowest, the system's lowest; transitions the heap gate cut since boot; `transitions_cut_upload` the transitions cut because an upload (a LAN one or a Connect send) was in hand or in the last 10 s; `rtc` the classic's RTC FAST memory as Remote control's TLS heap, `{size, free, low, moved, fell_back, wrong_core}` (bytes it has, free now, the least free since boot, bytes allocated there since boot, allocations that found it full and took the normal heap, blocks of it given back on CPU1: leaked, never expected), `null` where it is not in use (the S3, or a build without it); its bytes are not in `free` (a probe build adds `main_stack`, the main task's stack bytes never used, and `pushed`, pixels pushed to the panel) |
 | `heap_floor_at` | `{task0, task1, largest}`: tasks on each core and the largest free block at the lowest; null until then |
 | `refresh_hz`, `refresh_us` | the panel's refresh rate as its driver library works it out from the data clock asked for (Hz, at most 255), and the refresh measured off its scan at start-up (µs a refresh; 0 when it could not be measured): the one raced Formulas follow, so 8,547 is about 117 a second. On the ESP32 the two disagree, because the library's sum uses the asked clock and the ESP32 runs another (`panel`'s `i2s_speed`): at the default timing `refresh_hz` is 100 and `refresh_us` about 7,987, a real 125 Hz (docs/firmware.md, Panel timing, has every setting's pair). On the ESP32-S3 they agree. Read `refresh_us` for the real rate |
 | `deadline_misses`, `worst_lateness_ms` | all late frames; the worst since boot, ms |
@@ -1357,10 +1357,28 @@ every refresh),
 its frames are not raced, see `scan.beam`), `refreshes` (that in
 refreshes, its tier: 1 every refresh, 2 every 2nd, 4 …; 0 not raced),
 `compile_us` (the load's time, µs), `still` (the still cache's bytes) and `jit`:
-`{"on":true,"bytes":N}` while the JIT's kernel (N bytes of code) draws
+`{"on":true,"bytes":N,"why":…}` while the JIT's kernel (N bytes of code) draws
 its pixel stage, else `{"on":false,"why":"…"}` (e.g. `off (setting)`,
-`being checked`, `the VM is faster for this formula`, `no executable
-memory`, `too many values for the kernel`, `not in this build`), and `render_us_total`/`renders`: the playing
+`being checked`, `the VM is faster for this formula`, `the VM is faster
+for this formula (in play)`, `the VM was faster for this formula in play
+(since boot)`, `no executable memory`, `too many values for the kernel`,
+`not in this build`). The kernel draws only if it is faster, decided twice:
+a trial of 8 frames (kernel and VM in turn, all drawn the same way:
+raced, or whole as in a play's transition; the faster goes on), then, for
+a Formula whose frames race (not a `rate` one),
+a check in play once its frames race: 16 VM frames, then 64 of the
+kernel's, each engine's first 4 not counted, and the kernel stays only if
+its median frame is at least 5 % under the VM's (else the VM draws for the
+rest of the play, and plays of the same Formula skip the kernel until the
+device restarts). With `on`, `why` says how far it got: `trial` (won the
+trial; for a raced Formula the check is still to come), `in-play` (the
+check's kernel frames), `won` (kept by the check); during the check's VM
+frames `on` is false, `why` `being checked in play (the VM's frames)`
+(those frames are held for the refreshes the VM needs, and neither they
+nor the frames that build and check the kernel move the frame rate).
+`trial_us` and `play_us`, once timed: `[kernel, VM]` µs a frame, the
+trial's best and the check's medians (drawn less any wait for the scan). Also
+`render_us_total`/`renders`: the playing
 formula's render µs in all (wrapping) and renders since boot, whose
 differences give a stretch's exact mean (`frame_us` is a running mean of
 the last few frames). The whole inline path is at most 6,144 B (a longer

@@ -180,9 +180,20 @@ fn is_psram(p: *mut c_void) -> bool {
 #[optimize(size)]
 #[inline(never)]
 pub unsafe extern "C" fn tls_calloc(n: usize, size: usize) -> *mut c_void {
+    // `rtc-heap`: Remote control's own larger blocks (its records, its
+    // session's state) in the RTC FAST memory, on its CPU0 worker; the
+    // normal heap for the rest and when that is full.
+    #[cfg(feature = "rtc-heap")]
+    let p = crate::rtcheap::calloc(n, size);
+    #[cfg(not(any(feature = "rtc-heap", all(esp32s3, feature = "psram-tls"))))]
+    let p: *mut c_void = std::ptr::null_mut();
     // As IDF's own (CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC): internal RAM.
     #[cfg(not(all(esp32s3, feature = "psram-tls")))]
-    let p = sys::heap_caps_calloc(n, size, sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT);
+    let p = if p.is_null() {
+        sys::heap_caps_calloc(n, size, sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT)
+    } else {
+        p
+    };
     // `psram-tls`: PSRAM, internal RAM only if that fails.
     #[cfg(all(esp32s3, feature = "psram-tls"))]
     let p = {
@@ -220,6 +231,11 @@ pub unsafe extern "C" fn tls_free(p: *mut c_void) {
             if is_psram(p) {
                 TLS_PSRAM.fetch_sub(size, Relaxed);
             }
+        }
+        #[cfg(feature = "rtc-heap")]
+        if crate::rtcheap::contains(p) {
+            crate::rtcheap::free(p);
+            return;
         }
         sys::heap_caps_free(p);
     }
@@ -847,7 +863,7 @@ pub fn lookup(host: String) -> Result<(), String> {
     })
 }
 
-#[cfg(feature = "connect-measure")]
+#[cfg(any(feature = "connect-measure", feature = "rtc-heap"))]
 extern "C" {
     // mbedtls/platform.h (MBEDTLS_PLATFORM_MEMORY, which IDF defines).
     fn mbedtls_platform_set_calloc_free(
@@ -856,13 +872,17 @@ extern "C" {
     ) -> c_int;
 }
 
-/// A measuring build counts mbedTLS's bytes through its own allocator.
+/// A measuring build counts mbedTLS's bytes through its own allocator;
+/// with `rtc-heap` it places Remote control's larger blocks in the RTC
+/// FAST memory (the calling task, the network worker on CPU0, owns it).
 #[optimize(size)]
 #[inline(never)]
 pub fn install_allocator() {
+    #[cfg(feature = "rtc-heap")]
+    crate::rtcheap::set_owner();
     // SAFETY: once, before any TLS use of ours (mbedTLS's other users may
     // already hold blocks: `tls_free` takes any heap block).
-    #[cfg(feature = "connect-measure")]
+    #[cfg(any(feature = "connect-measure", feature = "rtc-heap"))]
     unsafe {
         mbedtls_platform_set_calloc_free(tls_calloc, tls_free)
     };
