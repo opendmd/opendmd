@@ -752,6 +752,9 @@ FW_FLASH_FREQ ?= 80
 # IRAM alias as IRAM (SOC_IRAM_HIGH 0x400AA000): the bootloader OpenDMD's
 # installs write (v5.3, the same code with or without the option) boots it,
 # so it can go by OTA; a pre-5.1 bootloader would refuse the image.
+# Measured 2026-12-01 (hot-placement): 10,079 B of code in SRAM1, so ~10 KB
+# less D/IRAM heap; the 13 REQUIRED_S1 functions (tools/hot_set.py) in IRAM,
+# the rest of the hot flash block 7 KB. Off in releases (the heap).
 FW_SRAM1_IRAM ?= 0
 # lwIP copies each received frame out of the WiFi driver's buffer
 # (FW_L2_COPY=1: CONFIG_LWIP_L2_TO_L3_COPY, off by default; a test
