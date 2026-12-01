@@ -216,6 +216,7 @@ static ZEROS: [u8; W * 3] = [0; W * 3];
     all(target_os = "espidf", feature = "sram1-iram"),
     link_section = ".iram1.s1"
 )]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.b")]
 fn fill<T: Target>(t: &mut T, low: &Lowered, ctx: &mut [u32], st: &Rows<'_>, per_row: bool) {
     let s = st.scratch;
     let mut div: Option<(i32, fixed::DivBy)> = None;
@@ -565,6 +566,7 @@ pub(crate) fn frame<T: Target>(
 /// (`row` [`crate::BEAM_START`]: the rows start; a top row `row < 16`:
 /// it alone, [`crate::BEAM_TOP`]). (Out of the row loop.)
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.b")]
 fn tell_pair(
     beam: &mut Option<crate::PairSink<'_>>,
     changed: Option<&[u32; H]>,
@@ -720,6 +722,7 @@ mod device {
         all(target_os = "espidf", feature = "sram1-iram"),
         link_section = ".iram1.s1"
     )]
+    #[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.b")]
     extern "C" fn shim_div(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
         // SAFETY: as `shim`.
         unsafe { eval_helper(hid::DIV, [a, b, c, d, e], &|p| p as usize as *mut u8) }
@@ -729,6 +732,7 @@ mod device {
         all(target_os = "espidf", feature = "sram1-iram"),
         link_section = ".iram1.s1"
     )]
+    #[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.b")]
     extern "C" fn shim_noise_o(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
         // SAFETY: as `shim`.
         unsafe { eval_helper(hid::NOISE_O, [a, b, c, d, e], &|p| p as usize as *mut u8) }

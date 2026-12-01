@@ -1,0 +1,29 @@
+# The hot drawing path's flash code in one block (tools/hot_set.py,
+# `make hot-map`): every function the Rust crates tag
+# `#[link_section = ".flash_hot.<tier>"]` (a: a lane's or a pixel's
+# dispatch; b: a row's or a pair's bookkeeping; c: the op loops and the
+# frame's rows), each crate's in the order it emits them (not sorted: a
+# function's literals, `.flash_hot.<tier>.literal`, must come before it for
+# l32r), first in .flash.text: ldgen emits this rule before the default
+# one, so the block starts at _text_start (0x400d0020 on the classic) in
+# every build, however the rest of the image changes, and the classic's
+# flash cache (32 KB a CPU, two ways of 16 KB, 32-byte lines) maps it to
+# the same sets every time (`make hot-map --check` fails if anything comes
+# before it). The block is under 32 KB, so no cache set holds more than two
+# of its lines: they never evict one another. (Aligning it to 16 KB as well
+# would cost up to 16 KB of flash for nothing while it is first.) Without this the linker put them wherever the rest of the
+# image left them, and the same Formula drew 10-30 % slower or faster
+# from one unrelated change to the next (the spare, 2026-12-01).
+[sections:opendmd_hot]
+entries:
+    .flash_hot+
+
+[scheme:opendmd_hot]
+entries:
+    opendmd_hot -> flash_text
+
+[mapping:opendmd_hot]
+archive: *
+entries:
+    * (opendmd_hot);
+        opendmd_hot -> flash_text SURROUND(opendmd_hot)

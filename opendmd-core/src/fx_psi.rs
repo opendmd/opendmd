@@ -1709,6 +1709,7 @@ impl PsiFx {
     /// each way's ~10-argument call written once, not per path in
     /// `render`).
     #[inline(never)]
+    #[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
     fn draw(&mut self, bytes: &mut [u8], mut changed: Option<&mut [u32; psi::H]>, sink: Option<psi::PairSink<'_>>) -> bool {
         self.note_buffers();
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -1895,6 +1896,7 @@ pub fn mark_changed(dirty: &mut crate::canvas::DirtyMap, changed: &[u32; psi::H]
 /// changed groups `a` and `b`): what racing the beam marks as each pair is
 /// drawn. Returns the pixels it marked.
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.b")]
 pub fn mark_pair(dirty: &mut crate::canvas::DirtyMap, p: usize, a: u32, b: u32) -> u32 {
     const HALF: usize = psi::H / 2;
     let whole = spans_cost(u32::MAX);

@@ -671,6 +671,7 @@ fn wait_window<I: RaceIo>(stats: &BeamStats, io: &mut I, beam: &Beam, p: usize, 
 /// Out of line, in flash: the classic's IRAM has ~150 B to spare with
 /// the rest of the pair hook inlined there.
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.b")]
 fn whole_if_cheaper(dirty: &mut DirtyMap, p: usize) {
     let (a, b) = (dirty.row_bits(p), dirty.row_bits(p + PAIRS));
     let n = |r: &crate::canvas::RowBits| r.iter().map(|w| w.count_ones()).sum::<u32>();

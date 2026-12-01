@@ -251,6 +251,7 @@ enum Arg {
 // reloaded constants from flash and spilled to the stack every element.
 
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
 fn run1<const N: usize, A: Src>(d: &mut [i32; N], mut a: A, f: impl Fn(i32) -> i32) {
     for o in d.iter_mut() {
         *o = f(a.at(0));
@@ -259,6 +260,7 @@ fn run1<const N: usize, A: Src>(d: &mut [i32; N], mut a: A, f: impl Fn(i32) -> i
 }
 
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
 fn run2<const N: usize, A: Src, B: Src>(
     d: &mut [i32; N],
     mut a: A,
@@ -301,6 +303,7 @@ fn run2_hot<const N: usize, A: Src, B: Src>(
 }
 
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
 fn run3<const N: usize, A: Src, B: Src, C: Src>(
     d: &mut [i32; N],
     mut a: A,
@@ -686,6 +689,7 @@ enum Cache<'a> {
 /// are the same with or without it, kept or not; `None`, too few lanes, or
 /// a program without cached values: every step runs.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.c")]
 pub fn render_rows_still<const N: usize>(
     prog: &Prog,
     scratch: &mut Scratch<N>,
@@ -815,6 +819,7 @@ static ORDERS: [[u8; H]; 2] = {
 /// left). (Out of IRAM: once a row.)
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.a")]
 fn next_row<const N: usize>(scratch: &mut Scratch<N>, rows: u32) -> usize {
     loop {
         let i = usize::from(scratch.next);
@@ -1366,6 +1371,7 @@ pub fn scene_rows<const N: usize>(
 /// formula's palette slots in `own` for the row.
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.a")]
 pub(crate) fn row_steps<const N: usize>(
     prog: &Prog,
     scratch: &mut Scratch<N>,
@@ -1425,6 +1431,7 @@ impl<'a> Rows<'a> {
     /// pair's second (`p + 16`), the pair told to the scratch's sink. (Out
     /// of the IRAM loop: 16 pairs a frame.)
     #[inline(never)]
+    #[cfg_attr(all(target_os = "espidf"), link_section = ".flash_hot.a")]
     fn tell<const N: usize>(&mut self, out: &[u8], scratch: &mut Scratch<N>) {
         self.finish(out);
         let last = core::mem::replace(&mut scratch.last, 0) as usize;
@@ -1685,6 +1692,7 @@ impl<const N: usize> Scratch<N> {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.a")]
 pub(crate) fn lane_draw<const N: usize>(
     s: &mut Scratch<N>,
     op: &Op,

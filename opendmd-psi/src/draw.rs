@@ -273,6 +273,7 @@ const PRIMS: usize = 6;
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
+#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.a")]
 fn run_lanes<const N: usize>(
     prog: &Prog,
     s: &mut Scratch<N>,
