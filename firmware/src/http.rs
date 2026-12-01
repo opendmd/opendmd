@@ -3205,10 +3205,9 @@ fn psi_abi() -> String {
 /// "in-play"|"won"}` while a kernel draws its pixel stage (`on` false, why
 /// "being checked in play …", during the in-play check's VM frames), else
 /// `{"on":false,"why":"…"}`, with `trial_us`/`play_us` ([kernel, VM] µs)
-/// once timed; the totals of
-/// its renders, `steps` the governor's hold changes on raced and blitted
-/// frames since boot and `late_holds` its late holds since boot; empty
-/// otherwise.
+/// once timed; the totals of its renders, `steps` the governor's hold
+/// changes on raced and blitted frames since boot and `late_holds` its late
+/// holds since boot; empty otherwise.
 #[cfg(feature = "psi")]
 fn formula_json(path: &str) -> String {
     let (us, ms, asked, compile_us) = opendmd_core::fx_psi::stats();
