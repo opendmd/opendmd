@@ -1256,6 +1256,45 @@ mod tests {
     /// at the end of a 1,024-number store) and a pixel past a real key
     /// count are refused; the JIT's unmasked key read could otherwise go
     /// 13 words past the store.
+    /// A sprite's frames are verified as its rows: 65 frames, frames whose
+    /// rows run past the store, and a pixel past the keys in its last
+    /// frame are refused; the program as compiled loads.
+    #[test]
+    fn a_sprite_s_frames_are_verified() {
+        let src = "sprite w[3] {\nkey A 0.25, B 0.5, C 0.75\nABC\nCBA\nAAB\n}\ngray(w[t][px/8, py/8])";
+        let mut p = crate::program::Program::default();
+        assert!(load_into(&crafted(src, &|_| {}), Which::Play, &mut p).is_ok());
+        let place = |p: &crate::program::Program| {
+            crate::program::store_at(p.ops[..p.len()].iter().find(|o| o.code == code::SPR).unwrap().c)
+        };
+        // 65 frames (bits 25..=30 hold 0..=63: 64 is out of the field, so
+        // a header with all six set and more is crafted as 64 frames over
+        // a store too short; and 64 frames of 1 row past the store).
+        for frames in [64u32, 40] {
+            let bad = crafted(src, &|p| {
+                let at = place(p);
+                p.tables[at] = ((p.tables[at] as u32 & !(63 << 25)) | ((frames - 1) << 25)) as i32;
+                // Moved to the store's end, so the frames' rows run past it.
+                let words = 1 + 3 + 3;
+                let end = MAX_TABLE - words;
+                for k in 0..words {
+                    p.tables[end + k] = p.tables[at + k];
+                }
+                let c = (end / 4) as u8;
+                for o in p.ops.iter_mut().filter(|o| o.code == code::SPR) {
+                    o.c = c;
+                }
+            });
+            assert_eq!(load_into(&bad, Which::Play, &mut p).err(), Some(DAMAGED), "{frames} frames");
+        }
+        // A pixel in the last frame made 3 (2 bits a pixel, 3 keys: 0..=2).
+        let bad = crafted(src, &|p| {
+            let at = place(p);
+            p.tables[at + 1 + 3 + 2] |= 3;
+        });
+        assert_eq!(load_into(&bad, Which::Play, &mut p).err(), Some(DAMAGED));
+    }
+
     #[test]
     fn a_sprite_pixel_past_its_keys_is_refused() {
         let src = "sprite s {\nkey A 0.25, B 0.5, C 0.75\nABC\nCBA\n}\ngray(s[px/8, py/8])";

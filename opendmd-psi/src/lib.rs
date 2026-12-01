@@ -350,6 +350,8 @@ pub mod golden {
         // Sprites: 1, 2 and 4 bits a pixel, read per pixel (scaled, moving),
         // per row and once a frame, outside them, and the road's car.
         ("sprites", SPRITES, 1500, 0xb4426b7968cc9336),
+        ("sprite-frames", SPRITE_FRAMES, 0, 0x27d3a29a16f381e5),
+        ("sprite-frames", SPRITE_FRAMES, 1700, 0xfd48d755e92c3b92),
         ("sprite-car", SPRITE_CAR, 0, 0x3cdaf547126eb095),
         // Palettes of a formula's own: plain, scaled, covered, in a part,
         // indexed by a sprite.
@@ -403,6 +405,10 @@ pub mod golden {
     pub const SPRITES: &str = "loop 3\nsprite one {\n  key . 0, # 1\n  .##..##.\n  #..##..#\n}\nsprite two {\n  key . 0, r 0.3, g 0.6, b 1\n  rgb.bgr.rgb.bgr.rgb.bgr.rgb.bgr.rgb.bgr.r\n  .r.g.b.r.g.b.r.g.b.r.g.b.r.g.b.r.g.b.r.g.\n  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n}\nsprite many {\n  key 0 0, 1 0.1, 2 0.2, 3 0.3, 4 0.4, 5 0.5, 6 0.6, 7 0.7, 8 0.8, 9 0.9, A 1, B -1, C 2, D 0.05, E 0.15, F 0.25\n  0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\n  FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210\n  02468ACE13579BDF02468ACE13579BDF02468ACE13579BDF02468ACE13579BDF\n}\nf = many[floor(t*5), 1]\nrw = two[py, 1]\nrgb(one[px/8 - t, py/16], many[px/2, py/4 - 2] + f*0.25, two[px - 40, py - 13] + rw*0.5)";
 
     /// The road's car (`sprite`), its colours from a pick.
+    /// A sprite's frames read at a frame's, a row's and a pixel's levels,
+    /// the frame wrapping; a frame of one row and one of 64 frames.
+    pub const SPRITE_FRAMES: &str = "loop 3\nsprite w[3] {\n  key . 0, a 0.25, b 0.5, c 1\n  ab.ca\n  .cab.\n  cc..b\n\n  b.b.b\n  .a.a.\n  ccccc\n\n  a...a\n  .b.b.\n  ..c..\n}\nsprite z[64] {\n  key . 0, X 1\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n  ...\n  X..\n  .X.\n  XX.\n  ..X\n  X.X\n  .XX\n  XXX\n}\nk = w[t*2][1, 1]\nrgb(w[t*3][px % 6, py % 4] + k*0.2, w[py*0.4 - 1][px % 5, 1], w[px*0.1 + py][px % 5, py % 4 - 1] + z[px + t*9][py % 3, 0]*0.3)";
+
     pub const SPRITE_CAR: &str = "sprite car {\n  key . 0, R 1, D 2, L 3\n  ........RRRRRRRRRR........\n  .......RDDDDDDDDDDR.......\n  ......RDDDDDDDDDDDDR......\n  ...RRRRRRRRRRRRRRRRRRRR...\n  .RLLLLRDDDDDDDDDDDDRLLLLR.\n  .RLLLLRDDDDDDDDDDDDRLLLLR.\n  .RRRRRRRRRRRRRRRRRRRRRRRR.\n  .RRRRRRRRRRRRRRRRRRRRRRRR.\n  DDDDDDDDDDDDDDDDDDDDDDDDDD\n}\nk = car[px - 50.5, py - 23]\npick(k, #203040, #e02020, #101010, #ffa020)";
 
     /// A golden formula with palettes of its own.
@@ -456,6 +462,8 @@ pub mod golden {
         // sprite in colours flipped, text and a number, an `if`/`else` in a
         // loop, painted over a colour line and alone (over the picture).
         ("paint", "loop 4\nsprite s {\n  key . 0, R #f00, W #fff\n  .RR.\n  RWWR\n}\ndraw {\n  cls(#102)\n  rectfill(10, 4, 40, 20, #f80)\n  rect(12, 6, 30, 18, pal(ice, 0.5))\n  circfill(64 + 30*sin(t/4), 16, 8, pal(fire, 0.7))\n  circ(64, 16, 12.5, #0f0)\n  trifill(90, 28, 110, 4, 126, 28, gray(0.4))\n  line(0, 31, 127, 0, #fff)\n  print(\"Hi! 42\", 4, 24, #0ff)\n  print(second - 40, 100, 2, #ff0, small, 3)\n  print(minute, 80, 2, #f0f, bold, 2)\n  spr(s, 50, 26)\n  spr(s, 56, 26, 3)\n  for k < 8 {\n    if k % 2 == 0 { pset(k*4, 2, #f0f) } else { pset(k*4, 3, gray(k/8)) }\n  }\n}\ngray(x)", 1000, false, 0x17f4f937f0881e04),
+        // A sprite's frames drawn, each flip, the frame wrapping.
+        ("sprite-frames", "loop 2\nsprite p[3] {\n  key . 0, R #f40, Y #ff0, W #fff\n  .RR.\n  RYYR\n  .W..\n\n  ..Y.\n  RRRR\n  .YY.\n\n  W..W\n  .RR.\n  Y..Y\n}\ndraw {\n  for k < 8 { spr(p[t*3 + k], k*14 + 2, 4 + k % 3 * 8, k % 4) }\n  spr(p[-1], 120, 26)\n}\ngray(x*0.2)", 700, false, 0x14fe5f2558f99947),
         ("paint-alone", "draw { circfill(64, 16, 10, #f00); line(0, 0, 127, 31, #0f0); dot(5, 5, #fff) }", 0, true, 0x423ea6c55f0f8e58),
     ("octants", "draw {\n  for k < 16 {\n    an = k/16 + 1/64\n    ex = 64 + cos(an)*60; ey = 16 + sin(an)*15\n    rev = k % 2\n    line(mix(64, ex, rev), mix(16, ey, rev), mix(ex, 64, rev), mix(ey, 16, rev), 1, k/16)\n  }\n}\npal(rainbow, ink)", 0, false, 0xbca6efe0672e7e),
     ("ties", "draw {\n  dot(10.5, 3.5); dot(20.49, 3.5, 0.5); dot(-0.5, 0); dot(127.5, 31.5); dot(127.49, 31.49, 0.25)\n  line(0.5, 10.5, 20.5, 17.5); line(30.5, 20.5, 30.5, 20.5, 0.5); line(40, 5, 52, 5.5, 0, 1)\n}\ngray(ink)", 0, false, 0xadf5a3b2dcd16f49),

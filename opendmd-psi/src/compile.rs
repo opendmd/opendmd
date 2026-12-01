@@ -668,8 +668,9 @@ fn quoted(src: &str, i: usize, out: &mut Toks) -> Result<usize, Error> {
     Ok(j + 1)
 }
 
-/// `sprite NAME {` and nothing else (but spaces and a comment) on the line
-/// from `i`: where the `{` is.
+/// `sprite NAME {` or `sprite NAME[n] {` (`n` digits and maybe a point,
+/// which the parser judges) and nothing else (but spaces and a comment) on
+/// the line from `i`: where the `{` is.
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     let word = |j: usize| j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_');
@@ -689,6 +690,20 @@ fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     }
     while space(j) {
         j += 1;
+    }
+    // `[n]`: its frames.
+    if b.get(j) == Some(&b'[') {
+        j += 1;
+        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b' ' || b[j] == b'\t') {
+            j += 1;
+        }
+        if b.get(j) != Some(&b']') {
+            return None;
+        }
+        j += 1;
+        while space(j) {
+            j += 1;
+        }
     }
     if b.get(j) != Some(&b'{') {
         return None;
@@ -717,17 +732,37 @@ fn sprite_rows(src: &str, i: usize, brace: usize, out: &mut Toks) -> usize {
     while e < b.len() && (b[e].is_ascii_alphanumeric() || b[e] == b'_') {
         e += 1;
     }
-    for (tok, s, e) in [
-        (Tok::Name, i, i + 6),
-        (Tok::Name, name, e),
-        (Tok::LBrace, brace, brace + 1),
-    ] {
+    for (tok, s, e) in [(Tok::Name, i, i + 6), (Tok::Name, name, e)] {
         out.push(Token {
             tok,
             start: s,
             end: e,
         });
     }
+    // `[n]`: `[`, the number (whole or not: the parser says), `]`.
+    if let Some(o) = (e..brace).find(|&k| b[k] == b'[') {
+        let c = (o..brace).find(|&k| b[k] == b']').unwrap_or(brace);
+        let (mut ns, mut ne) = (o + 1, c);
+        while ns < ne && matches!(b[ns], b' ' | b'\t') {
+            ns += 1;
+        }
+        while ne > ns && matches!(b[ne - 1], b' ' | b'\t') {
+            ne -= 1;
+        }
+        let v = number(sub(src, ns, ne)).unwrap_or(-1);
+        for (tok, s, e) in [(Tok::LBracket, o, o + 1), (Tok::Num(v), ns, ne.max(ns)), (Tok::RBracket, c, c + 1)] {
+            out.push(Token {
+                tok,
+                start: s,
+                end: e,
+            });
+        }
+    }
+    out.push(Token {
+        tok: Tok::LBrace,
+        start: brace,
+        end: brace + 1,
+    });
     // To the end of the `{`'s line (a comment, a newline or `;`).
     let mut k = brace + 1;
     while k < b.len() && b[k] != b'\n' && b[k] != b';' {
@@ -2165,6 +2200,10 @@ struct Sprite<'s> {
     at: usize,
     scope: u16,
     start: usize,
+    /// Its frames (`sprite NAME[n] {`; 0: a plain sprite, no frames) and a
+    /// frame's rows.
+    frames: u32,
+    fh: u32,
 }
 
 /// The characters a sprite's key may use: printable, not a space, nor
@@ -4776,11 +4815,19 @@ impl<'s> Parser<'s> {
         if open.tok != Tok::LBracket {
             return Err(self.sprite_misread(t, false));
         }
+        if self.sprites[k].frames > 0 {
+            return self.frame_read(t, k);
+        }
         self.next();
         self.depth += 1;
         let u = self.expr(0);
         let u = match u {
             Ok(u) if self.peek().tok == Tok::Comma => u,
+            // `s[f][u, v]` on a sprite without frames: E982.
+            Ok(_) if self.peek().tok == Tok::RBracket && self.tok(self.pos + 1).tok == Tok::LBracket => {
+                self.depth -= 1;
+                return self.err(t, self.no_frames(self.text(t)));
+            }
             Ok(_) => {
                 self.depth -= 1;
                 return Err(self.sprite_misread(t, true));
@@ -4800,6 +4847,93 @@ impl<'s> Parser<'s> {
         }
         self.next();
         self.sprite_node(u, v, self.sprites[k].start, (t.start, close.end))
+    }
+
+    /// `NAME[f][u, v]` at `t`, sprite `k` having frames: frame floor(f)
+    /// (wrapped into its frames) at column `u`, row `v`; 0 outside the
+    /// frame. Lowered to the read of all its rows (`SPR`): the row
+    /// `floor(v) + (floor(f) mod n) · h` while `0 <= floor(v) < h`, else −1
+    /// (outside: 0), so a row never reads into the next frame.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn frame_read(&mut self, t: Token, k: usize) -> Result<Id, Error> {
+        let (n, fh, start) = (self.sprites[k].frames, self.sprites[k].fh, self.sprites[k].start);
+        let open = self.next();
+        self.depth += 1;
+        let f = self.expr(0);
+        self.depth -= 1;
+        let f = f?;
+        let close = self.peek();
+        if close.tok == Tok::Comma {
+            // E981.
+            let nm = self.text(t);
+            return self.err(t, format!("`{nm}` has {n} frames: read one as `{nm}[f][u, v]`"));
+        }
+        if close.tok != Tok::RBracket {
+            return Err(self.unclosed_bracket(open, close));
+        }
+        self.next();
+        if self.peek().tok != Tok::LBracket {
+            let nm = self.text(t);
+            return self.err(t, format!("`{nm}` has {n} frames: read one as `{nm}[f][u, v]`"));
+        }
+        let open2 = self.next();
+        self.depth += 1;
+        let u = self.expr(0);
+        let u = match u {
+            Ok(u) if self.peek().tok == Tok::Comma => u,
+            Ok(_) => {
+                self.depth -= 1;
+                return Err(self.sprite_misread(t, true));
+            }
+            Err(e) => {
+                self.depth -= 1;
+                return Err(e);
+            }
+        };
+        self.next();
+        let v = self.expr(0);
+        self.depth -= 1;
+        let v = v?;
+        let close2 = self.peek();
+        if close2.tok != Tok::RBracket {
+            return Err(self.unclosed_bracket(open2, close2));
+        }
+        self.next();
+        let at = (t.start, close2.end);
+        if self.dag.grows(f) {
+            return Err(Error::new(at.0, at.1, GROWS));
+        }
+        // The frame's first row: (floor(f) mod n) · h (once, at f's level).
+        let ff = self.dag.op(code::FLOOR, [f, 0, 0], at)?;
+        let base = if n > 1 {
+            let nk = self.dag.constant((n as i32) << 16, at)?;
+            let m = self.dag.op(code::MOD, [ff, nk, 0], at)?;
+            let hk = self.dag.constant((fh as i32) << 16, at)?;
+            // (`MUL` of two Q16.16 values: a whole frame index times rows.)
+            self.dag.op(code::MUL, [m, hk, 0], at)?
+        } else {
+            self.dag.constant(0, at)?
+        };
+        // The row in its frame, or −1 (outside: the read gives 0).
+        let fv = self.dag.op(code::FLOOR, [v, 0, 0], at)?;
+        let zero = self.dag.constant(0, at)?;
+        let hk = self.dag.constant((fh as i32) << 16, at)?;
+        let lo = self.dag.op(code::GE, [fv, zero, 0], at)?;
+        let hi = self.dag.op(code::LT, [fv, hk, 0], at)?;
+        let inside = self.dag.op(code::AND, [lo, hi, 0], at)?;
+        let row = self.dag.op(code::ADD, [fv, base, 0], at)?;
+        let out = self.dag.constant(-(1 << 16), at)?;
+        let row = self.dag.op(code::SELECT, [inside, row, out], at)?;
+        self.sprite_node(u, row, start, at)
+    }
+
+    /// E982: `name` is a sprite without frames, read or drawn with one.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn no_frames(&self, name: &str) -> String {
+        format!("`{name}` has no frames: write `{name}[u, v]`, or declare `sprite {name}[n] {{`")
     }
 
     /// E914: the character at `at` of a sprite's row is not in its key (the
@@ -4883,12 +5017,15 @@ impl<'s> Parser<'s> {
     #[cfg_attr(target_arch = "xtensa", optimize(size))]
     fn is_sprite(&self) -> bool {
         let t = self.peek();
+        // (`sprite NAME[n] {`: three more tokens before its `{`.)
+        let k = if self.tok(self.pos + 2).tok == Tok::LBracket { 3 } else { 0 };
         t.tok == Tok::Name
             && self.text(t) == "sprite"
             && self.tok(self.pos + 1).tok == Tok::Name
-            && self.tok(self.pos + 2).tok == Tok::LBrace
+            && (k == 0 || matches!(self.tok(self.pos + 3).tok, Tok::Num(_)) && self.tok(self.pos + 4).tok == Tok::RBracket)
+            && self.tok(self.pos + 2 + k).tok == Tok::LBrace
             && matches!(
-                self.tok(self.pos + 3).tok,
+                self.tok(self.pos + 3 + k).tok,
                 Tok::Raw | Tok::RBrace | Tok::Eof
             )
     }
@@ -4903,6 +5040,18 @@ impl<'s> Parser<'s> {
         self.next();
         let n = self.next();
         let name = self.new_name(n, Naming::Thing)?;
+        // `[n]`: its frames, a whole number from 1 to 64.
+        let mut frames = 0u32;
+        if self.peek().tok == Tok::LBracket {
+            self.next();
+            let c = self.next();
+            match c.tok {
+                Tok::Num(v) if v & 0xffff == 0 && (1..=64).contains(&(v >> 16)) => frames = (v >> 16) as u32,
+                // E978.
+                _ => return self.err(c, SPRITE_FRAMES),
+            }
+            self.next(); // `]`
+        }
         self.next(); // `{`
         let mut raws: Vec<Token> = Vec::new();
         loop {
@@ -4991,11 +5140,30 @@ impl<'s> Parser<'s> {
         if chars.len() > 16 {
             return self.err(key, "a sprite's key has 16 characters at most");
         }
-        // Its rows.
+        // Its rows (every frame's, `n × h`).
         let w = rows.first().map_or(0, |r| r.end - r.start);
-        if rows.is_empty() || rows.len() > 32 {
+        let nf = frames.max(1) as usize;
+        if frames > 1 && rows.len() % nf != 0 {
+            // E979.
+            return self.err(
+                kw,
+                format!(
+                    "`{name}[{frames}]` has {} rows: {frames} frames need a number of rows that divides by {frames}",
+                    rows.len()
+                ),
+            );
+        }
+        let fh = rows.len() / nf;
+        if frames > 1 && fh > 32 {
+            // E980.
+            return self.err(kw, format!("each frame of `{name}` has {fh} rows: a frame has 32 at most"));
+        }
+        if rows.is_empty() || fh > 32 {
             // E916.
-            return self.err(kw, "a sprite has 1 to 32 rows of characters, after its key");
+            return self.err(
+                kw,
+                "a sprite has 1 to 32 rows of characters (a frame, when it has frames), after its key",
+            );
         }
         let lb: u32 = match chars.len() {
             0..=2 => 0,
@@ -5006,7 +5174,11 @@ impl<'s> Parser<'s> {
         let wpr = w.div_ceil(ppw);
         let mut words: Vec<i32> = Vec::with_capacity(1 + chars.len() + rows.len() * wpr);
         words.push(
-            (w as u32 | (rows.len() as u32) << 8 | lb << 16 | (chars.len() as u32) << 20) as i32,
+            (w as u32
+                | (fh as u32) << 8
+                | lb << 16
+                | (chars.len() as u32) << 20
+                | ((nf as u32 - 1) << 25)) as i32,
         );
         words.extend_from_slice(&nums);
         for r in rows {
@@ -5040,8 +5212,14 @@ impl<'s> Parser<'s> {
                 at: n.start,
                 scope: self.scope,
                 start,
+                frames,
+                fh: fh as u32,
             },
         )?;
+        // (Frames are OpenDMD 1.2's: `info.level` 2.)
+        if frames > 0 {
+            self.level = self.level.max(2);
+        }
         self.end_of_statement()
     }
 
@@ -6012,7 +6190,7 @@ impl<'s> Parser<'s> {
             paint::RECT | paint::RECTFILL => "`rect(x0, y0, x1, y1, colour)` (corners included; `rectfill` filled)",
             paint::CIRC | paint::CIRCFILL => "`circ(x, y, radius, colour)` (`circfill` filled)",
             paint::TRIFILL => "`trifill(x0, y0, x1, y1, x2, y2, colour)`",
-            paint::SPR => "`spr(sprite, x, y)` or `spr(sprite, x, y, flip)` (1 across, 2 down, 3 both)",
+            paint::SPR => "`spr(sprite, x, y)` or `spr(sprite, x, y, flip)` (1 across, 2 down, 3 both; a sprite with frames `spr(sprite[f], x, y)`)",
             _ => "`print(\"TEXT\" or a value, x, y, colour)`, then maybe `small` or `bold` and the digits a value has at least",
         };
         let at = (t.start, open.end);
@@ -6029,10 +6207,35 @@ impl<'s> Parser<'s> {
             else {
                 return self.err(
                     st,
-                    "`spr` draws a sprite: `spr(name, x, y)`, its name a `sprite name { … }`'s",
+                    "`spr` draws a sprite: `spr(name, x, y)` (or `spr(name[f], x, y)`), its name a `sprite name { … }`'s",
                 );
             };
-            let frame = self.dag.constant(0, at)?;
+            // `walk[f]`: the frame (floored, wrapped) of a sprite with
+            // frames; a plain sprite has none (its frame: 0).
+            let indexed = self.sprites[k].frames > 0;
+            let frame = if self.peek().tok == Tok::LBracket {
+                if !indexed {
+                    // E982.
+                    return self.err(st, self.no_frames(self.text(st)));
+                }
+                let open = self.next();
+                let f = self.paint_value()?;
+                let close = self.peek();
+                if close.tok != Tok::RBracket {
+                    return Err(self.unclosed_bracket(open, close));
+                }
+                self.next();
+                f
+            } else if indexed {
+                // E728.
+                let nm = self.text(st);
+                return self.err(
+                    st,
+                    format!("`{nm}` has {} frames: say which, `spr({nm}[f], x, y)`", self.sprites[k].frames),
+                );
+            } else {
+                self.dag.constant(0, at)?
+            };
             // (Its place in fours, as `SPR` steps name it: `store_at`.)
             let at_tab = self.sprites[k].start / STORE_ALIGN;
             v[0] = self.dag.constant((at_tab as i32) << 16, at)?;
@@ -7908,6 +8111,9 @@ const PALETTE_COLOURS: &str =
     "a palette is 1 to 32 colours: `palette sea = #003, #06c, #fff` (pal(sea, 0) is the first, pal(sea, 1) the last)";
 
 /// E912/E913: a sprite's key.
+/// E978.
+const SPRITE_FRAMES: &str = "a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`";
+
 const SPRITE_KEY: &str =
     "a sprite starts with its key: `key . 0, R 1, D 2` (each character, then the number it reads as)";
 const SPRITE_KEY_ENTRY: &str =
