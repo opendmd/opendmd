@@ -91,3 +91,8 @@ wasm-bindgen-test = "0.3"
 
 [profile.release]
 debug = false
+
+# `--cfg opendmd_no_hot_block` (FW_HOT_BLOCK=0, a measurement build): the
+# hot drawing path untagged, without its flash block.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(opendmd_no_hot_block)'] }

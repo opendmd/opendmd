@@ -210,6 +210,7 @@ pub(crate) fn run<const N: usize>(
 /// [`run`]'s IRAM.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn as_lanes<const N: usize>(
     prog: &Prog,
     s: &mut Scratch<N>,
@@ -273,7 +274,7 @@ const PRIMS: usize = 6;
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(feature = "sram1-iram")), link_section = ".flash_hot.a")]
+#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
 fn run_lanes<const N: usize>(
     prog: &Prog,
     s: &mut Scratch<N>,
@@ -729,6 +730,7 @@ pub(crate) fn paint_of<'a>(prog: &Prog, ink: Option<&'a Ink>) -> Option<&'a Plan
 /// W × 3 bytes). Out of line, in flash; called only for a program that
 /// paints ([`paint_of`]).
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 pub(crate) fn paint_row(prog: &Prog, paint: &Plane, row: usize, out: &mut [u8]) {
     let px = out.as_chunks_mut::<3>().0;
     overlay(prog, &paint[row * W..(row + 1) * W], px);
@@ -738,6 +740,7 @@ pub(crate) fn paint_row(prog: &Prog, paint: &Plane, row: usize, out: &mut [u8]) 
 /// `paint`, `px` its pixels): wherever something was painted. (Out of the
 /// frame loop: in flash.)
 #[inline(never)]
+#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 pub(crate) fn overlay(prog: &Prog, paint: &[u8], px: &mut [[u8; 3]]) {
     for (o, &k) in px.iter_mut().zip(paint) {
         if k != 0 {

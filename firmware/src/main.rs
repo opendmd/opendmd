@@ -566,9 +566,11 @@ fn arm_beam(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &
 }
 
 /// `FW_PAD_KB` (a measurement build only; `OPENDMD_PAD_KB` at build
-/// time): that many KB of dead bytes in the firmware's flash text, so the
-/// code after them sits elsewhere: an unrelated change's effect on
-/// placement, on purpose (`make hot-map`). Empty in every other build.
+/// time): that many KB of dead bytes right after the hot flash block
+/// (`.flash_hot_9pad`, hub75_shim's opendmd_hot.lf; at the start of flash
+/// text with FW_HOT_BLOCK=0), so every other function in flash text moves:
+/// an unrelated change's effect on placement, on purpose (`make hot-map`).
+/// Empty in every other build.
 const PAD_KB: usize = match option_env!("OPENDMD_PAD_KB") {
     Some(s) => parse_kb(s),
     None => 0,
@@ -587,7 +589,7 @@ const fn parse_kb(s: &str) -> usize {
 }
 
 #[used]
-#[link_section = ".text.opendmd_pad"]
+#[link_section = ".flash_hot_9pad"]
 static PAD: [u8; PAD_KB * 1024] = [0; PAD_KB * 1024];
 
 fn main() -> Result<()> {

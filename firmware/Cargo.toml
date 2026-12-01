@@ -268,3 +268,8 @@ opt-level = "s"
 # Vendored gif 0.13.3 with a one-line LZW allocation fix; see third_party/gif/README-OPENDMD.md
 [patch.crates-io]
 gif = { path = "../third_party/gif" }
+
+# `--cfg opendmd_no_hot_block` (FW_HOT_BLOCK=0, a measurement build): the
+# hot drawing path untagged, without its flash block.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(opendmd_no_hot_block)'] }

@@ -619,6 +619,7 @@ gallery-check-only:
 SITE_REPO ?=
 export SITE_REPO
 release:
+	@test -z "$(FW_MEASURE)" || { echo "make release with a measurement build's settings ($(FW_MEASURE)): no"; exit 2; }
 	@test -n "$(VERSION)" || { echo "make release VERSION=X.Y.Z[-beta.N] [PUBLISH=1|PUBLISH=local [RESUME=1]]"; exit 2; }
 	tools/release.sh $(VERSION) $(if $(filter local,$(PUBLISH)),--publish-local,$(if $(PUBLISH),--publish)) $(if $(RESUME),--resume)
 
@@ -765,6 +766,12 @@ FW_FLASH_MODE ?= dio
 # 3,868 B); with FW_SRAM1_IRAM=1 the app is 48 KB larger (2,820,688 B, 62,896
 # B spare: under the 64 KB the 4mb layout needs) and SRAM1 takes 16.5 KB.
 FW_HOT_OPT ?=
+# The hot flash block (opendmd_hot.lf, `.flash_hot.*`): FW_HOT_BLOCK=0 builds
+# without it (rustc --cfg opendmd_no_hot_block: the functions untagged, where
+# the linker puts them, as before hot-placement), for a "before" in the same
+# checkout. A measurement build; give it a FW_RELEASE_TARGET_DIR of its own
+# (the flag rebuilds every crate).
+FW_HOT_BLOCK ?= 1
 FW_HOT_OPT_ARGS = $(if $(FW_HOT_OPT),--config "profile.release.package.opendmd-psi.opt-level=$(FW_HOT_OPT)" --config "profile.release.package.opendmd-core.opt-level=$(FW_HOT_OPT)" )
 ifeq ($(filter dio qio,$(FW_FLASH_MODE)),)
 $(error FW_FLASH_MODE=$(FW_FLASH_MODE): dio or qio)
@@ -1037,6 +1044,18 @@ fw-release-variant: FW_CHANNEL_FEATURES = $(if $(FW_BETA),$(FW_BETA_FEATURES))
 ifneq ($(filter $(FW_CONNECT_FEATURES),$(subst $(comma), ,$(FW_RELEASE_FEATURES))),)
 FW_VERSION := $(FW_VERSION)-connect
 endif
+# A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio,
+# FW_HOT_BLOCK=0): its files and app descriptor say so
+# ("<version>-m.p4" …), it needs a DIST of its own, and `make release`
+# refuses it.
+# (Short: the app descriptor's version field holds 31 characters with the
+# layout, "1.1.0-beta.5-m.p12.o3.q.nb 4mb": p<KB> padding, o<level>, q qio,
+# nb no block.)
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 0,$(FW_HOT_BLOCK)),nb)))
+ifneq ($(FW_MEASURE),)
+FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
+endif
+FW_MEASURE_GUARD = $(if $(FW_MEASURE),$(if $(FW_DIST_OWN),true,{ echo "a measurement build ($(FW_MEASURE)): never into dist/ ($(FW_DIST_OWN_HINT))"; exit 2; }),true)
 # The release build wants ~1.5 GB of its own (host build scripts plus a
 # second ESP-IDF build); FW_RELEASE_TARGET_DIR=/somewhere/roomier moves it.
 # CARGO_WORKSPACE_DIR is set below because embuild otherwise takes the crate
@@ -1125,7 +1144,7 @@ FW_NVS_SIZE = $(word 2,$(FW_NVS_ROW))
 # Panic locations name source files: the release names them from neutral
 # roots instead of this machine's paths (cargo joins these to the config's
 # rustflags).
-FW_RELEASE_REMAP := --remap-path-prefix=$(CURDIR)=/opendmd --remap-path-prefix=$(HOME)/.cargo=/cargo --remap-path-prefix=$(HOME)/.rustup=/rustup
+FW_RELEASE_REMAP := --remap-path-prefix=$(CURDIR)=/opendmd --remap-path-prefix=$(HOME)/.cargo=/cargo --remap-path-prefix=$(HOME)/.rustup=/rustup$(if $(filter 0,$(FW_HOT_BLOCK)), --cfg opendmd_no_hot_block)
 # The app image must leave at least this much of the layout's factory
 # partition free (2,883,584 B in table v4).
 FW_APP_SPARE := 65536
@@ -1142,7 +1161,7 @@ fw-release: web
 
 # One layout's release set (FW_VARIANT): needs `make web` done (fw-release).
 fw-release-variant:
-	@$(if $(filter qio,$(FW_FLASH_MODE)),$(if $(filter command line environment,$(origin DIST)),true,{ echo "FW_FLASH_MODE=qio is a measurement build: give a DIST of its own"; exit 2; }),true)
+	@$(FW_MEASURE_GUARD)
 	@$(FW_CONNECT_RELEASE_GUARD)
 	@$(FW_BETA_GUARD)
 	@$(FW_TEST_ONLY_GUARD)
@@ -1178,6 +1197,7 @@ fw-release-variant:
 	$(if $(FW_NO_UPDATER),@echo "$(FW_VARIANT): no updater yet (the classic's is built for the ESP32)",$(MAKE) --no-print-directory updater)
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-stack-realign.py $(FW_RELEASE_BINARY)'
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-iram.py $(FW_RELEASE_BINARY)'
+	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(FW_RELEASE_BINARY) --check --quiet$(if $(filter 0,$(FW_HOT_BLOCK)), --no-block)'
 	@# The third-party notices: the committed ones must be what this build links
 	@# (a build with components off links a subset of the default build's
 	@# crates: the default build's check covers it). The S3 preview links IDF

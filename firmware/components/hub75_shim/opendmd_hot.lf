@@ -1,29 +1,79 @@
-# The hot drawing path's flash code in one block (tools/hot_set.py,
-# `make hot-map`): every function the Rust crates tag
-# `#[link_section = ".flash_hot.<tier>"]` (a: a lane's or a pixel's
-# dispatch; b: a row's or a pair's bookkeeping; c: the op loops and the
-# frame's rows), each crate's in the order it emits them (not sorted: a
-# function's literals, `.flash_hot.<tier>.literal`, must come before it for
-# l32r), first in .flash.text: ldgen emits this rule before the default
-# one, so the block starts at _text_start (0x400d0020 on the classic) in
-# every build, however the rest of the image changes, and the classic's
-# flash cache (32 KB a CPU, two ways of 16 KB, 32-byte lines) maps it to
-# the same sets every time (`make hot-map --check` fails if anything comes
-# before it). The block is under 32 KB, so no cache set holds more than two
-# of its lines: they never evict one another. (Aligning it to 16 KB as well
-# would cost up to 16 KB of flash for nothing while it is first.) Without this the linker put them wherever the rest of the
-# image left them, and the same Formula drew 10-30 % slower or faster
-# from one unrelated change to the next (the spare, 2026-12-01).
-[sections:opendmd_hot]
+# The hot drawing path's flash code in one block at the start of flash
+# text (tools/hot_set.py; `make hot-map` and every release build check it).
+# The Rust crates tag it `#[link_section = ".flash_hot_<n><group>"]`:
+#   1j  JIT only: the kernel's words, its colours and shims, its pair tell
+#   2a  both engines, every raced pair: the dirty marks, the pair hook's
+#       DirtyMap callees and tinted writers, the wait for a pair's window
+#   3v  the VM's steps, every VM play: the lane and row steps, the scalar
+#       steps, an op's operands, colours, a raced row pair's tell
+#   3w  the VM's lane loops and features, only in the plays that use them:
+#       noise, mulr, compares, rgb/hsv outputs, layers' blends, the picture
+#       under, text, sprites, guards, the draw stage's lanes and paint
+#   4v  the VM's op loops (one copy per operand kind and op)
+#   9pad  FW_PAD_KB's dead bytes (a measurement build), after the block
+# Each group is a sections fragment of its own, so ldgen emits a rule for
+# each, and it sorts the rules of one target by section name:
+# `.flash_hot_*` sorts before `.literal` (the default rule's first section,
+# alphabetically), so the groups come first in .flash.text, in that order,
+# and the block starts at _text_start (0x400d0020 on the classic) in every
+# build however the rest of the image changes. That order is ldgen's
+# (v5.3), not a promise: tools/hot-map.py --check (every release build, and
+# `make hot-map`) fails if anything comes before the block, if a group is
+# out of order, or if the block passes 32 KB.
+# Within a group each crate's functions come in the order it emits them (a
+# function's literals, `.flash_hot_<g>.literal`, must stay ahead of it for
+# l32r: no sorting by name inside a rule).
+# The classic's flash cache: 32 KB a CPU (soc.h); taken to be two ways of
+# 16 KB with 32-byte lines (the ESP32 TRM; not in the IDF tree). A block
+# under 32 KB then puts at most two of its lines in any cache set: they fit
+# the two ways together, and a line from elsewhere evicts only the least
+# recently used of them. The block is over 16 KB, so its second half
+# shares sets with its first: the order puts the VM's every-play steps (3v)
+# mostly before 16 KB (their last ~1.5 KB against the JIT's code, never hot
+# in a VM play) and the plays' feature code (3w, 4v) from there on, against
+# the rest of the JIT's code and then the pair path (2a). (2026-12-01: 1j
+# 2.4 KB, 2a 3.4, 3v 11.9, 3w 10.2, 4v 4.2; 32,074 B in all.)
+# FW_HOT_BLOCK=0 builds without the tags (a "before" in the same checkout).
+[sections:opendmd_hot_1j]
 entries:
-    .flash_hot+
+    .flash_hot_1j+
+
+[sections:opendmd_hot_2a]
+entries:
+    .flash_hot_2a+
+
+[sections:opendmd_hot_3v]
+entries:
+    .flash_hot_3v+
+
+[sections:opendmd_hot_3w]
+entries:
+    .flash_hot_3w+
+
+[sections:opendmd_hot_4v]
+entries:
+    .flash_hot_4v+
+
+[sections:opendmd_hot_9pad]
+entries:
+    .flash_hot_9pad+
 
 [scheme:opendmd_hot]
 entries:
-    opendmd_hot -> flash_text
+    opendmd_hot_1j -> flash_text
+    opendmd_hot_2a -> flash_text
+    opendmd_hot_3v -> flash_text
+    opendmd_hot_3w -> flash_text
+    opendmd_hot_4v -> flash_text
+    opendmd_hot_9pad -> flash_text
 
 [mapping:opendmd_hot]
 archive: *
 entries:
     * (opendmd_hot);
-        opendmd_hot -> flash_text SURROUND(opendmd_hot)
+        opendmd_hot_1j -> flash_text SURROUND(opendmd_hot_1j),
+        opendmd_hot_2a -> flash_text SURROUND(opendmd_hot_2a),
+        opendmd_hot_3v -> flash_text SURROUND(opendmd_hot_3v),
+        opendmd_hot_3w -> flash_text SURROUND(opendmd_hot_3w),
+        opendmd_hot_4v -> flash_text SURROUND(opendmd_hot_4v),
+        opendmd_hot_9pad -> flash_text SURROUND(opendmd_hot_9pad)
