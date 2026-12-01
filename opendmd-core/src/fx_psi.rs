@@ -98,6 +98,12 @@ pub struct PsiFx {
     /// The JIT's kernel for the pixel stage (the ESP32 with `psi-jit`).
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     jit: jit::Jit,
+    /// A raced JIT trial frame's draw time, to be timed at its end less its
+    /// waits for the scan (0: none), and whether the kernel drew it.
+    #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+    trial_us: u32,
+    #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+    trial_kernel: bool,
 }
 
 /// A pass of a formula that never repeats (`loop forever`): what the engine
@@ -1497,10 +1503,11 @@ impl PsiFx {
         // due 0, 1 or 2 bands a frame before its rows start, which moved
         // the start by milliseconds — Storm front raced went from 20 to
         // 32 ms frames with 213 misses a minute on a test board, beam-rate-fix.)
+        // (A JIT trial's frames race too: the trial times the way the frames
+        // will be drawn, the pair sink's calls and marks included.)
         self.racing = self.drawn > 0
             && self.prog.rate().is_none()
             && clock().is_some()
-            && !self.trialing()
             && beam_hooks().is_some();
         let i = loop_ms_at(ms, self.racing, self.prog.loop_ms(), n, grid);
         self.inputs.t = psi::Inputs::at_ms(i);
@@ -1520,14 +1527,6 @@ impl PsiFx {
         self.played_ms += us / 1000;
         self.played_us = (us % 1000) as u32;
         d
-    }
-
-    /// A JIT trial frame now (kernel against VM, timed): never raced.
-    fn trialing(&self) -> bool {
-        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
-        return self.jit.trialing();
-        #[cfg(not(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf")))]
-        false
     }
 
     /// Draw the frame of `self.inputs` and say how long it shows.
@@ -1670,7 +1669,13 @@ impl PsiFx {
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if trial {
             if clock.is_some() {
-                self.jit.timed(0, drawn, t2.wrapping_sub(t1));
+                if hooks.is_some() {
+                    // Raced: timed at the frame's end, less its waits for
+                    // the scan (`beam_end`).
+                    (self.trial_us, self.trial_kernel) = (t2.wrapping_sub(t1).max(1), drawn);
+                } else {
+                    self.jit.timed(0, drawn, t2.wrapping_sub(t1));
+                }
             }
         } else if !drawn {
             self.jit_check(bytes);
@@ -1799,6 +1804,11 @@ impl PsiFx {
         grid: u32,
     ) -> Duration {
         let (err, waited, late) = (h.end)(bytes, dirty);
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        if self.trial_us > 0 {
+            let us = std::mem::take(&mut self.trial_us).saturating_sub(waited);
+            self.jit.timed(0, self.trial_kernel, us);
+        }
         let unit = crate::scan::beam_frames(grid * 1000, cycle);
         let budget = beam_budget_us(self.gov.beam_frames(unit) * cycle, cycle);
         if self.gov.note_late(late, budget) {
@@ -2564,6 +2574,17 @@ static JIT_STATUS: [std::sync::Mutex<(bool, &'static str, u32)>; 2] = [
     std::sync::Mutex::new((false, "not built in", 0)),
 ];
 
+/// The JIT trial's verdict: the kernel draws only when its best frame is at
+/// least a tenth faster than the VM's (both timed as the frames will be
+/// drawn: raced, the pair sink's calls and marks included). A near tie went
+/// to the kernel before, and a light raced Formula's kernel could then draw
+/// slower than the VM would have (the spare: f1.6 at 50 fps, a trial of
+/// 1,014 against 1,075 µs drawn whole, then 2,253 µs raced against the VM's
+/// 1,612).
+pub fn kernel_wins(kernel_us: u32, vm_us: u32) -> bool {
+    u64::from(kernel_us) * 10 <= u64::from(vm_us) * 9
+}
+
 /// The playing formula's JIT status: (on, why not, code bytes).
 pub fn jit_status() -> (bool, &'static str, u32) {
     JIT_STATUS[0].lock().map_or((false, "", 0), |s| *s)
@@ -2716,7 +2737,8 @@ mod jit {
 
         /// A trial frame took `us` (the kernel's or the VM's; a look's for
         /// a row, its frames drawing the rows its picture changed): after
-        /// [`TRIAL`] of them the faster draws from then on (a formula never
+        /// [`TRIAL`] of them the kernel draws from then on if it was a tenth
+        /// faster ([`super::kernel_wins`]), else the VM (a formula never
         /// gets slower with the JIT on).
         pub(super) fn timed(&mut self, which: usize, kernel: bool, us: u32) {
             let Some(k) = self.kernel.as_ref() else { return };
@@ -2727,7 +2749,7 @@ mod jit {
                 return;
             }
             let [kb, vb] = self.best;
-            if kb < vb {
+            if super::kernel_wins(kb, vb) {
                 log::info!("formula: kernel {kb} us a frame against the VM's {vb}: the kernel draws");
                 set_jit_status(which, true, "", k.code_bytes() as u32);
             } else {
@@ -3795,6 +3817,18 @@ mod tests {
     /// A Formula that changes every pixel stops being compared after
     /// `FULL_RUN` frames (marks all, checked again every `RECHECK`th), and
     /// one that changes little is always compared.
+    /// The JIT trial keeps the VM unless the kernel is a tenth faster.
+    #[test]
+    fn the_kernel_draws_only_when_a_tenth_faster() {
+        assert!(kernel_wins(900, 1_000));
+        assert!(kernel_wins(500, 1_000));
+        assert!(!kernel_wins(901, 1_000));
+        assert!(!kernel_wins(1_014, 1_075), "the spare's f1.6 trial: a near tie, the VM");
+        assert!(!kernel_wins(1_000, 1_000));
+        assert!(!kernel_wins(u32::MAX, u32::MAX));
+        assert!(kernel_wins(0, 1));
+    }
+
     #[test]
     fn a_formula_that_changes_everything_is_not_compared() {
         let mut fx = Fx::parse(&path("loop 1\nrgb(frac(t*7 + x), frac(y - t*3), 0.5)")).unwrap();
