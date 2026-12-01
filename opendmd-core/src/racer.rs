@@ -9,7 +9,7 @@
 //! are atomics, read by the status).
 
 use crate::canvas::DirtyMap;
-use crate::scan::{race_split, second_room, Beam, Reading, Split, SplitRace, BURST_SLACK_US, PAIRS};
+use crate::scan::{race_split, second_room, Beam, Pacing, Reading, Split, SplitRace, BURST_SLACK_US, PAIRS};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// What the racer needs of the panel.
@@ -33,9 +33,10 @@ pub trait RaceIo {
 /// A top row told ([`Racer::pair`]; `psi::BEAM_TOP`).
 pub const BEAM_TOP: usize = 1 << 8;
 
-/// What one pair's write is allowed in the plan (µs): ~74 measured for
-/// a full pair from flash, plus the scan reading's error (a descriptor,
-/// up to ~102 µs).
+/// What one pair's write is allowed in the plan at the default timing
+/// (µs): ~74 measured for a full pair, plus the scan reading's error (a
+/// descriptor, up to ~102 µs at 10 MHz). At another row time
+/// [`crate::scan::Pacing::race_write_us`] (the error follows the row time).
 pub const WRITE_US: u32 = 180;
 pub const WRITE_US_TINTED: u32 = 330;
 /// Kept from a slot's edges (the pacer's `SYNC_MARGIN_US`).
@@ -314,11 +315,7 @@ impl Racer {
     }
 
     fn write_budget(&self) -> u32 {
-        if self.tinted {
-            WRITE_US_TINTED
-        } else {
-            WRITE_US
-        }
+        Pacing::new(self.row_us).race_write_us(self.tinted)
     }
 
     /// The bottom rows waiting (bit `k` = pair `k`; tests).

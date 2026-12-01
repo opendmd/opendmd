@@ -2694,7 +2694,7 @@ fn main() -> Result<()> {
                 };
                 match next_frame_at.checked_sub(now) {
                     Some(remaining) => glow_wait.map_or(remaining, |w| remaining.min(w)),
-                    None if now <= deadline => config::CATCHUP_SLEEP,
+                    None if now <= deadline => config::catchup_sleep(),
                     None => {
                         // Already late. This is the acceptance metric: count it
                         // and remember the worst, then yield a tick so the
@@ -2756,7 +2756,7 @@ fn main() -> Result<()> {
                                 drip_guard.trips()
                             );
                         }
-                        config::CATCHUP_SLEEP
+                        config::catchup_sleep()
                     }
                 }
             }

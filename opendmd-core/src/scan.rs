@@ -27,10 +27,145 @@
 /// Row pairs in a refresh (rows `y` and `y + HEIGHT / 2` go out together).
 pub const PAIRS: usize = crate::canvas::HEIGHT / 2;
 
-/// A split frame's bottom pass sleeps until this long (µs) before its last
+/// The default panel timing's row-pair time on the classic ESP32 (µs):
+/// i2s 8 (a 10 MHz clock), min_refresh 60, measured 499 µs a pair, 7,984 µs
+/// a refresh (125 Hz). Every value [`Pacing`] derives from the measured row
+/// time equals the constant it replaced at exactly this row time.
+pub const DEFAULT_ROW_US: u32 = 499;
+/// A refresh at the default timing (µs).
+pub const DEFAULT_CYCLE_US: u32 = DEFAULT_ROW_US * PAIRS as u32;
+
+/// The scan reading's error at the default timing (µs): the position is
+/// read off the DMA descriptor being sent, and the longest is ~102 µs at a
+/// 10 MHz clock (`hub75_scan_pos`): 8 of the row's 39 passes, 1,024
+/// clocks. Between timings with the same plane split (the library's
+/// transition bit: 125 and 250 Hz both have T 2) it follows the row time;
+/// at T 3 (212, 425 Hz) a descriptor is 8 of 23 passes, so the row time
+/// alone gives 60 µs at 212 Hz where the clock (10 MHz) says 102, and 30
+/// at 425 Hz where it says 51: never under [`READ_ERROR_MIN_US`], so 425
+/// Hz is right and 212 Hz is 42 µs short (stage 2: the shim's descriptor
+/// time).
+pub const READ_ERROR_US: u32 = 102;
+/// The least the reading's error can be (µs): 1,024 clocks at the
+/// classic's fastest real clock, 20 MHz.
+pub const READ_ERROR_MIN_US: u32 = 51;
+/// What one row pair's write is allowed beyond the reading error (µs),
+/// raced (`racer`: ~74 measured for a full pair from IRAM, at 10 and at
+/// 20 MHz alike, plus a little) and through the GIF pacer (spans as well:
+/// ~0.68 µs a pixel), untinted and tinted. Not the scan's: the CPU's.
+pub const RACE_WRITE_BASE_US: u32 = 78;
+pub const RACE_WRITE_BASE_TINTED_US: u32 = 228;
+pub const BLIT_WRITE_BASE_US: u32 = 198;
+pub const BLIT_WRITE_BASE_TINTED_US: u32 = 348;
+
+/// A split blit's bottom pass sleeps until this long (µs) before its last
 /// pair may be written — the pairs before it are free by then, and their
-/// deadlines are most of a refresh away — then paces the rest.
+/// deadlines are most of a refresh away — then paces the rest. At the
+/// default timing; [`Pacing::split_lead_us`] at another (six pairs' slots).
 pub const SPLIT_LEAD_US: u32 = 3_000;
+
+/// The display loop's sleep when its frame is already behind, at the
+/// default timing (µs; [`Pacing::catchup_sleep_us`]): a yield, not a hold.
+pub const CATCHUP_SLEEP_US: u32 = 1_000;
+
+/// A raced frame's time left out of a refresh when every refresh is a
+/// frame: the loop's own work around it (the wake, the publishing) and
+/// the margin of its window, µs. Software time: the same at every refresh.
+pub const BEAM_SLACK_US: u32 = 1_500;
+
+/// What a raced frame held two refreshes or more may take at the least
+/// (µs): the CPU share the default timing gives a frame every refresh
+/// (`DEFAULT_CYCLE_US - BEAM_SLACK_US`, ~6.5 ms of every ~8 ms). At 125 Hz
+/// half a held frame is already more; at a fast refresh it keeps a
+/// Formula that ran every refresh at 125 Hz at that rate or faster.
+pub const RACED_FLOOR_US: u32 = DEFAULT_CYCLE_US - BEAM_SLACK_US;
+
+/// The panel's pacing at one measured row-pair time (µs; 0: the scan
+/// can't be read): the absolute times the beam, the racer and the pacer
+/// use, derived so that at [`DEFAULT_ROW_US`] each equals the constant it
+/// replaced (`pacing_equals_todays_constants_at_the_default_timing`).
+///
+/// Times that follow the scan (the reading's error, the split pass's lead,
+/// the catch-up yield) scale with the row time. Times that are the loop's
+/// or the scheduler's own (a wake's lateness, a 1 ms tick, the loop's work
+/// around a frame: [`BEAM_SLACK_US`], [`BEAM_LATE_ROOM_US`],
+/// [`SECOND_ROOM_US`], [`BURST_SLACK_US`], [`POST_US`]) do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pacing {
+    row_us: u32,
+}
+
+impl Pacing {
+    pub const fn new(row_us: u32) -> Self {
+        Pacing { row_us }
+    }
+
+    pub const fn row_us(&self) -> u32 {
+        self.row_us
+    }
+
+    pub const fn cycle_us(&self) -> u32 {
+        self.row_us * PAIRS as u32
+    }
+
+    /// `v` (µs at the default timing) at this row time, to the nearest µs:
+    /// exactly `v` at [`DEFAULT_ROW_US`].
+    const fn scaled(&self, v: u32) -> u32 {
+        ((v as u64 * self.row_us as u64 + DEFAULT_ROW_US as u64 / 2) / DEFAULT_ROW_US as u64) as u32
+    }
+
+    /// The scan reading's error ([`READ_ERROR_US`] at the default, at
+    /// least [`READ_ERROR_MIN_US`]).
+    pub const fn read_error_us(&self) -> u32 {
+        let e = self.scaled(READ_ERROR_US);
+        if e < READ_ERROR_MIN_US {
+            READ_ERROR_MIN_US
+        } else {
+            e
+        }
+    }
+
+    /// What a raced pair's write is allowed in the beam's plan: 180 µs
+    /// (330 tinted) at the default, 129 (279) at 250 Hz.
+    pub const fn race_write_us(&self, tinted: bool) -> u32 {
+        let base = if tinted { RACE_WRITE_BASE_TINTED_US } else { RACE_WRITE_BASE_US };
+        base + self.read_error_us()
+    }
+
+    /// What a blit's pair write is allowed in the GIF pacer's plan: 300 µs
+    /// (450 tinted) at the default, 249 (399) at 250 Hz, 249 at 425 Hz
+    /// (where 300 left a full frame no target at all).
+    pub const fn blit_write_us(&self, tinted: bool) -> u32 {
+        let base = if tinted { BLIT_WRITE_BASE_TINTED_US } else { BLIT_WRITE_BASE_US };
+        base + self.read_error_us()
+    }
+
+    /// The split blit's bottom-pass lead ([`SPLIT_LEAD_US`] at the
+    /// default).
+    pub const fn split_lead_us(&self) -> u32 {
+        self.scaled(SPLIT_LEAD_US)
+    }
+
+    /// The loop's catch-up yield ([`CATCHUP_SLEEP_US`] at the default; an
+    /// eighth of a refresh). 1 ms with no scan.
+    pub const fn catchup_sleep_us(&self) -> u32 {
+        if self.row_us == 0 {
+            CATCHUP_SLEEP_US
+        } else {
+            self.scaled(CATCHUP_SLEEP_US)
+        }
+    }
+
+    /// A fast refresh: one too short to hold a second pass's room
+    /// ([`SECOND_ROOM_US`]), a late wake ([`BURST_SLACK_US`]) and the
+    /// lightest frame's rows (16 full-pair writes of ~74 µs): under ~6.2
+    /// ms, so 212, 250, 326 and 425 Hz; not 125 or 137 Hz. At a fast
+    /// refresh raced frames have no [`Split::Second`] and may be held any
+    /// whole number of refreshes ([`beam_unit`], `fx_psi::Governor`).
+    pub const fn fast(&self) -> bool {
+        self.row_us > 0 && self.cycle_us() < SECOND_ROOM_US + BURST_SLACK_US + PAIRS as u32 * 74
+    }
+}
 
 /// Kept from a frame's deadline for what follows a synchronised blit's
 /// last wait: the last pair's write (up to 450 µs tinted) and the loop's
@@ -1247,6 +1382,58 @@ mod tests {
             assert!(new.blits == 1000 && new.retimed == 0);
         }
     }
+
+    /// Fast refresh stage 1: every pacing time derived from the measured
+    /// row time equals, at the default timing's 499 µs, the constant it
+    /// replaced (the values frozen here as they were in 1.1.0-beta.5); and
+    /// at 250 Hz (249 µs) and 425 Hz (147 µs) the values the scan needs.
+    #[test]
+    fn pacing_equals_todays_constants_at_the_default_timing() {
+        let p = Pacing::new(DEFAULT_ROW_US);
+        // (name, the constant as it was, derived at 499 µs)
+        let today: [(&str, u32, u32); 9] = [
+            ("racer WRITE_US", 180, p.race_write_us(false)),
+            ("racer WRITE_US_TINTED", 330, p.race_write_us(true)),
+            ("panel PAIR_WRITE_US", 300, p.blit_write_us(false)),
+            ("panel PAIR_WRITE_US_TINTED", 450, p.blit_write_us(true)),
+            ("scan SPLIT_LEAD_US", 3_000, p.split_lead_us()),
+            ("config CATCHUP_SLEEP", 1_000, p.catchup_sleep_us()),
+            ("fx_psi BEAM_SLACK_US", 1_500, BEAM_SLACK_US),
+            ("fx_psi every-refresh budget at 125 Hz", 6_484, RACED_FLOOR_US),
+            ("refresh at the default", 7_984, p.cycle_us()),
+        ];
+        for (name, was, now) in today {
+            assert_eq!(now, was, "{name}");
+        }
+        assert!(!p.fast(), "the default timing is not a fast refresh");
+        assert_eq!(WRITE_US_OF_RACER, (180, 330));
+        // The absolute ones (software time) are what they were.
+        assert_eq!((BEAM_LATE_ROOM_US, SECOND_ROOM_US, BURST_SLACK_US, POST_US), (1_500, 3_500, 1_500, 1_000));
+        // 250 Hz: 249 µs a pair, 3,984 a refresh.
+        let f = Pacing::new(249);
+        assert_eq!(
+            (f.race_write_us(false), f.race_write_us(true), f.blit_write_us(false), f.blit_write_us(true)),
+            (129, 279, 249, 399)
+        );
+        assert_eq!((f.split_lead_us(), f.catchup_sleep_us(), f.read_error_us()), (1_497, 499, 51));
+        assert!(f.fast());
+        // 425 Hz: a full frame's blit plans again (300 µs a pair could not:
+        // 16 writes chasing the scan need w ≤ (30 R - 2 m) / 16, 271 µs);
+        // the reading's error at its floor, 51 µs (20 MHz).
+        let q = Pacing::new(147);
+        assert_eq!((q.read_error_us(), q.blit_write_us(false), q.race_write_us(false)), (51, 249, 129));
+        assert!(16 * q.blit_write_us(false) <= 30 * 147 - 60);
+        assert!(Pacer::plan(147, Reading { pos: 5 * 147, at: 0 }, 0xFFFF, q.blit_write_us(false), 30, 1 << 20).is_some());
+        assert!(Pacer::plan(147, Reading { pos: 5 * 147, at: 0 }, 0xFFFF, 300, 30, 1 << 20).is_none(), "today's at 425 Hz");
+        // Which refreshes are fast: 212, 250, 326, 425 Hz; not 137 or 125
+        // (nor the slow 68.8 / 72.3 Hz timings, nor no scan).
+        for (row, fast) in [(294, true), (249, true), (192, true), (147, true), (454, false), (499, false), (907, false), (0, false)] {
+            assert_eq!(Pacing::new(row).fast(), fast, "{row}");
+        }
+    }
+
+    /// The racer's write allowance at the default timing, as it was.
+    const WRITE_US_OF_RACER: (u32, u32) = (crate::racer::WRITE_US, crate::racer::WRITE_US_TINTED);
 
     #[test]
     fn the_split_follows_the_hold_and_the_room_for_a_second_pass() {

@@ -12,7 +12,7 @@ use esp_idf_sys::hub75;
 use opendmd_core::canvas::{Canvas, DirtyMap, Rgb, HEIGHT, WIDTH};
 use opendmd_core::look::{tint, Glow, GlowLevel, Look, GLOW_STEP};
 use opendmd_core::panel_timing::PanelTiming;
-use opendmd_core::scan::{Budget, Judge, Pacer, Reading, SPLIT_LEAD_US};
+use opendmd_core::scan::{Budget, Judge, Pacer, Pacing, Reading};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -231,14 +231,15 @@ pub fn beam_json() -> String {
 }
 
 /// The longest one row pair's write may take (µs, 240 MHz), untinted and
-/// through the tint's staging rows: what the pacer allows each pair
-/// before the scan reaches it (`hub75_draw_row_pair` 74 µs measured for a
-/// full pair; spans ~0.68 µs a pixel). `Judge` counts what really happened.
-const PAIR_WRITE_US: u32 = 300;
-const PAIR_WRITE_US_TINTED: u32 = 450;
+/// through the tint's staging rows, and the scan reading's error: what
+/// the pacer allows each pair before the scan reaches it
+/// ([`Pacing::blit_write_us`]: 300 and 450 µs at the default timing; the
+/// reading's part follows the row time, so 249 at 250 Hz and at 425,
+/// where 300 found no target for a full frame). `Judge` counts what really
+/// happened.
 /// Keep this far (µs of scan) from a pair's slot while writing it. The
-/// scan reading's own error (up to ~102 µs, see `hub75_scan_pos`) is
-/// absorbed by [`PAIR_WRITE_US`]'s slack, not by this.
+/// scan reading's own error (up to ~102 µs at 10 MHz, see
+/// `hub75_scan_pos`) is absorbed by the write's allowance, not by this.
 const SYNC_MARGIN_US: u32 = 30;
 /// A wait longer than this sleeps a tick (`vTaskDelay(1)`: until the next
 /// 1 ms tick, so 0-1 ms) and looks again; shorter ones spin on the scan
@@ -921,7 +922,7 @@ fn push(
             let next = top.next();
             let last = 31 - bottom_rows.leading_zeros() as usize;
             let ends = next.free_at(last).wrapping_sub(now_us());
-            let fits = ends < fit_us.saturating_sub(PAIR_WRITE_US);
+            let fits = ends < fit_us.saturating_sub(Pacing::new(sync.row_us).blit_write_us(false));
             if !fits {
                 counters::UNSPLIT.fetch_add(1, Relaxed);
             }
@@ -954,7 +955,7 @@ fn push(
         let t = now_us();
         let first_bottom = bottom_rows.trailing_zeros() as usize;
         let last = 31 - bottom_rows.leading_zeros() as usize;
-        let lead = next.free_at(last).wrapping_sub(SPLIT_LEAD_US);
+        let lead = next.free_at(last).wrapping_sub(Pacing::new(sync.row_us).split_lead_us());
         let from = if lead.wrapping_sub(next.free_at(first_bottom)) < u32::MAX / 2 {
             lead
         } else {
@@ -1093,11 +1094,7 @@ fn now_us() -> u32 {
 #[inline(never)]
 fn pace_plan(pairs: u32, tinted: bool, row_us: u32, budget_us: u32) -> Option<(Pacer, u32)> {
     let now = read_scan()?;
-    let write_us = if tinted {
-        PAIR_WRITE_US_TINTED
-    } else {
-        PAIR_WRITE_US
-    };
+    let write_us = Pacing::new(row_us).blit_write_us(tinted);
     let plan = Pacer::plan(row_us, now, pairs, write_us, SYNC_MARGIN_US, budget_us);
     if plan.is_none() {
         counters::GAVE_UP.fetch_add(1, Relaxed);

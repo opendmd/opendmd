@@ -419,9 +419,8 @@ pub fn beam_budget_us(frame_us: u32, cycle_us: u32) -> u32 {
     }
 }
 
-/// A raced frame's time left out of a refresh: the loop's own work around
-/// it (the wake, the publishing) and the margin of its window.
-pub const BEAM_SLACK_US: u32 = 1_500;
+/// A raced frame's time left out of a refresh ([`crate::scan::BEAM_SLACK_US`]).
+pub use crate::scan::BEAM_SLACK_US;
 
 impl Governor {
     /// [`Governor::observe`] for a raced frame: `unit_us` the frame time
