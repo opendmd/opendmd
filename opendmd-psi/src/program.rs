@@ -445,7 +445,6 @@ pub(crate) mod code {
     /// per-row and draw stage values; not a wide step that writes a wide
     /// slot or an offset, nor a step that writes pixels or nothing).
     #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
     pub fn writes_scalar(c: u8) -> bool {
         match c {
             W_FIRST..=W_LAST => !wide_ops(c).0,
@@ -474,7 +473,6 @@ pub(crate) mod code {
     /// Value operands (`a`, `b`, `c` in order) a step reads, the coverage
     /// of a layer not counted.
     #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
     pub fn arity(c: u8) -> usize {
         match c {
             ARGS | PAINT => 3,
@@ -526,7 +524,6 @@ pub(crate) mod code {
 
     /// Every operand a step reads (its value operands, then a layer's
     /// coverage) and how many.
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3v")]
     pub fn operands(op: &super::Op) -> ([u8; 4], usize) {
         if is_wide(op.code) {
             // Only its scalar operand (wide slots are not scalar slots).
@@ -2608,7 +2605,6 @@ impl Prog {
     /// registers out (one pass over the body), each time a frame runs the
     /// loop. The estimate reads the same.
     #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
     pub(crate) fn vector_loop(&self, at: usize) -> Option<VecLoop> {
         let f = self.ops.get(at).filter(|o| o.code == code::FOR)?;
         if f.c & LANES == 0 {
@@ -3242,7 +3238,6 @@ pub(crate) fn pick(sc: &Sc, base: u8, n: u8, k: i32) -> i32 {
 /// line: one copy for both (inlined, the ESP32 build carried two, 2.4 KB).
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
 pub(crate) fn eval(c: u8, a: i32, b: i32, x: i32, t: Option<&Tables>) -> i32 {
     use code::*;
     match c {

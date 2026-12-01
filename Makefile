@@ -95,9 +95,10 @@ FW_TRIPLE_ENV := $(subst -,_,$(shell echo $(FW_TRIPLE) | tr a-z A-Z))
 FW_TARGET_FLAG := $(if $(filter esp32,$(FW_CHIP)),, --target $(FW_TRIPLE))
 FW_MCU_ENV := $(if $(filter esp32,$(FW_CHIP)),,MCU=$(FW_CHIP) )$(if $(filter-out 0,$(FW_PAD_KB)),OPENDMD_PAD_KB=$(FW_PAD_KB) )
 # A measurement option (never a release): FW_PAD_KB=N puts N KB of dead
-# code into the firmware's flash text (firmware/src/main.rs `PAD`), which
-# moves where the linker puts what follows it: an unrelated change's effect
-# on placement, at will. `make hot-map` shows where the hot path went.
+# bytes at the start of the firmware's flash text (firmware/src/main.rs
+# `PAD`, hub75_shim's opendmd_pad.lf): all its code moves by N KB against
+# the rodata and the MMU's pages, its own layout kept. `make hot-map` shows
+# where the hot path went.
 FW_PAD_KB ?= 0
 # The chip's own sdkconfig, layered after sdkconfig.defaults (the S3's only).
 FW_CHIP_SDKCONFIG := $(if $(filter esp32,$(FW_CHIP)),,$(CURDIR)/$(FW)/sdkconfig.s3)
@@ -216,7 +217,7 @@ test:
 	target/updater-panel-timing-test ota/updater/test/panel_timing_vectors.txt
 	@echo "==> Testing tools/release-test-features-check.sh (no emulator test hooks in a release image)"
 	tools/release-test-features-check.sh --selftest
-	@echo "==> Testing tools/hot-map.py (the hot path's map: missing names, the block, cache conflicts)"
+	@echo "==> Testing tools/hot-map.py (the hot path's map: where it is, missing names, shared cache sets)"
 	uv run --quiet tools/hot-map.py --selftest
 	@echo "==> Testing tools/fw-sign.py (the bundle signer: layouts, tampering, www packs)"
 	uv run --quiet tools/fw-sign.py selftest
@@ -766,12 +767,6 @@ FW_FLASH_MODE ?= dio
 # 3,868 B); with FW_SRAM1_IRAM=1 the app is 48 KB larger (2,820,688 B, 62,896
 # B spare: under the 64 KB the 4mb layout needs) and SRAM1 takes 16.5 KB.
 FW_HOT_OPT ?=
-# The hot flash block (opendmd_hot.lf, `.flash_hot.*`): FW_HOT_BLOCK=0 builds
-# without it (rustc --cfg opendmd_no_hot_block: the functions untagged, where
-# the linker puts them, as before hot-placement), for a "before" in the same
-# checkout. A measurement build; give it a FW_RELEASE_TARGET_DIR of its own
-# (the flag rebuilds every crate).
-FW_HOT_BLOCK ?= 1
 FW_HOT_OPT_ARGS = $(if $(FW_HOT_OPT),--config "profile.release.package.opendmd-psi.opt-level=$(FW_HOT_OPT)" --config "profile.release.package.opendmd-core.opt-level=$(FW_HOT_OPT)" )
 ifeq ($(filter dio qio,$(FW_FLASH_MODE)),)
 $(error FW_FLASH_MODE=$(FW_FLASH_MODE): dio or qio)
@@ -786,8 +781,8 @@ endif
 # installs write (v5.3, the same code with or without the option) boots it,
 # so it can go by OTA; a pre-5.1 bootloader would refuse the image.
 # Measured 2026-12-01 (hot-placement): 10,079 B of code in SRAM1, so ~10 KB
-# less D/IRAM heap; the 13 REQUIRED_S1 functions (tools/hot_set.py) in IRAM,
-# the rest of the hot flash block 7 KB. Off in releases (the heap).
+# less D/IRAM heap, with the 13 REQUIRED_S1 functions (tools/hot_set.py) in
+# IRAM. Off in releases (the heap).
 FW_SRAM1_IRAM ?= 0
 # lwIP copies each received frame out of the WiFi driver's buffer
 # (FW_L2_COPY=1: CONFIG_LWIP_L2_TO_L3_COPY, off by default; a test
@@ -874,10 +869,10 @@ fw-sdkconfig-flavour:
 	@$(call FW_SDKCONFIG_GUARD,$(FW)/target/$(FW_TRIPLE)/*/build/esp-idf-sys-*/out/sdkconfig)
 
 # Where the hot drawing path is in the last release build (or ELF=…), and
-# what it does to the flash cache (tools/hot-map.py; its list is
-# tools/hot_set.py, shared with check-iram.py): fails on a stale name.
+# which flash-cache sets it shares (tools/hot-map.py; its list is
+# tools/hot_set.py, shared with check-iram.py): a report, never a gate.
 hot-map:
-	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(or $(ELF),$(FW_RELEASE_BINARY)) --check'
+	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(or $(ELF),$(FW_RELEASE_BINARY))'
 
 fw-build: fw-sdkconfig-flavour
 	@$(FW_CONNECT_BENCH_GUARD)
@@ -1044,14 +1039,12 @@ fw-release-variant: FW_CHANNEL_FEATURES = $(if $(FW_BETA),$(FW_BETA_FEATURES))
 ifneq ($(filter $(FW_CONNECT_FEATURES),$(subst $(comma), ,$(FW_RELEASE_FEATURES))),)
 FW_VERSION := $(FW_VERSION)-connect
 endif
-# A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio,
-# FW_HOT_BLOCK=0): its files and app descriptor say so
+# A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio): its files and app descriptor say so
 # ("<version>-m.p4" …), it needs a DIST of its own, and `make release`
 # refuses it.
 # (Short: the app descriptor's version field holds 31 characters with the
-# layout, "1.1.0-beta.5-m.p12.o3.q.nb 4mb": p<KB> padding, o<level>, q qio,
-# nb no block.)
-FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 0,$(FW_HOT_BLOCK)),nb)))
+# layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio.)
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q)))
 ifneq ($(FW_MEASURE),)
 FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
 endif
@@ -1144,7 +1137,7 @@ FW_NVS_SIZE = $(word 2,$(FW_NVS_ROW))
 # Panic locations name source files: the release names them from neutral
 # roots instead of this machine's paths (cargo joins these to the config's
 # rustflags).
-FW_RELEASE_REMAP := --remap-path-prefix=$(CURDIR)=/opendmd --remap-path-prefix=$(HOME)/.cargo=/cargo --remap-path-prefix=$(HOME)/.rustup=/rustup$(if $(filter 0,$(FW_HOT_BLOCK)), --cfg opendmd_no_hot_block)
+FW_RELEASE_REMAP := --remap-path-prefix=$(CURDIR)=/opendmd --remap-path-prefix=$(HOME)/.cargo=/cargo --remap-path-prefix=$(HOME)/.rustup=/rustup
 # The app image must leave at least this much of the layout's factory
 # partition free (2,883,584 B in table v4).
 FW_APP_SPARE := 65536
@@ -1197,7 +1190,7 @@ fw-release-variant:
 	$(if $(FW_NO_UPDATER),@echo "$(FW_VARIANT): no updater yet (the classic's is built for the ESP32)",$(MAKE) --no-print-directory updater)
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-stack-realign.py $(FW_RELEASE_BINARY)'
 	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/check-iram.py $(FW_RELEASE_BINARY)'
-	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(FW_RELEASE_BINARY) --check --quiet$(if $(filter 0,$(FW_HOT_BLOCK)), --no-block)'
+	bash -c '. $(ESPUP_ENV) && uv run --quiet tools/hot-map.py $(FW_RELEASE_BINARY) --quiet'
 	@# The third-party notices: the committed ones must be what this build links
 	@# (a build with components off links a subset of the default build's
 	@# crates: the default build's check covers it). The S3 preview links IDF

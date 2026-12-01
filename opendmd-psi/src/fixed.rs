@@ -678,7 +678,6 @@ const P3: u32 = 0xcb1a_b31f;
 /// with the smooth weight. One lattice cell per unit, so `noise(x*8, ...)`
 /// has eight cells across the panel.
 #[inline(always)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_2a")]
 pub fn noise(x: i32, y: i32, z: i32) -> i32 {
     let (x0, y0, z0) = (
         ((x >> 16) as u32).wrapping_mul(P1),
@@ -1062,7 +1061,6 @@ pub fn cnt_ge(v: i32, a: i32, b: i32) -> i32 {
 
 /// Fused compare `c` (`program::code::SEL_LT..=CNT_GE`) of `a b x`.
 #[inline]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 pub fn cmp_fused(c: u8, a: i32, b: i32, x: i32) -> i32 {
     use crate::program::code::*;
     match c {

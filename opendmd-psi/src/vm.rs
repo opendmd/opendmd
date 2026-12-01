@@ -251,7 +251,6 @@ enum Arg {
 // reloaded constants from flash and spilled to the stack every element.
 
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_4v")]
 fn run1<const N: usize, A: Src>(d: &mut [i32; N], mut a: A, f: impl Fn(i32) -> i32) {
     for o in d.iter_mut() {
         *o = f(a.at(0));
@@ -260,7 +259,6 @@ fn run1<const N: usize, A: Src>(d: &mut [i32; N], mut a: A, f: impl Fn(i32) -> i
 }
 
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_4v")]
 fn run2<const N: usize, A: Src, B: Src>(
     d: &mut [i32; N],
     mut a: A,
@@ -303,7 +301,6 @@ fn run2_hot<const N: usize, A: Src, B: Src>(
 }
 
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_4v")]
 fn run3<const N: usize, A: Src, B: Src, C: Src>(
     d: &mut [i32; N],
     mut a: A,
@@ -369,7 +366,6 @@ fn cmp_lane<const N: usize>(d: &mut [i32; N], code: u8, args: [Arg; 3]) {
 /// `x` and `y` read with a stride (0: a value for the lane): one loop for
 /// every kind of operand.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn noise_flat_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 2], z: i32) {
     let mut one = [0i32; 2];
     let mut ptr = [core::ptr::null::<i32>(); 2];
@@ -452,7 +448,6 @@ fn fast3<const N: usize, A: Src, B: Src, C: Src>(
 
 /// [`fast3`] in flash: the operand orders of `mix` no bundled Formula uses.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn fast3_flash<const N: usize, A: Src, B: Src, C: Src>(
     d: &mut [i32; N],
     mut a: A,
@@ -477,7 +472,6 @@ fn fast3_flash<const N: usize, A: Src, B: Src, C: Src>(
 }
 
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn out3<A: Src, B: Src, C: Src>(
     px: &mut [[u8; 3]],
     mut a: A,
@@ -821,7 +815,6 @@ static ORDERS: [[u8; H]; 2] = {
 /// left). (Out of IRAM: once a row.)
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
 fn next_row<const N: usize>(scratch: &mut Scratch<N>, rows: u32) -> usize {
     loop {
         let i = usize::from(scratch.next);
@@ -1233,7 +1226,6 @@ pub(crate) fn reg_index(v: u8) -> usize {
 /// A scene's guard off (`code::GUARD`): the registers of its mask 0 for
 /// the lane (no longer a still cache's lane). Out of the frame loop's IRAM.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 pub(crate) fn guard_off<const N: usize>(s: &mut Scratch<N>, al: &mut Alias, op: &Op) {
     let mask = guard_mask(op);
     for r in 0..REGS {
@@ -1247,7 +1239,6 @@ pub(crate) fn guard_off<const N: usize>(s: &mut Scratch<N>, al: &mut Alias, op: 
 /// Copy the cached registers' lanes (`n` of `regs`) into the kept lanes at
 /// pixel `at`.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 pub(crate) fn keep<const N: usize>(
     s: &Scratch<N>,
     st: &mut Still,
@@ -1375,7 +1366,6 @@ pub fn scene_rows<const N: usize>(
 /// formula's palette slots in `own` for the row.
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
 pub(crate) fn row_steps<const N: usize>(
     prog: &Prog,
     scratch: &mut Scratch<N>,
@@ -1435,7 +1425,6 @@ impl<'a> Rows<'a> {
     /// pair's second (`p + 16`), the pair told to the scratch's sink. (Out
     /// of the IRAM loop: 16 pairs a frame.)
     #[inline(never)]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3v")]
     fn tell<const N: usize>(&mut self, out: &[u8], scratch: &mut Scratch<N>) {
         self.finish(out);
         let last = core::mem::replace(&mut scratch.last, 0) as usize;
@@ -1588,7 +1577,6 @@ fn noise_o(x: i32, y: i32, z: i32, sc: &Sc, c: u8) -> i32 {
 /// A sprite's pixel once a frame or a row (out of line: the frame loop is
 /// in IRAM).
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn spr(tabs: &[i32], at: u8, u: i32, v: i32) -> i32 {
     SprHead::new(tabs, at).read(tabs, u, v)
 }
@@ -1619,7 +1607,6 @@ pub(crate) fn wset(l: &mut [i32], k: usize, v: i64) {
 /// `t` and what is made from it; `w` the lane holding the wide values),
 /// out of line and in flash: the frame loop that calls it is in IRAM.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3v")]
 pub(crate) fn wide_step(sc: &mut Sc, w: &mut [i32], op: &Op) {
     use code::*;
     let s = |v: u8| sc[v as usize];
@@ -1698,7 +1685,6 @@ impl<const N: usize> Scratch<N> {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_3v")]
 pub(crate) fn lane_draw<const N: usize>(
     s: &mut Scratch<N>,
     op: &Op,
@@ -1776,7 +1762,6 @@ pub(crate) fn lane_draw<const N: usize>(
 /// turn by turn ([`lane_draw`]).
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3v")]
 fn value_of(op: &Op, x: i32, y: i32, z: i32, sc: &Sc, t: &Tables, tabs: &[i32]) -> i32 {
     use code::*;
     match op.code {
@@ -2111,7 +2096,6 @@ fn arg_at<const N: usize>(s: &Scratch<N>, al: &Alias, v: u8, base: usize) -> Arg
 /// in flash, out of the frame loop's IRAM.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn colours(p: &[[u8; 3]; 32], v: [i32; 2], k: i32) -> [[u8; 3]; 2] {
     v.map(|v| fixed::scale_rgb(p[fixed::pal_index(v)], k))
 }
@@ -2198,7 +2182,6 @@ fn ink_direct(px: &mut [[u8; 3]], ink: &[u8], f: impl Fn(u8) -> [u8; 3]) {
 /// `mulr` along the lane, its operands read with a stride (0: a value for
 /// the lane): one loop in flash for every kind.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn mulr_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 3]) {
     let mut one = [0i32; 3];
     let mut p = [core::ptr::null::<i32>(); 3];
@@ -2266,7 +2249,6 @@ fn spr_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 2], tabs: &[i32], at: 
 /// A wide noise along the lane ([`fixed::noise_off`]), its operands read
 /// with a stride (0: a value for the lane): one loop for every kind.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn noise_o_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 3], off: [u32; 3]) {
     let mut one = [0i32; 3];
     let mut p = [core::ptr::null::<i32>(); 3];
@@ -2294,7 +2276,6 @@ fn noise_o_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 3], off: [u32; 3])
 
 /// A font's pixel for each element of the lane.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn glyph_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 3], g: &crate::tables::Glyphs) {
     let mut one = [0i32; 3];
     let mut p = [core::ptr::null::<i32>(); 3];
@@ -2324,7 +2305,6 @@ fn glyph_lane<const N: usize>(d: &mut [i32; N], args: [Arg; 3], g: &crate::table
 /// A channel of what is under the lane (0 red, 1 green, 2 blue, 3 the
 /// luminance) as 0..1; 0 with nothing under.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn load_under<const N: usize>(d: &mut [i32; N], under: Option<&[u8]>, ch: u8) {
     let Some(u) = under else {
         d.fill(0);
@@ -2418,7 +2398,6 @@ fn colour_step<const N: usize>(
 }
 
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn blend_all<const M: u8>(px: &mut [[u8; 3]], src: &[[u8; 3]]) {
     for (d, s) in px.iter_mut().zip(src) {
         for c in 0..3 {
@@ -2430,7 +2409,6 @@ fn blend_all<const M: u8>(px: &mut [[u8; 3]], src: &[[u8; 3]]) {
 /// `px` (what is below) with `src` blended on by `mode`, covered by the
 /// values at `k`, `stride` apart (0: one value for the lane).
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn blend_cover(px: &mut [[u8; 3]], src: &[[u8; 3]], mut k: *const i32, stride: usize, mode: u8) {
     for (d, s) in px.iter_mut().zip(src) {
         // SAFETY: `k` is a lane of at least `px.len()` values (stride 1) or
@@ -2443,7 +2421,6 @@ fn blend_cover(px: &mut [[u8; 3]], src: &[[u8; 3]], mut k: *const i32, stride: u
     }
 }
 
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3v")]
 fn colour<const N: usize>(
     s: &Scratch<N>,
     al: &Alias,
@@ -2574,7 +2551,6 @@ pub mod stats {
 /// formula at the pixel nearest (x', y'), held to the panel (0 without a
 /// picture). Out of line, in flash.
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_3w")]
 fn under_at<const N: usize>(
     s: &mut Scratch<N>,
     al: &mut Alias,

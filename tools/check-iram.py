@@ -83,8 +83,15 @@ def main():
         for a, n in hits:
             if not lo <= a < hi:
                 bad.append(f"  {n} at {a:#x} is in flash, not IRAM ({why})")
+    # The SRAM1 list's names exist in every build with Formulas (in flash
+    # without SRAM1): a renamed one fails here, not first in the rare
+    # FW_SRAM1_IRAM=1 build (an `unpack_palettes` gone stale broke it).
+    if psi and not in_sram1(lo, hi):
+        for pat, why in REQUIRED_S1:
+            if not any(re.search(pat, n) for _, n in syms):
+                bad.append(f"  {pat}: no such function ({why}; FW_SRAM1_IRAM=1's list): renamed or inlined?")
     if bad:
-        print("IRAM placement: hot functions outside IRAM:\n" + "\n".join(bad))
+        print("IRAM placement: hot functions outside IRAM or missing:\n" + "\n".join(bad))
         sys.exit(1)
     s1 = f", {hi - SRAM1_START:,} B of it in SRAM1" if in_sram1(lo, hi) else ""
     n = sum(1 for pat, why in required if psi or not ("opendmd_psi" in pat or "Formulas only" in why))

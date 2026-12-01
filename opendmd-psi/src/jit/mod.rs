@@ -197,7 +197,6 @@ struct Rows<'a> {
 
 /// `pal(P, v) * sc[k] >> shift` (k [`NONE`]: 1), as the VM's fused
 /// colours work it out (`colours`, `pick_colours`).
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_1j")]
 fn colour_of(st: &Rows<'_>, pal: u8, v: i32, k: u8, shift: u8) -> u32 {
     let p = palette(st.tables, st.own, pal);
     let k = if k == NONE {
@@ -217,7 +216,6 @@ static ZEROS: [u8; W * 3] = [0; W * 3];
     all(target_os = "espidf", feature = "sram1-iram"),
     link_section = ".iram1.s1"
 )]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_1j")]
 fn fill<T: Target>(t: &mut T, low: &Lowered, ctx: &mut [u32], st: &Rows<'_>, per_row: bool) {
     let s = st.scratch;
     let mut div: Option<(i32, fixed::DivBy)> = None;
@@ -567,7 +565,6 @@ pub(crate) fn frame<T: Target>(
 /// (`row` [`crate::BEAM_START`]: the rows start; a top row `row < 16`:
 /// it alone, [`crate::BEAM_TOP`]). (Out of the row loop.)
 #[inline(never)]
-#[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block)), link_section = ".flash_hot_1j")]
 fn tell_pair(
     beam: &mut Option<crate::PairSink<'_>>,
     changed: Option<&[u32; H]>,
@@ -723,7 +720,6 @@ mod device {
         all(target_os = "espidf", feature = "sram1-iram"),
         link_section = ".iram1.s1"
     )]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_1j")]
     extern "C" fn shim_div(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
         // SAFETY: as `shim`.
         unsafe { eval_helper(hid::DIV, [a, b, c, d, e], &|p| p as usize as *mut u8) }
@@ -733,7 +729,6 @@ mod device {
         all(target_os = "espidf", feature = "sram1-iram"),
         link_section = ".iram1.s1"
     )]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), not(feature = "sram1-iram")), link_section = ".flash_hot_1j")]
     extern "C" fn shim_noise_o(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {
         // SAFETY: as `shim`.
         unsafe { eval_helper(hid::NOISE_O, [a, b, c, d, e], &|p| p as usize as *mut u8) }

@@ -92,7 +92,6 @@ impl DirtyMap {
     }
 
     /// Mark `x0..x1` of row `y`, clipped to the canvas.
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), feature = "psi"), link_section = ".flash_hot_2a")]
     pub fn mark_span(&mut self, y: usize, x0: usize, x1: usize) {
         if y >= HEIGHT {
             return;
@@ -109,7 +108,6 @@ impl DirtyMap {
     /// canvas.
     #[cfg_attr(all(target_os = "espidf", feature = "sram1-iram"), link_section = ".iram1.s1")]
     #[cfg_attr(all(target_os = "espidf", not(feature = "psi"), not(feature = "sram1-iram")), link_section = ".iram1.gif")]
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), feature = "psi", not(feature = "sram1-iram")), link_section = ".flash_hot_2a")]
     pub fn mark_run(&mut self, start: usize, end: usize) {
         let end = end.min(PIXELS);
         if start >= end {
@@ -139,7 +137,6 @@ impl DirtyMap {
     }
 
     /// Forget row `y` (written to the panel on its own: racing the beam).
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), feature = "psi"), link_section = ".flash_hot_2a")]
     pub fn clear_row(&mut self, y: usize) {
         if y < HEIGHT {
             self.bits[y * WORDS_PER_ROW..(y + 1) * WORDS_PER_ROW].fill(0);
@@ -150,7 +147,6 @@ impl DirtyMap {
     /// Row `y`'s marks, a bit a pixel (`[0; _]` off the canvas): what a
     /// row whose write is put off keeps ([`or_row`](Self::or_row) gives
     /// it back).
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), feature = "psi"), link_section = ".flash_hot_2a")]
     pub fn row_bits(&self, y: usize) -> RowBits {
         let mut r = [0; WORDS_PER_ROW];
         if y < HEIGHT {
@@ -160,7 +156,6 @@ impl DirtyMap {
     }
 
     /// Mark row `y`'s pixels set in `bits` too ([`row_bits`](Self::row_bits)).
-    #[cfg_attr(all(target_os = "espidf", not(opendmd_no_hot_block), feature = "psi"), link_section = ".flash_hot_2a")]
     pub fn or_row(&mut self, y: usize, bits: &RowBits) {
         if y < HEIGHT && bits.iter().any(|&w| w != 0) {
             for (w, b) in self.bits[y * WORDS_PER_ROW..(y + 1) * WORDS_PER_ROW].iter_mut().zip(bits) {

@@ -1,10 +1,12 @@
 """The hot drawing path, named once: what tools/check-iram.py requires in
-IRAM and what tools/hot-map.py reports and checks in flash.
+IRAM (REQUIRED, and REQUIRED_S1 with FW_SRAM1_IRAM=1) and what
+tools/hot-map.py reports.
 
-Each entry is (regex on the demangled name, why). A name that matches
-nothing is a failure in both tools: a function renamed or inlined leaves
-its entry stale, and a stale entry is how FW_SRAM1_IRAM=1 stopped building
-(`unpack_palettes`, gone since the palettes moved into `own_palettes`).
+Each entry is (regex on the demangled name, why). In the IRAM lists a name
+that matches nothing fails check-iram.py, the SRAM1 list's in every build
+too: a function renamed or inlined leaves its entry stale, and a stale entry
+is how FW_SRAM1_IRAM=1 stopped building (`unpack_palettes`, gone since the
+palettes moved into `own_palettes`). hot-map.py only notes HOT_FLASH's.
 """
 
 # In IRAM in every build with Formulas.
@@ -58,14 +60,17 @@ REQUIRED_S1 = [
     (r"^<opendmd_core::canvas::DirtyMap>::mark_run$", "the dirty runs"),
 ]
 
-# In flash, in the hot block (`.flash_hot_<group>`, firmware/components/
-# hub75_shim/opendmd_hot.lf), in this order: (regex, group, why).
+# In flash, on the drawing path (a pixel, a row or a pair), where the
+# linker puts them: (regex, role, why). tools/hot-map.py lists where they
+# went and which flash-cache sets they share; nothing places them (a hot
+# block at the start of flash text, hot-placement 2026-12-01, drew 2-3 %
+# slower on the rig than the linker's own order: dropped).
 #   1j  JIT only        2a  both engines, every raced pair
 #   3v  the VM's steps (every VM play)
 #   3w  the VM's lane loops and features (only the plays that use them)
 #   4v  the VM's op loops
 # In a FW_SRAM1_IRAM=1 build the REQUIRED_S1 ones are in IRAM instead.
-GROUPS = ["1j", "2a", "3v", "3w", "4v"]
+ROLES = ["1j", "2a", "3v", "3w", "4v"]
 HOT_FLASH = [
     (r"^opendmd_psi::jit::fill::<", "1j", "the JIT's words"),
     (r"^opendmd_psi::jit::tell_pair$", "1j", "the JIT's raced pair tell"),
@@ -118,31 +123,3 @@ HOT_FLASH = [
     (r"^opendmd_psi::vm::run2::<", "4v", "two-operand op loops"),
     (r"^opendmd_psi::vm::run3::<", "4v", "three-operand op loops"),
 ]
-
-# Flash functions outside the block that the hot set (IRAM and the block)
-# calls or loads the address of, at most this many (`hot-map --check`): a
-# new one means a hot callee left behind. Cold ones (panics, the log,
-# allocation: COLD) and those called once a frame or that cannot be tagged
-# (ALLOW_OUTSIDE) are not counted.
-OUTSIDE_CALLEES_MAX = 0
-ALLOW_OUTSIDE = [
-    (r"^<opendmd_core::fx_psi::PsiFx>::render::\{closure#\d+\}$", "a raced pair's tell: a closure (no link_section), 390 B"),
-    (r"::\{closure#\d+\}$|as core::ops::function::Fn", "closures and their call shims: cannot be tagged"),
-    (r"^<opendmd_psi::vm::Rows>::(new|end)", "a frame's rows begun and ended"),
-    (r"^opendmd_psi::vm::frame_inputs$", "a frame's inputs"),
-    (r"^opendmd_psi::program::(own_palettes|turn)$", "once a frame"),
-    (r"^<opendmd_core::fx_psi::jit::Jit>::kernel_for$", "once a frame: which engine draws"),
-    (r"^<opendmd_psi::jit::device::Kernel>::render(_inner|_beam)?$", "the kernel's frame, once a frame"),
-    (r"^opendmd_psi::rate::", "a `rate` formula's frame (never raced)"),
-    (r"^opendmd_psi::still::fingerprint$", "the still cache's check, once a frame"),
-    (r"^opendmd_psi::draw::args_paint$", "the draw stage's paint, once a frame (4.9 KB)"),
-    (r"^opendmd_psi::fixed::ends$", "saturation's cold end"),
-    (r"^opendmd_psi::vm::render_rows_still::<128>$", "a frame's rows, once a frame"),
-    (r"^<opendmd_core::fx_psi::PsiFx>::draw$", "a frame's draw, once a frame"),
-]
-# Tagged functions only generated code calls (the JIT's kernels take their
-# addresses from tables at run time): no reference in the image is expected.
-RUNTIME_ONLY = [r"^opendmd_psi::jit::device::shim_"]
-COLD = (r"core::panicking|core::result::unwrap_failed|core::option::(expect|unwrap)_failed|core::slice::index|"
-        r"core::fmt|alloc::|__rust|log::|esp_log|_esp_error|abort|__assert|core::cell::panic|"
-        r"std::|::fmt$|panic|_xt_|esp_timer_get_time|memcpy|memset|memmove|xQueue|vTask")

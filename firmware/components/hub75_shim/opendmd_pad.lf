@@ -1,0 +1,21 @@
+# FW_PAD_KB (a measurement build; firmware/src/main.rs `PAD`): its dead
+# bytes at the start of flash text, so all the app's code moves by the same
+# amount. The code keeps its own layout and moves against the rodata
+# (`.flash.rodata`, which the same flash cache holds) and the MMU's 64 KB
+# pages. ldgen sorts a target's rules by input section name, so
+# `.flash_pad` goes before `.literal`/`.text`. Empty in every other build.
+# (Measured 2026-12-01 with 4 and 12 KB: drawing speeds unchanged.)
+
+[sections:opendmd_pad]
+entries:
+    .flash_pad+
+
+[scheme:opendmd_pad]
+entries:
+    opendmd_pad -> flash_text
+
+[mapping:opendmd_pad]
+archive: *
+entries:
+    * (opendmd_pad);
+        opendmd_pad -> flash_text SURROUND(opendmd_pad)

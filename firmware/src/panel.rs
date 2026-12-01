@@ -268,7 +268,6 @@ pub struct GlowStats {
 /// for the pixels being pushed — no buffer is held.
 type Row = [u8; WIDTH * 3];
 
-#[cfg_attr(not(opendmd_no_hot_block), link_section = ".flash_hot_2a")]
 fn tint_into(dst: &mut Row, src: &[u8], x0: usize, x1: usize, look: Look) {
     for x in x0..x1 {
         let o = x * 3;
@@ -1029,7 +1028,6 @@ fn write_row(bytes: &[u8], map: &DirtyMap, y: usize, look: Look) -> u32 {
 
 /// [`write_row`] for a tinted look: each span tinted first.
 #[inline(never)]
-#[cfg_attr(not(opendmd_no_hot_block), link_section = ".flash_hot_2a")]
 fn write_row_tinted(bytes: &[u8], map: &DirtyMap, y: usize, look: Look) -> u32 {
     let row = &bytes[y * WIDTH * 3..(y + 1) * WIDTH * 3];
     let mut a: Row = [0; WIDTH * 3];
@@ -1064,7 +1062,6 @@ fn write_pair(bytes: &[u8], map: &DirtyMap, p: usize, look: Look) -> u32 {
 
 /// [`write_pair`]'s whole pair for a tinted look.
 #[inline(never)]
-#[cfg_attr(not(opendmd_no_hot_block), link_section = ".flash_hot_2a")]
 fn write_pair_tinted(bytes: &[u8], p: usize, look: Look) -> u32 {
     const HALF: usize = HEIGHT / 2;
     let row_of = |y: usize| &bytes[y * WIDTH * 3..(y + 1) * WIDTH * 3];
