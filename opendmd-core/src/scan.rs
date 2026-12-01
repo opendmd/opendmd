@@ -928,6 +928,15 @@ pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
     Holds { unit, max: max.clamp(unit, MAX_HOLD), cycle: cycle_us, fine: true }
 }
 
+/// The fewest refreshes of `cycle_us` a Formula's frame of `avg_us` (drawn
+/// whole, its writes counted) needs when it is blitted paced instead of
+/// raced: its time, a wait of up to a refresh for the scan to pass its
+/// pairs, and the loop's work around it ([`BEAM_SLACK_US`]) and after the
+/// blit ([`POST_US`]).
+pub fn blit_hold(avg_us: u32, cycle_us: u32) -> u32 {
+    (avg_us + cycle_us + BEAM_SLACK_US + POST_US).div_ceil(cycle_us.max(1))
+}
+
 /// What a raced frame held for `frame_us` (render and writes, µs) may take
 /// on a refresh of `cycle_us`: a refresh less [`BEAM_SLACK_US`] when every
 /// refresh is a frame; held longer, half the frame but at least

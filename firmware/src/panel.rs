@@ -357,6 +357,7 @@ impl Panel {
             start: beam::start,
             pair: beam::pair,
             end: beam::end,
+            fits: beam::fits,
         }));
     }
 
@@ -1334,6 +1335,13 @@ mod beam {
     /// The next `n` raced frames whole ([`Racer::whole_next`]).
     pub(super) fn whole_next(n: u32) {
         state().0.whole_next(n);
+    }
+
+    /// `fx_psi::BeamHooks::fits`: can a frame of `est_us` be raced
+    /// ([`Racer::fits`]; else it goes through the paced blit, held on the
+    /// refresh grid).
+    pub(super) fn fits(est_us: u32) -> bool {
+        state().0.fits(est_us)
     }
 
     /// `fx_psi::BeamHooks::end`: the frame drawn (its second pass, if any,

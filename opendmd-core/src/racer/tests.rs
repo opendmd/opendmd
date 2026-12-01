@@ -187,11 +187,13 @@ struct Player {
     /// Rows at an uneven pace: the top half's three times the bottom's
     /// (a sky of noise over a plain ground), the frame's time the same.
     uneven: bool,
+    /// Frames blitted instead of raced ([`Racer::fits`]).
+    blitted: u32,
 }
 
 impl Player {
     fn new(t: u64) -> Self {
-        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false, uneven: false }
+        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false, uneven: false, blitted: 0 }
     }
 
     /// Row `y` of frame `n`: the pixels `x0..x1` new (none when equal).
@@ -228,6 +230,20 @@ impl Player {
         sim.t += u64::from(pre);
         let wake = self.wake;
         assert!(racer.begin(sim).is_some());
+        // (As `fx_psi`: a frame the scan would overtake is drawn whole and
+        // blitted paced, held on the refresh grid.)
+        if !racer.fits(last + PAIRS as u32 * 74) {
+            for y in 0..HEIGHT {
+                let (a, b) = span(sim, y);
+                self.draw(y, n, a, b);
+            }
+            sim.t += u64::from(last);
+            self.blit(sim);
+            let hold = crate::scan::blit_hold(last + PAIRS as u32 * 78, C()).max(frames);
+            self.wake = wake + u64::from(hold * C());
+            self.blitted += 1;
+            return Split::Off;
+        }
         racer.start(sim, last, frames, pre);
         let mode = racer.mode();
         // (Uneven: rows 0-7 and 16-23 at 1.5x the even pace, the rest 0.5x.)

@@ -99,6 +99,9 @@ pub struct BeamStats {
     /// Second passes cut short by the scan lost (their rows written at
     /// once).
     pub pass_lost: AtomicU32,
+    /// Frames the scan would have overtaken, drawn whole and blitted on
+    /// the refresh grid instead of raced ([`Racer::fits`]).
+    pub blitted: AtomicU32,
 }
 
 impl Default for BeamStats {
@@ -138,16 +141,17 @@ impl BeamStats {
             whole_for_loop: AtomicU32::new(0),
             late_after_pass: AtomicU32::new(0),
             pass_lost: AtomicU32::new(0),
+            blitted: AtomicU32::new(0),
         }
     }
 
     /// `{"frames","late_frames","late_pairs","late_starts","retargets",
     /// "waits","pair_waits","wait_us","write_us","pair_us","first_us",
-    /// "last_us","unread","split":{…}}` (docs/api.md `scan.beam`).
+    /// "last_us","unread","split":{…},"blitted"}` (docs/api.md `scan.beam`).
     pub fn json(&self) -> String {
         let l = |a: &AtomicU32| a.load(Relaxed);
         format!(
-            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}}}}"#,
+            r#"{{"frames":{},"late_frames":{},"late_pairs":{},"late_starts":{},"retargets":{},"waits":{},"pair_waits":{},"wait_us":{},"write_us":{},"pair_us":{},"first_us":{},"last_us":{},"unread":{},"split":{{"on":{},"carried":{},"second":{},"heavy":{},"whole_pairs":{},"bursts":{},"late":{},"pass_us":{},"pass_write_us":{},"spin_us":{},"flushes":{},"pass_missed":{},"whole_for_loop":{},"late_after_pass":{},"pass_lost":{}}},"blitted":{}}}"#,
             l(&self.frames),
             l(&self.late_frames),
             l(&self.late_pairs),
@@ -176,6 +180,7 @@ impl BeamStats {
             l(&self.whole_for_loop),
             l(&self.late_after_pass),
             l(&self.pass_lost),
+            l(&self.blitted),
         )
     }
 }
@@ -255,6 +260,11 @@ pub struct Racer {
     /// a frame, and the unevenness they showed beyond an even pace from
     /// the first pair to the last (`None`: none yet).
     lags: Option<Lags>,
+    /// The governor's estimate the frames measured above were planned
+    /// with (a running mean): what [`Racer::fits`] scales them by.
+    est_seen: u32,
+    /// Frames sent through the blit in a row ([`Racer::fits`]; 0: raced).
+    blitting: u32,
     /// `panel_split` for raced frames: the halves a refresh apart, and
     /// the bottom rows still waiting.
     split: bool,
@@ -286,6 +296,8 @@ impl Racer {
             first_us: 0,
             last_us: 0,
             lags: None,
+            est_seen: 0,
+            blitting: 0,
             split: false,
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
@@ -306,6 +318,8 @@ impl Racer {
         self.first_us = 0;
         self.last_us = 0;
         self.lags = None;
+        self.est_seen = 0;
+        self.blitting = 0;
         self.race = SplitRace::new();
         self.hyst = Hysteresis::default();
         self.pass = None;
@@ -428,6 +442,7 @@ impl Racer {
             return;
         };
         let write = self.write_budget();
+        self.est_seen = mean(self.est_seen, est_us);
         // Measured, else from the governor's mean (a frame's render is at
         // least its pairs' writes).
         let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
@@ -511,6 +526,46 @@ impl Racer {
             Some(m) if Lags::slow(self.row_us, first, last) => Lags { lo: even.lo.min(m.lo), hi: even.hi.max(m.hi) },
             _ => even,
         }
+    }
+
+    /// `fx_psi::BeamHooks::fits`: can a frame of `est_us` (render and
+    /// writes, the governor's mean) be raced, every pair in its window
+    /// for one refresh? Rows at least as fast as the scan always can (the
+    /// pairs wait for their windows): every frame at the default timing
+    /// held one refresh. Rows slower than the scan can while the general
+    /// window ([`Lags::room`]) is open: what their pairs lag beyond an
+    /// even pace (measured, else none), with an eighth of a refresh kept
+    /// for a frame slower than its mean (a quarter, and 32 frames, to go
+    /// back from the blit to racing). False: the frame is drawn whole and
+    /// blitted paced, held on the refresh grid (counted, `blitted`).
+    pub fn fits(&mut self, est_us: u32) -> bool {
+        if self.row_us == 0 {
+            return true;
+        }
+        let (r, c) = (self.row_us, self.cycle());
+        // The measured frames scaled to this estimate, else an even pace.
+        let (first, last, uneven) = match self.lags {
+            Some(m) if self.last_us > 0 && self.est_seen > 0 => {
+                let scale = |v: u32| (u64::from(v) * u64::from(est_us) / u64::from(self.est_seen)).min(u64::from(u32::MAX)) as u32;
+                let even = Lags::even(r, self.first_us, self.last_us);
+                let uneven = (i64::from(m.hi) - i64::from(m.lo)) - (i64::from(even.hi) - i64::from(even.lo));
+                (scale(self.first_us), scale(self.last_us), uneven.max(0))
+            }
+            _ => (est_us / PAIRS as u32, est_us, 0),
+        };
+        let fits = !Lags::slow(r, first, last) || {
+            let even = Lags::even(r, first, last);
+            let keep = if self.blitting > 0 { c / 4 } else { c / 8 };
+            even.room(r, self.write_budget() + 2 * MARGIN_US) - uneven >= i64::from(keep)
+        };
+        let fits = fits && !(self.blitting > 0 && self.blitting < 32);
+        if fits {
+            self.blitting = 0;
+        } else {
+            self.blitting = self.blitting.saturating_add(1);
+            self.stats.blitted.fetch_add(1, Relaxed);
+        }
+        fits
     }
 
     /// `fx_psi::BeamHooks::pair`: pair `p` drawn (`p | BEAM_TOP`: its top

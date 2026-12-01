@@ -803,6 +803,11 @@ pub struct BeamHooks {
     /// the µs it waited for the scan (left out of the governor's time), and
     /// whether a pair was written past its window.
     pub end: fn(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool),
+    /// Can a frame of `est_us` (render and writes) be raced, every pair in
+    /// its window for one refresh (the scan would not overtake it)? False:
+    /// it is drawn whole and blitted, paced to the scan, held a whole
+    /// number of refreshes (asked after `begin`).
+    pub fits: fn(est_us: u32) -> bool,
 }
 
 /// `panel_split` for raced frames (`crate::scan::Split`): each pair's top
@@ -1646,13 +1651,31 @@ impl PsiFx {
         let est = self.gov.avg_us();
         let holds = crate::scan::beam_holds(grid * 1000, cycle.unwrap_or(0));
         let frames = self.gov.beam_hold(&holds);
-        let hooks = hooks.filter(|_| cycle.is_some());
-        // The in-play check's VM frames are held for the refreshes the VM
-        // needs ([`hold_for`]), not the kernel's: a VM frame of 7 ms in a
-        // kernel's 6.5 ms budget would be late. The governor is not told
+        // The in-play check's VM frames are asked about, and held for,
+        // the VM's time ([`hold_for`]), not the kernel's: a VM frame of 7 ms
+        // in a kernel's 6.5 ms budget would be late, and one the scan would
+        // overtake goes to the blit (where the kernel draws: the check
+        // counts raced frames only). The governor is not told
         // (`Choice::governs`), so the hold after it is the kernel's again.
-        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
-        let frames = match (hooks, cycle, self.jit.vm_hint()) {
+        let vm_hint: Option<u32> = {
+            #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+            {
+                self.jit.vm_hint()
+            }
+            #[cfg(not(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf")))]
+            {
+                None
+            }
+        };
+        let est_frame = vm_hint.map_or(est, |v| est.max(v));
+        // A frame the scan would overtake however it started: drawn whole
+        // and blitted paced on the refresh grid (`blit_end`), never late.
+        let blit_cycle = match (hooks, cycle) {
+            (Some(h), Some(c)) if !(h.fits)(est_frame) => Some(c),
+            _ => None,
+        };
+        let hooks = hooks.filter(|_| cycle.is_some() && blit_cycle.is_none());
+        let frames = match (hooks, cycle, vm_hint) {
             (Some(_), Some(c), Some(vm)) => {
                 self.hold_vm = hold_for(frames, c, vm);
                 self.hold_vm
@@ -1802,6 +1825,9 @@ impl PsiFx {
             return self.delay();
         };
         let us = c().wrapping_sub(t0).wrapping_sub(slow_us).wrapping_add(slow_fair);
+        if let Some(cycle) = blit_cycle {
+            return self.blit_end(us, cycle, grid);
+        }
         note_render(us);
         if !std::mem::take(&mut self.gov_skip) && self.gov.observe(us, grid) {
             log::info!(
@@ -1954,6 +1980,35 @@ impl PsiFx {
         Duration::from_micros(u64::from(crate::scan::beam_delay_us(frames, cycle, err)))
     }
 }
+
+impl PsiFx {
+    /// A frame the scan would have overtaken ([`BeamHooks::fits`]), drawn
+    /// whole in `us`: the blit after the tick writes it paced to the scan
+    /// (`panel_sync`), so its time is counted with the writes that blit
+    /// makes (as a raced frame's are), and it is held on the refresh grid
+    /// for the governor's hold or, if more, [`blit_hold`]: lateness becomes
+    /// a lower frame rate, never a seam.
+    fn blit_end(&mut self, us: u32, cycle: u32, grid: u32) -> Duration {
+        note_render(us);
+        let holds = crate::scan::beam_holds(grid * 1000, cycle);
+        let us = us.saturating_add(crate::scan::PAIRS as u32 * crate::scan::RACE_WRITE_BASE_US);
+        if self.gov.observe_beam_hold(us, &holds) {
+            log::info!(
+                "formula: {} us a frame blitted -> every {} refreshes (asked {grid} ms)",
+                self.gov.avg_us(),
+                self.gov.beam_hold(&holds)
+            );
+        }
+        let frames = self.gov.beam_hold(&holds).max(blit_hold(self.gov.avg_us(), cycle)).min(crate::scan::MAX_HOLD);
+        let frame_us = frames * cycle;
+        set_stat(0, self.gov.avg_us());
+        set_stat(1, (((frame_us + 500) / 1000) << 16) | grid);
+        BEAM_US.store(frame_us, Ordering::Relaxed);
+        Duration::from_micros(u64::from(frame_us))
+    }
+}
+
+pub use crate::scan::blit_hold;
 
 /// psi-probe's counts of a `rate` formula's frames (feature `psi-stats`):
 /// drawn with the held picture, drawn by the kernel, drawn without the
@@ -3981,6 +4036,76 @@ mod tests {
         assert!(checked > 1_000_000, "{checked}");
     }
 
+    /// What a Formula of `frame_us` a frame (render and writes, steady)
+    /// asking `grid_ms` gets on a refresh of `row * 16` µs: the hold, raced
+    /// (true) or blitted on the refresh grid ([`crate::racer::Racer::fits`]
+    /// with an even pace, the first pair ~1/16 of the frame in), and
+    /// whether the hold settles (false: it moves between two).
+    fn decide(frame_us: u32, row: u32, grid_ms: u32) -> (u32, bool, bool) {
+        let cycle = row * 16;
+        let (lo, hi) = steady_hold(frame_us, grid_ms, cycle);
+        let stats: &'static crate::racer::BeamStats = Box::leak(Box::new(crate::racer::BeamStats::new()));
+        let mut racer = crate::racer::Racer::new(stats);
+        racer.set(row, false);
+        if racer.fits(frame_us) {
+            (hi, true, lo == hi)
+        } else {
+            (hi.max(blit_hold(frame_us, cycle)).min(crate::scan::MAX_HOLD), false, lo == hi)
+        }
+    }
+
+    /// Fast refresh stage 1's decision table: a Formula's frame time
+    /// (render and writes) × the refresh × the rate it asks → the hold, raced
+    /// or blitted, frames a second. At 125 Hz every hold is what 1.1.0-beta.5
+    /// chose (the frozen governor: [`raced_holds_at_the_default_timing_are_todays`]);
+    /// 12 ms frames (rows slower than the scan) are raced behind the scan
+    /// now (before, started just before the refresh and overtaken: torn
+    /// every frame), 30 ms ones, past any window, blitted at the same hold.
+    /// At 250 Hz no Formula is slower than at 125 Hz (light ones twice as
+    /// fast, 1.6 ms at 251 fps; 3-6.3 ms every 2nd refresh, 125 fps where
+    /// 125 Hz gives 6.3 ms 62.6) and none is raced where the scan would
+    /// overtake it. 425 Hz is not a goal: light ones 212 fps, 4.5 ms and
+    /// over blitted at 85-106 fps.
+    #[test]
+    fn the_decision_table() {
+        // (frame µs, row µs, asked ms) → (hold, raced)
+        #[rustfmt::skip]
+        let table: &[(u32, u32, u32, u32, bool)] = &[
+            // 125 Hz, `smooth`
+            (1_600, 499, 10, 1, true), (3_000, 499, 10, 1, true), (3_900, 499, 10, 1, true),
+            (4_500, 499, 10, 1, true), (5_500, 499, 10, 1, true), (6_300, 499, 10, 2, true),
+            (7_000, 499, 10, 2, true), (12_000, 499, 10, 4, true), (30_000, 499, 10, 8, false),
+            // 125 Hz, 50 fps (the default)
+            (1_600, 499, 20, 2, true), (5_500, 499, 20, 2, true), (6_300, 499, 20, 2, true),
+            (7_000, 499, 20, 2, true), (12_000, 499, 20, 4, true), (30_000, 499, 20, 8, false),
+            // 250 Hz, `smooth`
+            (1_600, 249, 10, 1, true), (3_000, 249, 10, 2, true), (3_900, 249, 10, 2, true),
+            (4_500, 249, 10, 2, true), (5_500, 249, 10, 2, true), (6_300, 249, 10, 2, true),
+            (7_000, 249, 10, 4, true), (12_000, 249, 10, 7, false), (30_000, 249, 10, 16, false),
+            // 250 Hz, 50 fps
+            (1_600, 249, 20, 4, true), (5_500, 249, 20, 4, true), (6_300, 249, 20, 4, true),
+            (7_000, 249, 20, 4, true), (12_000, 249, 20, 7, false), (30_000, 249, 20, 16, false),
+            // 425 Hz, `smooth` (not a goal: what it does)
+            (1_600, 147, 10, 2, true), (3_000, 147, 10, 2, true), (3_900, 147, 10, 3, true),
+            (4_500, 147, 10, 4, false), (5_500, 147, 10, 5, false), (6_300, 147, 10, 5, false),
+            (7_000, 147, 10, 7, false), (12_000, 147, 10, 11, false), (30_000, 147, 10, 26, false),
+            // 425 Hz, 50 fps
+            (1_600, 147, 20, 7, true), (6_300, 147, 20, 7, false),
+        ];
+        let mut out = String::new();
+        let mut bad = Vec::new();
+        for &(us, row, grid, n, raced) in table {
+            let (got_n, got_raced, settled) = decide(us, row, grid);
+            let fps = 1e6 / f64::from(got_n * row * 16);
+            out += &format!("{us:>6} us, {:>3} Hz, asks {grid} ms: every {got_n} ({fps:.1} fps), {}{}\n", 1_000_000 / (row * 16), if got_raced { "raced" } else { "blitted" }, if settled { "" } else { ", between two holds" });
+            if (got_n, got_raced) != (n, raced) {
+                bad.push(format!("{us} us {row} us/pair {grid} ms: got every {got_n} {got_raced}, want every {n} {raced}"));
+            }
+        }
+        println!("{out}");
+        assert!(bad.is_empty(), "{bad:#?}\n{out}");
+    }
+
     /// A raced Formula of `us` a frame (±2 %) asking `grid_ms`, governed on
     /// a refresh of `cycle` µs for 3,000 frames: the holds of its last
     /// 1,000 (fewest, most).
@@ -4158,6 +4283,59 @@ mod tests {
         (0, 0, false)
     }
 
+    /// Every frame races (the tests' panel is a 125 Hz one).
+    fn beam_fits(_: u32) -> bool {
+        true
+    }
+
+    /// No frame can be raced (the scan would overtake every one).
+    fn beam_never_fits(_: u32) -> bool {
+        false
+    }
+
+    /// A frame the scan would overtake is not raced: nothing is told to
+    /// the pair hook or started, the frame is drawn whole into the canvas
+    /// for the blit (its changes marked), and it is held a whole number of
+    /// refreshes, at least what a paced blit needs ([`blit_hold`]), on the
+    /// refresh grid; the bytes are the plain frame's.
+    #[test]
+    fn a_frame_the_scan_would_overtake_is_blitted_on_the_refresh_grid() {
+        set_clock(Some(slow_clock));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_never_fits }));
+        let src = "smooth\nloop 1\ngray(abs(x - phase) < 0.1)";
+        let mut fx = Fx::parse(&path(src)).unwrap();
+        let mut plain = Fx::parse(&path(src)).unwrap();
+        let (mut c, mut want) = (Canvas::new(), Canvas::new());
+        for k in 0..20u32 {
+            let t = Duration::from_millis(u64::from(k) * 16);
+            arm_beam(false);
+            plain.frame(t, &mut want);
+            want.dirty_mut().clear();
+            arm_beam(true);
+            TOLD.with(|t| t.borrow_mut().clear());
+            let d = fx.frame(t, &mut c);
+            if k == 0 {
+                c.dirty_mut().clear();
+                continue;
+            }
+            assert!(TOLD.with(|t| t.borrow().is_empty()), "frame {k}: told the pair hook");
+            assert_eq!(STARTS.with(|n| n.replace(0)), 0, "frame {k}: started");
+            assert!(!c.dirty().is_clean(), "frame {k}: nothing left for the blit");
+            c.dirty_mut().clear();
+            let us = d.as_micros() as u32;
+            assert_eq!(us % 7_980, 0, "frame {k}: {us} us, not on the refresh grid");
+            assert!(us / 7_980 >= 2, "frame {k}: held {} refreshes, under a paced blit's need", us / 7_980);
+            // (`beam_us()` is a process-wide static the other tests' set_beam clears: not checked here.)
+        }
+        arm_beam(false);
+        set_beam(None);
+        set_clock(None);
+        // A frame's need: its time, a refresh's wait and the slack.
+        assert_eq!(blit_hold(1_700, 3_984), 3);
+        assert_eq!(blit_hold(5_500 + 1_248, 3_984), 4);
+        assert_eq!(blit_hold(5_500 + 1_248, 2_352), 5);
+    }
+
     /// Racing the beam: from the second frame each pair is written as it
     /// is drawn, in the panel's order, and what was written makes the
     /// panel the canvas; nothing is left for the blit; the frames are the
@@ -4169,7 +4347,7 @@ mod tests {
         const STARS: &str = include_str!("../../opendmd-web/formulas/starfield.psi");
         const GATE: &str = include_str!("../../opendmd-web/formulas/time-gate.psi");
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_fits }));
         for (name, src) in psi::sketches::ALL.iter().copied().chain([
             ("Endless road", ROAD),
             ("Starfield", STARS),
@@ -4280,7 +4458,7 @@ mod tests {
     fn a_raced_formula_split_carries_its_bottom_rows_a_frame() {
         const ROAD: &str = include_str!("../../opendmd-web/formulas/endless-road.psi");
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: split_start, pair: split_pair, end: split_end }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: split_start, pair: split_pair, end: split_end, fits: beam_fits }));
         set_beam_split(true);
         let half = psi::W * psi::H / 2 * 3;
         for (name, src, carry) in [
@@ -4367,7 +4545,7 @@ mod tests {
         const STARS: &str = include_str!("../../opendmd-web/formulas/starfield.psi");
         const GLITTER: &str = include_str!("../../opendmd-web/formulas/glitter.psi");
         const PHOTO: &str = include_str!("../../opendmd-web/formulas/old-photo.psi");
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end_cold }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end_cold, fits: beam_fits }));
         let run = |fx: &mut Fx, from: u32| -> Vec<Duration> {
             let mut c = Canvas::new();
             arm_beam(true);
@@ -4399,7 +4577,7 @@ mod tests {
         }
         assert_eq!(grids, [Duration::from_micros(7_980); 3], "fresh, over Glitter, over Old photo");
         COLD.with(|c| c.set(0));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end }));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_fits }));
     }
 
     /// A `rate` formula with the beam's hooks armed is not raced: its
