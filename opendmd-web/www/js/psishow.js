@@ -89,7 +89,7 @@ async function pump() {
     // A change after the playlist moved on: it just stops following.
     const why = e.message?.replace(/^400: /, '');
     if (s != 409) toast(s == 415 || s == 404 || s == 405 ? 'Update OpenDMD to show formulas on the panel' : s == 400 ? `The panel can’t ${o ? 'draw' : 'show'} “${name}”${o ? ' over its GIF' : ''}: ${why}`
-      : s == 413 ? 'This formula is too long to show on the panel' : s == 503 && e.after ? 'The display is busy just now: try again in a moment' : s == 503 ? `The display has nothing playing to ${o ? 'draw over' : 'interrupt'}` : s ? 'Show on panel: ' + e.message : 'Couldn’t reach the display', 'bad');
+      : s == 413 ? 'This formula is too long to show on the panel (16 KB compiled at most): make it shorter, then try again' : s == 503 && e.after ? 'The display is busy just now: try again in a moment' : s == 503 ? `The display has nothing playing to ${o ? 'draw over' : 'interrupt'}` : s ? 'Show on panel: ' + e.message : 'Couldn’t reach the display', 'bad');
   }
   busy = false;
   mark();

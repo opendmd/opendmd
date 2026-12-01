@@ -348,6 +348,8 @@ impl<'s> Fmt<'s> {
             let mut broke = prev.is_none();
             let (mut nl_run, mut blank) = (0, false);
             let mut since_content = true; // nothing but the token before since its line began
+            // A frame's gap goes before the comments on lines above it (they're its own).
+            let mut gap = self.frame_gap.get(i).copied().unwrap_or(false);
             for item in Self::items(self.gap(i)) {
                 match item {
                     Item::Break { nl } => {
@@ -362,8 +364,9 @@ impl<'s> Fmt<'s> {
                             out.cur().comment = Some(c);
                         } else {
                             line_cont(&mut cont);
-                            out.line(blank && !(after_open && since_content), indent(cont, false));
+                            out.line((blank || gap) && !(after_open && since_content), indent(cont, false));
                             out.cur().code.push_str(c);
+                            gap = false;
                         }
                         broke = false;
                         since_content = false;
@@ -377,7 +380,7 @@ impl<'s> Fmt<'s> {
             broke |= after_open || (t == Tok::RBrace && prev.is_some());
             if broke {
                 line_cont(&mut cont);
-                let keep = (blank || self.frame_gap[i]) && t != Tok::RBrace && !(after_open && since_content);
+                let keep = (blank || gap) && t != Tok::RBrace && !(after_open && since_content);
                 out.line(keep, indent(cont, true));
             } else if let Some(p) = prev {
                 let s = self.text(i);

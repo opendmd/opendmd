@@ -646,9 +646,9 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: 728,
         title: "`spr` of a sprite with frames, without one",
-        sentence: "`…` has … frames: say which, `spr(…[f], x, y)`",
+        sentence: "`…` has … frame(s): say which, `spr(…[f], x, y)`",
         fix: "Say which frame to draw: `spr(walk[t*8], x, y)` (the frame is floored and wraps round).",
-        matches: &["frames: say which, `spr("],
+        matches: &[": say which, `spr("],
     },
     ErrorDoc {
         code: 740,
@@ -1262,9 +1262,9 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: 981,
         title: "a sprite with frames read without one",
-        sentence: "`…` has … frames: read one as `…[f][u, v]`",
+        sentence: "`…` has … frame(s): read one as `…[f][u, v]`",
         fix: "Say which frame first: `walk[f][u, v]`.",
-        matches: &["frames: read one as `"],
+        matches: &[": read one as `"],
     },
     ErrorDoc {
         code: 982,

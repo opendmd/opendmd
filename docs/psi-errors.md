@@ -890,7 +890,7 @@ Close the call after its colour (and, for `print`, its font and digits).
 
 <h3 id="E728">E728 · <code>spr</code> of a sprite with frames, without one</h3>
 
-> `…` has … frames: say which, `spr(…[f], x, y)`
+> `…` has … frame(s): say which, `spr(…[f], x, y)`
 
 Say which frame to draw: `spr(walk[t*8], x, y)` (the frame is floored and wraps round).
 
@@ -1555,7 +1555,7 @@ Use frames of 32 rows at most, or more frames.
 
 <h3 id="E981">E981 · a sprite with frames read without one</h3>
 
-> `…` has … frames: read one as `…[f][u, v]`
+> `…` has … frame(s): read one as `…[f][u, v]`
 
 Say which frame first: `walk[f][u, v]`.
 

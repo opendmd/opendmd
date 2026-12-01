@@ -44,8 +44,10 @@ export function sprites(s) {
     const ks = new Set(o.key?.ents.map((k) => k.ch));
     const nf = Math.max(1, o.frames);
     const whole = o.rows.length % nf === 0;
+    // (Every frame's characters in the key, not only frame 1's.)
+    const keyed = o.rows.every((r) => r.t.length <= 64 && [...r.t].every((c) => ks.has(c)));
     if (nf > 1) o.rows = o.rows.slice(0, o.rows.length / nf | 0);
-    o.ok = !!o.key && whole && o.frames <= 64 && o.rows.length <= 32 && o.rows.every((r) => r.t.length <= 64 && [...r.t].every((c) => ks.has(c)));
+    o.ok = !!o.key && whole && keyed && o.frames <= 64 && o.rows.length <= 32;
     o.ind = o.rows[0] ? s.slice(s.lastIndexOf('\n', o.rows[0].s - 1) + 1, o.rows[0].s) : b[1] + '  ';
     out.push(o);
   }
@@ -294,8 +296,11 @@ export function blocks(kit) {
     swatches();
     const el = Object.assign(el0, { ariaLabel: `The picture of ${name}` });
     // (A picture made into this sprite instead: js/fimport.js, its key's characters kept where they fit.)
-    const pic = kit.picture && h('button.sm', { id: 'psi-pic-imp', onclick: () => { closeMenu(); kit.picture(name); } }, 'Replace from a picture…');
+    // (Not for a sprite with frames: a picture is one frame, and Replace would take every frame's place.)
+    const framed = o.frames > 1;
+    const pic = kit.picture && !framed && h('button.sm', { id: 'psi-pic-imp', onclick: () => { closeMenu(); kit.picture(name); } }, 'Replace from a picture…');
     el.append(h('div.mh', `The picture of ${name}`), keys, grid, h('div.row', size, addC, delC, addR, delR, pan, pic),
+      framed && h('p.cap', { id: 'psi-pic-frames' }, `${name} has ${o.frames} frames: this is frame 1, its size kept so the others stay as they are. To make it from a picture, add the picture as a new sprite.`),
       h('p.cap', touch() ? 'Pick a character from the key, then tap or drag on the picture. Scroll moves the picture instead.' : 'Pick a character from the key, then click or drag on the picture.'), foot());
     draw();
     return el;

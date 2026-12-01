@@ -207,7 +207,7 @@ async function toList(f, btn, keep) {
   const l = S.line(f, c, q.length > MAX_PATH ? p : q);
   // (Without a card a playlist names a Formula by its whole compiled self, a
   // `@formula?psb=…` line of 6,144 B at most; with one, by its file.)
-  if (l.length > MAX_PATH) { toast('This formula is too long to name in a playlist without a card: save it on a panel with a card first', 'bad'); return; }
+  if (l.length > MAX_PATH) { toast('This formula is too long to name in a playlist without a card: save it to the card first', 'bad'); return; }
   const lists = await app.playlists().catch(() => []);
   if (!lists.length) lists.push({ path: '/filelist.txt', label: 'All GIFs' });
   const { appendTo } = await import('./gifs.js');

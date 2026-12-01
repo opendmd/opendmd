@@ -694,7 +694,8 @@ fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     // `[n]`: its frames.
     if b.get(j) == Some(&b'[') {
         j += 1;
-        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b' ' || b[j] == b'\t') {
+        // (Anything up to its `]` on the line: what isn't a count is E978.)
+        while j < b.len() && !matches!(b[j], b']' | b'\n' | b'{' | b'}' | b';') {
             j += 1;
         }
         if b.get(j) != Some(&b']') {
@@ -715,6 +716,13 @@ fn sprite_head(b: &[u8], i: usize) -> Option<usize> {
     }
     let comment = matches!(b.get(j..j + 2), Some(b"--") | Some(b"//"));
     (comment || j >= b.len() || b[j] == b'\n' || b[j] == b';').then_some(brace)
+}
+
+/// `n` frames, said: "1 frame", "3 frames".
+fn frames_said(n: u32) -> String {
+    let mut s = n.to_string();
+    s.push_str(if n == 1 { " frame" } else { " frames" });
+    s
 }
 
 /// A sprite block from `i` (its `sprite`, the `{` at `brace`): `sprite`,
@@ -4867,7 +4875,7 @@ impl<'s> Parser<'s> {
         if close.tok == Tok::Comma {
             // E981.
             let nm = self.text(t);
-            return self.err(t, format!("`{nm}` has {n} frames: read one as `{nm}[f][u, v]`"));
+            return self.err(t, format!("`{nm}` has {}: read one as `{nm}[f][u, v]`", frames_said(n)));
         }
         if close.tok != Tok::RBracket {
             return Err(self.unclosed_bracket(open, close));
@@ -4875,7 +4883,7 @@ impl<'s> Parser<'s> {
         self.next();
         if self.peek().tok != Tok::LBracket {
             let nm = self.text(t);
-            return self.err(t, format!("`{nm}` has {n} frames: read one as `{nm}[f][u, v]`"));
+            return self.err(t, format!("`{nm}` has {}: read one as `{nm}[f][u, v]`", frames_said(n)));
         }
         let open2 = self.next();
         self.depth += 1;
@@ -4959,16 +4967,19 @@ impl<'s> Parser<'s> {
     #[cfg_attr(target_arch = "xtensa", optimize(size))]
     fn sprite_misread(&self, t: Token, two: bool) -> Error {
         let name = self.text(t);
+        // (One with frames is read as `name[f][u, v]`: say so.)
+        let framed = self.sprite_named(name).is_some_and(|k| self.sprites[k].frames > 0);
+        let (f, which) = if framed { ("[f]", "frame, then ") } else { ("", "") };
         if two {
             // E918.
             return self.fail_at(
                 self.peek(),
-                format!("a sprite is read at a column and a row: `{name}[u, v]`"),
+                format!("a sprite is read at a column and a row: `{name}{f}[u, v]`"),
             );
         }
         self.fail_at(
             t,
-            format!("`{name}` is a sprite: read its pixels, `{name}[u, v]` (column, row from its top left)"),
+            format!("`{name}` is a sprite: read its pixels, `{name}{f}[u, v]` ({which}column, row from its top left)"),
         )
     }
 
@@ -6231,7 +6242,7 @@ impl<'s> Parser<'s> {
                 let nm = self.text(st);
                 return self.err(
                     st,
-                    format!("`{nm}` has {} frames: say which, `spr({nm}[f], x, y)`", self.sprites[k].frames),
+                    format!("`{nm}` has {}: say which, `spr({nm}[f], x, y)`", frames_said(self.sprites[k].frames)),
                 );
             } else {
                 self.dag.constant(0, at)?

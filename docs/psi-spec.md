@@ -537,7 +537,11 @@ function instead. From 1.0.0:
   one key, then the rows of frame 0, of frame 1, and so on, every frame the
   same width and height. A blank line or a comment between frames is
   allowed, not needed. It is drawn `spr(NAME[f], x, y)` and read
-  `NAME[f][u, v]`, and never without its frame (E728, E981).
+  `NAME[f][u, v]`, and never without its frame (E728, E981). `f` is
+  worked out once for the read, then floored and wrapped round the frames.
+  What a read with frames costs over one without: about 4 steps a row (the
+  check that `v` is inside the frame), plus 5 a pixel only when `f` changes
+  from pixel to pixel (as `walk[px/4]` does; `walk[t*8]` doesn't).
 
 ### Grammar
 

@@ -1053,6 +1053,48 @@ sprite w[0] {
 gray(x)
 --- 1:10 a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`
 
+=== E978
+sprite w[n] {
+  key . 0, X 1
+  .X
+}
+gray(x)
+--- 1:10 a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`
+
+=== E978
+sprite w[-1] {
+  key . 0, X 1
+  .X
+}
+gray(x)
+--- 1:10 a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`
+
+=== E728
+sprite w[1] {
+  key . 0, X 1
+  .X
+}
+draw { spr(w, 1, 1) }
+--- 5:12 `w` has 1 frame: say which, `spr(w[f], x, y)`
+
+=== E917
+sprite w[2] {
+  key . 0, X 1
+  .X
+  X.
+}
+gray(w)
+--- 6:6 `w` is a sprite: read its pixels, `w[f][u, v]` (frame, then column, row from its top left)
+
+=== E918
+sprite w[2] {
+  key . 0, X 1
+  .X
+  X.
+}
+gray(w[0][px])
+--- 6:13 a sprite is read at a column and a row: `w[f][u, v]`
+
 === E979
 sprite w[2] {
   key . 0, X 1

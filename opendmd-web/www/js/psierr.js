@@ -95,7 +95,7 @@ const C = [
   [725, 21, "this text doesn't fit"],
   [726, 17, "`print`'s font is"],
   [727, 17, "expected `)` here"],
-  [728, 24, "frames: say which, `spr("],
+  [728, 18, ": say which, `spr("],
   [740, 37, "a function is `fn name(a, b) = value`"],
   [742, 29, "a function's values are names"],
   [743, 26, "after a function's values:"],
@@ -183,7 +183,7 @@ const C = [
   [978, 40, "a sprite's frame count is a whole number"],
   [979, 44, "frames need a number of rows that divides by"],
   [980, 28, "rows: a frame has 32 at most"],
-  [981, 21, "frames: read one as `"],
+  [981, 15, ": read one as `"],
   [982, 22, "has no frames: write `"]
 ];
 // psi-errors end
