@@ -300,7 +300,7 @@ export function blocks(kit) {
     const framed = o.frames > 1;
     const pic = kit.picture && !framed && h('button.sm', { id: 'psi-pic-imp', onclick: () => { closeMenu(); kit.picture(name); } }, 'Replace from a picture…');
     el.append(h('div.mh', `The picture of ${name}`), keys, grid, h('div.row', size, addC, delC, addR, delR, pan, pic),
-      framed && h('p.cap', { id: 'psi-pic-frames' }, `${name} has ${o.frames} frames: this is frame 1, its size kept so the others stay as they are. To make it from a picture, add the picture as a new sprite.`),
+      framed && h('p.cap', { id: 'psi-pic-frames' }, `Frame 1 of ${o.frames}, its size kept for the others. A picture goes in as a new sprite.`),
       h('p.cap', touch() ? 'Pick a character from the key, then tap or drag on the picture. Scroll moves the picture instead.' : 'Pick a character from the key, then click or drag on the picture.'), foot());
     draw();
     return el;
