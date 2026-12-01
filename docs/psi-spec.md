@@ -719,8 +719,8 @@ Error codes are only ever added, and a retired code is not used again.
   the card is mounted; everything else it plays already compiled.
 - **In the gallery** a formula is a file of two comment lines (`--
   author: …` and `-- licence: CC0-1.0` or `CC-BY-4.0`) followed by the formula. The
-  formula is at most 32,768 bytes and 4,500 bytes once compiled; the
-  file is at most 36 KB.
+  formula is at most 32,768 bytes and 8,192 bytes once compiled (what the
+  panel takes as a file); the file is at most 36 KB.
 
 ### Tools
 
@@ -735,7 +735,7 @@ name: Storm front
 never repeats (loop forever), drawn every 2nd refresh; reads t
 panel: ~5.5 ms a frame with the JIT, ~6.8 without: medium (light ≤ 5 ms, medium ≤ 8 ms; the panel takes ≤ 40 ms on the VM, a look ≤ 12)
 JIT: yes, ~5.5 ms a frame compiled (what the tier and the gallery's limit count; ~6.8 ms without the JIT)
-length: 563 B as written (32,768 at most), 355 B compiled (489 B as a path, @formula?psb=…: 6,144 to show it, 2,048 for an inline look); compiled 355 B of the gallery's 4,500
+length: 563 B as written (32,768 at most), 355 B compiled (489 B as a path, @formula?psb=…: 6,144 to show it, 2,048 for an inline look); compiled 355 B of the gallery's 8,192
 note: line 14: `d` is worked out for every pixel each frame (~666 ns a pixel): it would be kept in the still cache but it reads `fall`, which changes from frame to frame
 heaviest lines (their share of the work a frame; make these lighter first):
   line 8 (74%): cl = noise(x*3 - t*0.15, (1 - y) * 2, 0)*0.7 + noise(x*7 …

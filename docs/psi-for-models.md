@@ -738,7 +738,7 @@ a loop would wrap.
 
 | limit | value | error says |
 |---|---|---|
-| source | 32,768 bytes, comments included (a shared link past ~1,500 may be cut by apps; the gallery takes formulas up to 4,500 bytes once compiled) | too long |
+| source | 32,768 bytes, comments included (a shared link past ~1,500 may be cut by apps; the gallery takes formulas up to 8,192 bytes once compiled) | too long |
 | steps | 768 in all: per frame + draw + per row + per pixel + one per layer (the column run's and the still cache's markers not counted) | too long for the panel: N steps (per frame …, draw …, per row …, per pixel …) |
 | live per-pixel values at once | 12 | holds more than 12 values at once |
 | constants + per-frame/per-row values held at once | 241 with the inputs, ~232 of your own (a value's slot is used again once nothing reads it any more: a per-frame value only the frame's steps read frees its slot for the rows' values, a row value the pixels don't read for the next one; constants and values the pixels read hold theirs all frame) | needs N numbers and once-a-frame values, more than the 241 it can hold (with the steps by section) |

@@ -793,8 +793,9 @@ pub fn read(path: &str) -> String {
 // opendmd-gallery): what `psi check` measures a Formula against.
 const MAX_LOOK_PATH: usize = 2048;
 const MAX_PATH: usize = 6144;
-// (opendmd-gallery's MAX_PSB: the compiled length it takes.)
-const GALLERY_MAX: usize = 4500;
+// (opendmd-gallery's MAX_PSB: the compiled length it takes, the panel's
+// file limit.)
+const GALLERY_MAX: usize = 8192;
 
 fn q(v: f64) -> i32 {
     q16((v.clamp(-32767.0, 32767.0) * 10000.0).round() as i32, 10000)

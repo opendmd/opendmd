@@ -87,7 +87,7 @@ The [formula gallery](https://opendmd.dev/formulas/) has every Formula OpenDMD h
 
 To add yours, press **Submit to the gallery…** in the editor. Give it a name and a line about it, add your name or GitHub handle, and choose a licence: CC0 for anyone to use, or CC BY 4.0 with credit. **Open on GitHub** then opens GitHub with the file ready, and you need a free account there to commit it and open the pull request it offers. A check says if anything needs fixing, a maintainer looks at it, and once it is merged it appears in the gallery within a few minutes.
 
- The gallery takes a Formula that the editor estimates at 10 ms a frame or less, that is at most 4,500 bytes once compiled for the panel, in a file of up to 36 KB. The details are in the gallery's [README](https://github.com/opendmd/opendmd.github.io/tree/main/gallery).
+ The gallery takes a Formula that the editor estimates at 10 ms a frame or less, that is at most 8,192 bytes once compiled for the panel, in a file of up to 36 KB. The details are in the gallery's [README](https://github.com/opendmd/opendmd.github.io/tree/main/gallery).
 
 ## Saving as a GIF
 

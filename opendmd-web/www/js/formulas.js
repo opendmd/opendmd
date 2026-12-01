@@ -205,7 +205,9 @@ async function toList(f, btn, keep) {
   if (!f) return;
   const c = ctlOf(f), p = (await import('./psishow.js')).fpath(f, c), q = f.name && !c?.name ? p + '&' + new URLSearchParams({ name: f.name.slice(0, MAX_NAME) }) : p;
   const l = S.line(f, c, q.length > MAX_PATH ? p : q);
-  if (l.length > MAX_PATH) { toast('This formula is too long for a playlist', 'bad'); return; }
+  // (Without a card a playlist names a Formula by its whole compiled self, a
+  // `@formula?psb=…` line of 6,144 B at most; with one, by its file.)
+  if (l.length > MAX_PATH) { toast('This formula is too long to name in a playlist without a card: save it on a panel with a card first', 'bad'); return; }
   const lists = await app.playlists().catch(() => []);
   if (!lists.length) lists.push({ path: '/filelist.txt', label: 'All GIFs' });
   const { appendTo } = await import('./gifs.js');
