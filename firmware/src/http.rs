@@ -3205,8 +3205,10 @@ fn psi_abi() -> String {
 /// "in-play"|"won"}` while a kernel draws its pixel stage (`on` false, why
 /// "being checked in play …", during the in-play check's VM frames), else
 /// `{"on":false,"why":"…"}`, with `trial_us`/`play_us` ([kernel, VM] µs)
-/// once timed; the totals of its renders, and `steps` the governor's hold
-/// changes on raced and blitted frames since boot; empty otherwise.
+/// once timed; the totals of
+/// its renders, `steps` the governor's hold changes on raced and blitted
+/// frames since boot and `late_holds` its late holds since boot; empty
+/// otherwise.
 #[cfg(feature = "psi")]
 fn formula_json(path: &str) -> String {
     let (us, ms, asked, compile_us) = opendmd_core::fx_psi::stats();
@@ -3224,8 +3226,9 @@ fn formula_json(path: &str) -> String {
     let jit = jit_json();
     let (rt, rn) = opendmd_core::fx_psi::render_totals();
     let steps = opendmd_core::fx_psi::gov_steps();
+    let late_holds = opendmd_core::fx_psi::late_holds();
     format!(
-        r#","formula":{{"frame_us":{us},"frame_ms":{ms},"asked_ms":{asked},"beam_us":{beam},"refreshes":{refreshes},"compile_us":{compile_us},"still":{still},"jit":{jit},"render_us_total":{rt},"renders":{rn},"steps":{steps}}}"#
+        r#","formula":{{"frame_us":{us},"frame_ms":{ms},"asked_ms":{asked},"beam_us":{beam},"refreshes":{refreshes},"compile_us":{compile_us},"still":{still},"jit":{jit},"render_us_total":{rt},"renders":{rn},"steps":{steps},"late_holds":{late_holds}}}"#
     )
 }
 

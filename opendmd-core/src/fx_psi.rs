@@ -586,6 +586,7 @@ impl Governor {
             (self.late, self.seen) = (0, 0);
             self.floor = 1;
             self.floor_left = Self::LATE_HOLD;
+            LATE_HOLDS.fetch_add(1, Ordering::Relaxed);
             // (At a fast refresh: one refresh slower than the hold now.)
             if self.hold > 0 {
                 self.floor_hold = self.hold.saturating_add(1);
@@ -901,6 +902,16 @@ static GOV_STEPS: AtomicU32 = AtomicU32::new(0);
 /// [`GOV_STEPS`].
 pub fn gov_steps() -> u32 {
     GOV_STEPS.load(Ordering::Relaxed)
+}
+
+/// The governor's late holds since boot (over 1 late raced frame in 1,024
+/// near the budget: held a step slower for a while): `/api/status`
+/// `now_playing.formula.late_holds`.
+static LATE_HOLDS: AtomicU32 = AtomicU32::new(0);
+
+/// [`LATE_HOLDS`].
+pub fn late_holds() -> u32 {
+    LATE_HOLDS.load(Ordering::Relaxed)
 }
 
 /// The raced frame time now (µs; 0: not racing).

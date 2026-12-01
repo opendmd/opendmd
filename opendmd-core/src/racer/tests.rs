@@ -232,7 +232,7 @@ impl Player {
         assert!(racer.begin(sim).is_some());
         // (As `fx_psi`: a frame the scan would overtake is drawn whole and
         // blitted paced, held on the refresh grid.)
-        if !racer.fits(last, false) {
+        if !racer.fits(last + PAIRS as u32 * 74, false) {
             for y in 0..HEIGHT {
                 let (a, b) = span(sim, y);
                 self.draw(y, n, a, b);
@@ -244,7 +244,7 @@ impl Player {
             self.blitted += 1;
             return Split::Off;
         }
-        racer.start(sim, last, frames, pre);
+        racer.start(sim, last + PAIRS as u32 * 74, frames, pre);
         let mode = racer.mode();
         // (Uneven: rows 0-7 and 16-23 at 1.5x the even pace, the rest 0.5x.)
         let uneven = self.uneven;
@@ -731,4 +731,37 @@ fn the_interval_between_frames_is_counted_in_refreshes() {
     let s = r.stats;
     assert_eq!((s.iv_n.load(Relaxed), s.iv_sum.load(Relaxed), s.iv_sumsq.load(Relaxed)), (4, 90, 3 * 400 + 900));
     assert_eq!(s.iv_max.load(Relaxed), 30);
+}
+
+/// At a fast refresh a start past its window goes to the next refresh,
+/// held one refresh or more alike (nothing written under the scan), and
+/// the frame after is timed from where the moved frame really went: one
+/// late wake costs one retarget, not a burst. 250 Hz: a frame every
+/// refresh (1.6 ms; a 2.5 ms stall of the loop every 100 frames), every
+/// 2nd (4.6 ms with the writes; a 1.7 ms stall, past its 1.5 ms late room), wakes otherwise on time.
+#[test]
+fn a_late_start_at_a_fast_refresh_waits_a_refresh_once() {
+    at_row(249);
+    for (frames, last, stall) in [(1, 1_300, 2_500), (2, 3_400, 1_700)] {
+        let mut sim = Sim::new(0, 17);
+        let mut r = racer(false);
+        let mut pl = Player::new(sim.t + 500);
+        let mut misses = 0;
+        for n in 1..=1_000u32 {
+            if n % 100 == 50 {
+                sim.t += stall;
+            }
+            pl.frame(&mut sim, &mut r, n, frames, last, 300, false, &mut |_, _| (0, WIDTH));
+            // (The loop's deadline miss: the frame ended after the next was due.)
+            misses += u32::from(sim.t + 300 > pl.wake);
+            pl.between(&mut sim, &mut r, 300);
+        }
+        // (The stalled frame itself, the moved one, the one after it: three
+        // a stall; the err counted against the old target made five.)
+        assert!(misses <= 30, "held {frames}: {misses} deadline misses for 10 stalls");
+        let (late, retargets) = (r.stats.late_pairs.load(Relaxed), r.stats.retargets.load(Relaxed));
+        assert_eq!(late, 0, "held {frames}: late pairs");
+        assert!(retargets <= 12, "held {frames}: {retargets} retargets for 10 stalls: a burst");
+        assert!(sim.under_scan() == 0);
+    }
 }

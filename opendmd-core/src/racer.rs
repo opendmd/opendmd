@@ -54,6 +54,11 @@ pub const SECOND_OUT: u32 = 64;
 /// lags in full ([`Racer::lags_for`]; in proportion before).
 pub const BLEND_US: u32 = 1_500;
 
+/// At a fast refresh, a Formula's first raced frames run from cold caches
+/// (its code and data just loaded): their timings are not learned
+/// ([`Racer::fits`] would refuse it for slow rows it has not).
+pub const LEARN_SKIP: u32 = 4;
+
 /// Blitted frames before a Formula is raced again ([`Racer::fits`]).
 pub const BLIT_DWELL: u32 = 128;
 
@@ -315,6 +320,8 @@ pub struct Racer {
     blit_whole: bool,
     /// When the last frame was shown (µs clock; 0: none since the start).
     last_shown: u32,
+    /// Frames raced since the Formula started ([`LEARN_SKIP`]).
+    raced: u32,
     /// `panel_split` for raced frames: the halves a refresh apart, and
     /// the bottom rows still waiting.
     split: bool,
@@ -354,6 +361,7 @@ impl Racer {
             last_fit: true,
             blit_whole: false,
             last_shown: 0,
+            raced: 0,
             split: false,
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
@@ -395,6 +403,7 @@ impl Racer {
         self.last_fit = true;
         self.blit_whole = false;
         self.last_shown = 0;
+        self.raced = 0;
     }
 
     pub fn set_tinted(&mut self, tinted: bool) {
@@ -519,7 +528,12 @@ impl Racer {
         let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
         let first = if self.first_us > 0 { self.first_us } else { last / PAIRS as u32 };
         self.slow_now = Lags::slow(self.row_us, first, last);
-        let plan = Beam::plan_lags(self.row_us, now, self.lags_for(first, last), write, MARGIN_US, frames >= 2);
+        // At a fast refresh a frame every refresh has a refresh to spare
+        // too: a start past its window waits for the next refresh (shown a
+        // refresh late, the frame before held one more) rather than writing
+        // its first pairs under the scan.
+        let fast = Pacing::new(self.row_us).fast();
+        let plan = Beam::plan_lags(self.row_us, now, self.lags_for(first, last), write, MARGIN_US, frames >= 2 || fast);
         // The second pass only with room for it and the next frame's
         // start, steadily (`Hysteresis`), and never for a frame moved to
         // the next refresh (its start was late: the next one's may be too).
@@ -573,7 +587,14 @@ impl Racer {
         }
         self.frame = Some(Frame {
             beam: plan.beam,
-            err: plan.err,
+            // A frame moved to the next refresh was planned late for the one
+            // before: for the next frame's delay it is early for its own
+            // (half a refresh at most). Counted against the old target the
+            // next frame came sooner while this one went up a refresh later:
+            // at 250 Hz, held two refreshes, the next start was late again,
+            // a burst of retargets and deadline misses (the spare's sweep,
+            // f3 and f1.6 at 250 Hz). As before at a refresh that is not fast.
+            err: if plan.retarget && fast { plan.err - self.cycle() as i32 } else { plan.err },
             start: io.now_us(),
             waited,
             pair_waited: 0,
@@ -633,6 +654,22 @@ impl Racer {
             return true;
         }
         let (r, c) = (self.row_us, self.cycle());
+        // (Most frames: rows that cannot be slower than the scan.)
+        if self.blitting == 0 && !self.slow_late && est_us <= 15 * r {
+            if !self.last_fit {
+                self.stats.mode_flips.fetch_add(1, Relaxed);
+            }
+            self.last_fit = true;
+            return true;
+        }
+        // The dwell over: what was measured is a while old (and may have
+        // been cold): judged on an even pace again, and measured anew if
+        // it races.
+        if self.blitting >= self.dwell {
+            self.lags = None;
+            self.first_us = 0;
+            self.last_us = 0;
+        }
         // The measured frames scaled to this estimate, else an even pace.
         let (first, last, uneven) = match self.lags {
             Some(m) if self.last_us > 0 && self.est_seen > 0 => {
@@ -859,7 +896,8 @@ impl Racer {
             self.slow_late = true;
         }
         self.shown(f.beam.shown_at());
-        if f.last > 0 {
+        self.raced = self.raced.saturating_add(1);
+        if f.last > 0 && (self.raced > LEARN_SKIP || !Pacing::new(self.row_us).fast()) {
             if f.lag_lo <= f.lag_hi {
                 let m = self.lags.unwrap_or(Lags { lo: f.lag_lo, hi: f.lag_hi });
                 let m = Lags { lo: mean_i(m.lo, f.lag_lo), hi: mean_i(m.hi, f.lag_hi) };

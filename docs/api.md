@@ -1381,7 +1381,9 @@ trial's best and the check's medians (drawn less any wait for the scan). Also
 `render_us_total`/`renders`: the playing
 formula's render µs in all (wrapping) and renders since boot, whose
 differences give a stretch's exact mean (`frame_us` is a running mean of
-the last few frames). The whole inline path is at most 6,144 B (a longer
+the last few frames); `steps` the governor's hold changes on raced and
+blitted frames and `late_holds` its late holds (a step slower for a while
+after over 1 late raced frame in 1,024), both since boot. The whole inline path is at most 6,144 B (a longer
 Formula is sent as bytes: `POST /api/play/formula`, `@formula:~sent`);
 `name=<url-encoded>` (≤ 60 characters) is its name for display.
 
