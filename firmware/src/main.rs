@@ -645,7 +645,7 @@ fn main() -> Result<()> {
     let mut panel = Panel::new(&panel_cfg)?; #[cfg(esp32s3)] s3panel::self_test(&mut panel); // (test builds' buffer check; s3panel.rs)
     heapmap::cp("hub75 panel up (dma)");
     log::info!(
-        "panel up: {}x{} ({} x {}x{}), timing {} ({}), double_buff={}, hub75_refresh_rate={} Hz",
+        "panel up: {}x{} ({} x {}x{}), timing {} ({}), double_buff={}, refresh {} us measured ({} Hz; the driver's own figure, from the clock asked for, {} Hz)",
         panel_cfg.surface_width(),
         panel_cfg.height,
         panel_cfg.chain,
@@ -658,6 +658,8 @@ fn main() -> Result<()> {
             None => "saved",
         },
         panel_cfg.double_buffer,
+        panel::refresh_us(),
+        panel::refresh_measured_hz(),
         panel.refresh_rate(),
     );
 
@@ -4428,6 +4430,9 @@ fn heartbeat(
     let largest = largest_free_block() as u32;
     let min_free = min_free_heap();
     let refresh = panel.refresh_rate();
+    // The log's refresh is the measured one (status `refresh_hz` stays the
+    // driver's figure, which on the ESP32 is not the real rate).
+    let refresh_real = panel::refresh_measured_hz();
     let activity = restarts::activity_now();
     if largest < config::HEARTBEAT_FULL_BLOCK || free < config::HEARTBEAT_FULL_FREE {
         let (wifi, n) = {
@@ -4438,7 +4443,7 @@ fn heartbeat(
         };
         log::warn!(
             "heartbeat (short #{n}, the heap is low): heap {free} B free, largest block {largest} B \
-             (floor {sampled_min} B, its largest {} B; idf-min {min_free} B), refresh {refresh} Hz, \
+             (floor {sampled_min} B, its largest {} B; idf-min {min_free} B), refresh {refresh_real} Hz, \
              {started} GIFs started, {deadline_misses} deadline misses (worst {worst_lateness_ms} ms), \
              transitions cut {}, streams aborted {}, main stack {} B unused, wifi {wifi}; during: {activity}",
             floor.at.map_or(0, |a| a.largest),
@@ -4457,7 +4462,7 @@ fn heartbeat(
     let schedule = schedule();
     let short = HEARTBEATS_SHORT.load(Ordering::Relaxed);
     log::info!(
-        "heartbeat: heap {free} B free (largest {largest} B, floor {sampled_min} B{}, idf-min {min_free} B), refresh {refresh} Hz, \
+        "heartbeat: heap {free} B free (largest {largest} B, floor {sampled_min} B{}, idf-min {min_free} B), refresh {refresh_real} Hz, \
          {started} GIFs started, {deadline_misses} deadline misses (worst {worst_lateness_ms} ms; {}), \
          transitions cut {} (for uploads {}), streams aborted {}, main stack {} B unused, wifi {wifi} {ip} ({activity}{}), {schedule}{}{}{}{}{}{}{}; buffers{}",
         floor.heartbeat(),

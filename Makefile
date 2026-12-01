@@ -186,7 +186,7 @@ PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
 	fw-release fw-release-variant fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
-	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release
+	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release refresh-tools-test
 
 # No request URL the web app makes may match EasyPrivacy or EasyList (uBlock
 # Origin / Brave blocked /api/stat?). Fetches the lists once a day into
@@ -254,6 +254,14 @@ test:
 	cd $(GAL) && RUSTUP_TOOLCHAIN=stable cargo test
 	@echo "==> Testing $(WEBMIN) (make web's minifier)"
 	cd $(WEBMIN) && RUSTUP_TOOLCHAIN=stable cargo test
+
+# tools/refresh-sweep.py and tools/refresh-ab.py (fast panel refresh, stage
+# 0) against the mock device on a throwaway card: the timing they set and
+# always put back (on errors and signals too), the GIFs picked, the refresh
+# table of docs/firmware.md. About 2 minutes; no device.
+refresh-tools-test:
+	cd $(PSICLI) && RUSTUP_TOOLCHAIN=stable cargo build --release --quiet
+	PSI=$(abspath $(PSICLI))/target/release/psi uv run --quiet tools/refresh_tools_test.py
 
 # OpenDMD Connect v1 end to end on localhost (tools/connect/roundtrip.py): the
 # mock server, the mock panel and controllers in one process, blue cases and

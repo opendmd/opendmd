@@ -102,7 +102,7 @@ export function panelCard(el) {
   }, list.map(([v, l]) => h('option', { value: JSON.stringify(v) }, v === D[k] ? `${l} (default)` : l)))));
   el.append(h('h3', 'Panel timing'),
     note('If some LEDs show wrong colours on certain pictures, press Test panel timing, or try these one at a time',
-      'Each change is tried for a minute, then undone unless you press Keep (if the panel goes dark, wait). The driver chip, data clock and refresh rate are tried after a restart; after another driver chip, switch the display off and on if colours stay odd.'),
+      'Each change is tried for a minute, then undone unless you press Keep (if the panel goes dark, wait). The driver chip, data clock and refresh rate are tried after a restart; after another driver chip, switch the display off and on if colours stay odd. On an ESP32 the data clock really runs at 10 MHz for 8 and at 20 MHz for both 16 and 20, and the panel refreshes at one of a few fixed rates, at least the minimum (125 times a second at the defaults; Refresh under Status shows the measured one).'),
     h('div.form.f2', fields), bar, tb,
     h('div.row', { style: 'margin-top:12px' }, h('button.sm', { id: 'pt-test', hidden: app.src.kind !== 'device', onclick: () => import('./paneltest.js').then((m) => m.panelTest(tb)) }, 'Test panel timing'), btn('pt-reset', 'Reset to defaults', () => send({ panel: null }))));
   el.hidden = false;

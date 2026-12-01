@@ -55,12 +55,45 @@ the firmware always ran.
 | `clk_phase` | `true` | the clock edge the data is sampled on: true rising, false falling (the library's `clkphase`) |
 | `latch_blanking` | 1 | clocks of OE blanking either side of LAT, 1..=4 |
 | `driver` | `shiftreg` | the panel's shift-register chip: `shiftreg`, `fm6126a`, `fm6124`, `icn2038s`, `mbi5124`, `dp3246`; the FM and ICN chips get an init sequence at start-up, `mbi5124` and `dp3246` are always clocked on the rising edge |
-| `i2s_speed` | 8 | the data clock, MHz: 8 (the slowest the library has), 16 or 20 |
-| `min_refresh` | 60 | Hz; the library trades colour-depth timing (its LSB/MSB transition bit) for at least this refresh rate |
+| `i2s_speed` | 8 | the data clock asked for: 8, 16 or 20 (MHz). The ESP32 does not run what it says: 8 runs at 10 MHz, and 16 and 20 both at 20 MHz, differing only in the colour-depth timing `min_refresh` then picks (below). The ESP32-S3 runs what is asked |
+| `min_refresh` | 60 | Hz; the library picks the colour-depth timing (its LSB/MSB transition bit) whose refresh, as it works it out from the asked clock, is at least this. On the ESP32 that figure is not the real refresh: the default's 100 Hz is really 125 Hz (below) |
 
 Colour depth is not a setting: the frame path's fast span writer is built
 for the library's 8-bit planes and falls back to its per-pixel path
 (~13.6 ms a frame) at any other depth.
+
+**What the clock and refresh settings really do (ESP32).** The library
+works out a refresh from the clock asked for and raises its transition bit
+until that figure reaches `min_refresh`. The clock it then sets on the
+ESP32 is not the one asked for: 80 MHz ÷ 4 ÷ 2 = 10 MHz for 8, and
+80 MHz ÷ 2 ÷ 2 = 20 MHz for anything above 8. A refresh is 16 row pairs ×
+(8 + 2^(7−T) − 1) passes × 128 clocks, with T the transition bit, so on
+this panel (128x32, the 8-bit planes) only these refreshes exist:
+
+| `i2s_speed`, `min_refresh` | real clock | T | real refresh | the library's figure (`refresh_hz`, the boot log) |
+|---|---|---|---|---|
+| 8, 30–55 | 10 MHz | 1 | 14,541 µs, 68.8 Hz | 55 |
+| 8, 56–100 (the default, 60) | 10 MHz | 2 | 7,987 µs, 125.2 Hz | 100 |
+| 8, 101–169 | 10 MHz | 3 | 4,710 µs, 212.3 Hz | 169 |
+| 8, 170–240 | 10 MHz | 4 | 3,072 µs, 325.5 Hz | 260, reported as 255 |
+| 16, 30–57, or 20, 30–72 | 20 MHz | 0 | 13,824 µs, 72.3 Hz | 57 or 72 |
+| 16, 58–110, or 20, 73–137 | 20 MHz | 1 | 7,270 µs, 137.5 Hz | 110 or 137 |
+| 16, 111–200, or 20, 138–240 | 20 MHz | 2 | 3,994 µs, 250.4 Hz | 200 or 250 |
+| 16, 201–240 | 20 MHz | 3 | 2,355 µs, 424.6 Hz | 339, reported as 255 |
+
+So 16 and 20 are the same clock: (16, 60) and (20, 120) are the same
+137 Hz setting, and no setting gives anything between 137 and 212 Hz.
+T also sets the colour-depth timing (the planes above T are each shown
+in extra passes), so settings with the same T (125 and 250 Hz; 212 and
+425 Hz) weight the brightness levels the same. The shim times the real
+refresh off the DMA scan at start-up: `/api/status` `refresh_us`, the
+boot log's `panel up` and `scan:` lines and the heartbeat give that one
+(a test panel measured 7,984 µs at the default, 7,264 at 137 Hz, 3,984 at
+250 Hz and 2,352 at 425 Hz); `refresh_hz` stays the library's figure.
+On the ESP32-S3 the shim sets the pixel clock's divider from the clock
+asked for (160 MHz ÷ 20, 10 or 8: 8, 16 or 20 MHz), so the clock is
+honest there and the library's figure is the real refresh: the same
+settings give other rates (the default 100 Hz, (16, 120) about 200 Hz).
 
 The model is `opendmd_core::panel_timing` (host-tested), executed by the
 main task:
@@ -211,14 +244,14 @@ floor. The heartbeat line at the end of this log shows all three:
 
 ```
 I opendmd_firmware: OpenDMD firmware v<version> (4mb layout v4, features ["formulas","jit"], app desc '<version> 4mb') — 128x32 HUB75 GIF player
-I opendmd_firmware: panel up: 128x32 (2 x 64x32), timing 1,1,shiftreg,8,60 (the defaults), double_buff=false, hub75_refresh_rate=100 Hz
+I opendmd_firmware: panel up: 128x32 (2 x 64x32), timing 1,1,shiftreg,8,60 (the defaults), double_buff=false, refresh 7984 us measured (125 Hz; the driver's own figure, from the clock asked for, 100 Hz)
 I opendmd_firmware: microSD mounted at /sdcard (31.27 GB), heap 175600 B free
 I opendmd_firmware: manifest indexed: /sdcard/filelist.txt, 10133 entries, index loaded in 9 ms (40532 B on card), heap 160664 B free
 I opendmd_firmware::httpd: httpd started on port 80, pinned to CPU0, 10240 B stack
 I opendmd_firmware::wifi: WiFi connected, IP 192.0.2.69
 I opendmd_firmware::net_worker: [net] ready: http://192.0.2.69/ and http://opendmd.local/
 I opendmd_firmware: [1] /gifs/Consoles/SMS_Fire_and_Forget_II_02_bd.azerty.p.gif (heap 66748 B free, largest block 65536 B)
-I opendmd_firmware: heartbeat: heap 60076 B free (floor 58124 B, idf-min 54252 B), refresh 100 Hz, 5 GIFs started, 5 deadline misses (worst 357 ms), wifi sta 192.0.2.69
+I opendmd_firmware: heartbeat: heap 60076 B free (floor 58124 B, idf-min 54252 B), refresh 125 Hz, 5 GIFs started, 5 deadline misses (worst 357 ms), wifi sta 192.0.2.69
 ```
 
 A missing card is not fatal: the mount is retried every 5 seconds, forever,
