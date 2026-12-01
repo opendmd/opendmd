@@ -2395,6 +2395,7 @@ fn main() -> Result<()> {
         let pre_builder = crate::cache_builder::take_opening_wait();
         let pre_catalog = frametime::take_catalog();
         let tick_start = uclock::now_us();
+        panel::note_tick(tick_start as u32);
         if fresh {
             fresh = false;
             (woke, wake_us, log_us) = (tick_start, 0, 0);

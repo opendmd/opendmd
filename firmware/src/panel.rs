@@ -212,16 +212,28 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
 /// `display.pre_start`: `{n, us, mean_us, max_us, spikes}` — a raced frame's
 /// time from the loop's wake to its start (the loop's work, the tick, the
 /// frame's steps and draw stage), since boot; `spikes` those over their
-/// running mean by more than 300 µs.
+/// running mean by more than 300 µs; `loop` and `frame` the same split at
+/// the tick's start (`{mean_us, spikes}`: the loop's own work before the
+/// tick, and the tick to the rows).
 pub fn pre_start_json() -> String {
     let n = beam::PRE_N.load(Relaxed);
     let sum = beam::PRE_SUM.load(Relaxed);
     format!(
-        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{}}}"#,
+        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{},"loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}}}"#,
         sum.checked_div(n).unwrap_or(0),
         beam::PRE_MAX.load(Relaxed),
-        beam::PRE_SPIKES.load(Relaxed)
+        beam::PRE_SPIKES.load(Relaxed),
+        beam::PRE_LOOP.mean.load(Relaxed),
+        beam::PRE_LOOP.spikes.load(Relaxed),
+        beam::PRE_FRAME.mean.load(Relaxed),
+        beam::PRE_FRAME.spikes.load(Relaxed),
     )
+}
+
+/// The display loop's tick begins now (`display.pre_start` `loop` and
+/// `frame`: the time before a raced frame's rows split at it).
+pub fn note_tick(at_us: u32) {
+    beam::TICK_AT.store(at_us, Relaxed);
 }
 
 /// `scan.beam` alone (psi-probe's play lines).
@@ -1280,6 +1292,26 @@ mod beam {
     /// A stretch: this much over the running mean.
     pub(super) const PRE_SPIKE_US: u32 = 300;
 
+    /// The display loop's tick began (µs clock): `start` splits the time
+    /// before a raced frame's rows at it.
+    pub(super) static TICK_AT: AtomicU32 = AtomicU32::new(0);
+    /// A part of that time: running mean (µs, 1/16) and spikes (over the
+    /// mean by more than [`PRE_SPIKE_US`]).
+    pub(super) struct Part {
+        pub(super) mean: AtomicU32,
+        pub(super) spikes: AtomicU32,
+    }
+    pub(super) static PRE_LOOP: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+    pub(super) static PRE_FRAME: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+
+    fn note_part(p: &Part, us: u32) {
+        let mean = p.mean.load(Relaxed);
+        if mean > 0 && us > mean + PRE_SPIKE_US {
+            p.spikes.fetch_add(1, Relaxed);
+        }
+        p.mean.store(if mean == 0 { us } else { mean - mean / 16 + us / 16 }, Relaxed);
+    }
+
     /// One more start `pre` µs after its wake; the running mean.
     fn note_pre(pre: u32) -> u32 {
         let mean = PRE_MEAN.load(Relaxed);
@@ -1307,8 +1339,18 @@ mod beam {
         // From the loop's wake to here: its work before the tick, the
         // tick, the frame's steps and draw stage (what moves the start;
         // the next frame's too, which the second pass must leave room for).
-        let pre = now_us().wrapping_sub(crate::wake::woke_at_us());
+        let now = now_us();
+        let woke = crate::wake::woke_at_us();
+        let pre = now.wrapping_sub(woke);
         let mean = if pre < 1_000_000 { note_pre(pre) } else { PRE_MEAN.load(Relaxed) };
+        // Which part a spike is in: the loop's own work before the tick,
+        // or the tick to the rows (the engine, the frame's steps, the draw
+        // stage).
+        let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
+        if loop_us < pre {
+            note_part(&PRE_LOOP, loop_us);
+            note_part(&PRE_FRAME, pre - loop_us);
+        }
         let (r, mut io) = state();
         r.start(&mut io, est_us, frames, mean);
     }
@@ -1374,7 +1416,7 @@ mod beam {
 
     /// `fx_psi::BeamHooks::end`: the frame drawn (its second pass, if any,
     /// runs between frames: [`pass_step`]).
-    pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool) {
+    pub(super) fn end(bytes: &[u8], dirty: &mut DirtyMap) -> (i32, u32, bool, bool) {
         let (r, mut io) = state();
         r.end(&mut io, bytes, dirty)
     }

@@ -270,7 +270,7 @@ impl Player {
             self.dirty.clear_row(k);
             self.dirty.clear_row(k + PAIRS);
         }
-        let (err, _, _) = racer.end(sim, &self.bytes, &mut self.dirty);
+        let (err, _, _, _) = racer.end(sim, &self.bytes, &mut self.dirty);
         assert!(self.dirty.is_clean(), "frame {n}: left for the blit");
         self.wake = wake + u64::from(beam_delay_us(frames, C(), err));
         mode

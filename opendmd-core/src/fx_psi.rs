@@ -297,6 +297,10 @@ pub struct Governor {
     /// window put under it (0: none).
     hold: u8,
     floor_hold: u8,
+    /// Frames held one refresh at a fast refresh that hitched, and those
+    /// seen, in the current window ([`Governor::note_hitch`]).
+    hitches: u16,
+    hitch_seen: u16,
 }
 
 impl Governor {
@@ -340,7 +344,7 @@ impl Governor {
         self.avg_us = start.avg_us;
         (self.late, self.seen, self.floor, self.floor_left) = (0, 0, 0, 0);
         // (A fast refresh's hold is chosen again from the new mean.)
-        (self.hold, self.floor_hold) = (0, 0);
+        (self.hold, self.floor_hold, self.hitches, self.hitch_seen) = (0, 0, 0, 0);
         self.grace = Self::LATE_GRACE;
         self.edited();
     }
@@ -535,6 +539,43 @@ impl Governor {
             }
         } else {
             self.calm = 0;
+        }
+        false
+    }
+
+    /// More hitches than this in [`Governor::LATE_WINDOW`] frames held one
+    /// refresh at a fast refresh (1 %) …
+    pub const HITCH_MAX: u16 = 10;
+    /// … hold every 2nd refresh for this many frames (~2 min at 125 fps),
+    /// then try every refresh again.
+    pub const HITCH_HOLD: u16 = 16_384;
+
+    /// A frame held one refresh at a fast refresh hitched (`hitch`: late,
+    /// moved to the next refresh, or started a quarter refresh behind:
+    /// shown a refresh late, or the loop behind its time). Over 1 % of them
+    /// over the window and it is held every 2nd refresh instead (125.5 fps
+    /// at 250 Hz, the rate it has at 125 Hz) for [`Governor::HITCH_HOLD`]
+    /// frames: a light Formula at 250 frames a second that hitches several
+    /// times a second looks worse than a clean 125 (the spare: ~3 moved
+    /// frames and ~9 loop overruns a second at 250 Hz). `true` when that
+    /// just happened. Nothing at a refresh that is not fast, or held more
+    /// than one.
+    pub fn note_hitch(&mut self, hitch: bool, h: &crate::scan::Holds) -> bool {
+        if !h.fine || self.beam_hold(h) != 1 || self.grace > 0 {
+            return false;
+        }
+        self.hitch_seen += 1;
+        self.hitches += u16::from(hitch);
+        if self.hitches > Self::HITCH_MAX {
+            (self.hitches, self.hitch_seen) = (0, 0);
+            self.floor = 1;
+            self.floor_left = Self::HITCH_HOLD;
+            self.floor_hold = 2;
+            LATE_HOLDS.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        if self.hitch_seen >= Self::LATE_WINDOW {
+            (self.hitches, self.hitch_seen) = (0, 0);
         }
         false
     }
@@ -808,11 +849,13 @@ pub struct BeamHooks {
     pub pair: fn(p: usize, bytes: &[u8], dirty: &mut crate::canvas::DirtyMap),
     /// The frame is drawn (`bytes`, `dirty` as for `pair`: what it holds
     /// back of the bottom rows goes up now, in a second pass, or with the
-    /// next frame): `(err, waited, late)` — how late (+) or early
+    /// next frame): `(err, waited, late, hitch)` — how late (+) or early
     /// (−) its start was for its window (µs; the next delay corrects it),
-    /// the µs it waited for the scan (left out of the governor's time), and
-    /// whether a pair was written past its window.
-    pub end: fn(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool),
+    /// the µs it waited for the scan (left out of the governor's time),
+    /// whether a pair was written past its window, and (at a fast refresh)
+    /// whether it hitched: late, moved to the next refresh, or started a
+    /// quarter refresh behind ([`Governor::note_hitch`]).
+    pub end: fn(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> BeamEnd,
     /// Can a frame of `est_us` (render and writes) be raced, every pair in
     /// its window for one refresh (the scan would not overtake it)? False:
     /// it is drawn whole and blitted, paced to the scan, held a whole
@@ -823,6 +866,10 @@ pub struct BeamHooks {
     /// blitted frame's schedule locks onto it.
     pub scan_pos: fn() -> Option<u32>,
 }
+
+/// What [`BeamHooks::end`] says of a raced frame: `(err, waited, late,
+/// hitch)`.
+pub type BeamEnd = (i32, u32, bool, bool);
 
 /// `panel_split` for raced frames (`crate::scan::Split`): each pair's top
 /// row told to the hooks as soon as it is drawn. The firmware's, with the
@@ -1705,8 +1752,12 @@ impl PsiFx {
         // A frame the scan would overtake however it started: drawn whole
         // and blitted paced on the refresh grid (`blit_end`), never late.
         let fresh = hooks.is_some() && cycle.is_some() && !std::mem::replace(&mut self.beam_told, true);
+        // (Asked at a fast refresh, for a frame whose rows may be slower
+        // than the scan, and once a Formula: at 125 Hz a frame every refresh
+        // does no more than before fast refresh.)
+        let ask = |c: u32| fresh || holds.fine || est_frame > 15 * (c / crate::scan::PAIRS as u32);
         let blit_cycle = match (hooks, cycle) {
-            (Some(h), Some(c)) if !(h.fits)(est_frame, fresh) => Some((h, c)),
+            (Some(h), Some(c)) if ask(c) && !(h.fits)(est_frame, fresh) => Some((h, c)),
             _ => None,
         };
         let hooks = hooks.filter(|_| cycle.is_some() && blit_cycle.is_none());
@@ -1980,7 +2031,7 @@ impl PsiFx {
         t0: u32,
         grid: u32,
     ) -> Duration {
-        let (err, waited, late) = (h.end)(bytes, dirty);
+        let (err, waited, late, hitch) = (h.end)(bytes, dirty);
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if self.trial_us > 0 {
             let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
@@ -1994,6 +2045,9 @@ impl PsiFx {
         };
         let budget = beam_budget_us(held * cycle, cycle);
         let govern = !std::mem::take(&mut self.gov_skip);
+        if govern && self.gov.note_hitch(hitch, &holds) {
+            log::info!("formula: over 1 in 100 frames every refresh hitched -> every 2nd refresh for a while");
+        }
         if govern && self.gov.note_late(late, budget) {
             log::info!(
                 "formula: over 1 in 1,000 raced frames late near its budget -> every {} refreshes for a while",
@@ -4165,6 +4219,40 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}\n{out}");
     }
 
+    /// A light Formula every refresh at 250 Hz that hitches over 1 % of
+    /// its frames goes to every 2nd refresh for HITCH_HOLD frames, then
+    /// back; under 1 % it stays; at 125 Hz nothing changes.
+    #[test]
+    fn hitches_every_refresh_at_a_fast_refresh_hold_it_at_every_second() {
+        let fast = crate::scan::beam_holds(10_000, 3_984);
+        let mut g = Governor::new(1_700, 10);
+        let mut at2 = 0u32;
+        for f in 0..40_000u32 {
+            let n = g.beam_hold(&fast);
+            g.note_hitch(f % 50 == 0, &fast); // 2 %
+            let budget = beam_budget_us(n * 3_984, 3_984);
+            g.note_late(false, budget);
+            g.observe_beam_hold(1_700, &fast);
+            at2 += u32::from(g.beam_hold(&fast) == 2);
+        }
+        assert!(at2 > 30_000, "held 2 for {at2} of 40,000 frames");
+        let mut g = Governor::new(1_700, 10);
+        for f in 0..40_000u32 {
+            let n = g.beam_hold(&fast);
+            g.note_hitch(f % 200 == 0, &fast); // 0.5 %
+            g.note_late(false, beam_budget_us(n * 3_984, 3_984));
+            g.observe_beam_hold(1_700, &fast);
+            assert_eq!(g.beam_hold(&fast), 1, "frame {f}");
+        }
+        let slow = crate::scan::beam_holds(10_000, 7_984);
+        let mut g = Governor::new(1_700, 10);
+        for _ in 0..5_000 {
+            assert!(!g.note_hitch(true, &slow));
+            g.observe_beam_hold(1_700, &slow);
+        }
+        assert_eq!(g.beam_hold(&slow), 1);
+    }
+
     /// A hold that gives no more budget is not a step: at 250 Hz a 7 ms
     /// Formula (every 4th refresh) that becomes a 3 ms one goes from 4
     /// straight to 2, never 3 (3 refreshes have 2's 6.5 ms).
@@ -4387,13 +4475,23 @@ mod tests {
         });
     }
 
-    fn beam_end(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
-        (0, 0, false)
+    fn beam_end(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool, bool) {
+        (0, 0, false, false)
     }
 
     /// Every frame races (the tests' panel is a 125 Hz one).
     fn beam_fits(_: u32, _: bool) -> bool {
         true
+    }
+
+    /// A 250 Hz panel (where every frame's way is asked).
+    fn beam_begin_fast() -> Option<u32> {
+        Some(3_984)
+    }
+
+    /// Its scan in the middle of its refresh.
+    fn beam_pos_fast() -> Option<u32> {
+        Some(3_984 / 2)
     }
 
     /// No frame can be raced (the scan would overtake every one).
@@ -4414,7 +4512,7 @@ mod tests {
     #[test]
     fn a_frame_the_scan_would_overtake_is_blitted_on_the_refresh_grid() {
         set_clock(Some(slow_clock));
-        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_never_fits, scan_pos: beam_pos }));
+        set_beam(Some(BeamHooks { begin: beam_begin_fast, start: beam_start, pair: beam_pair, end: beam_end, fits: beam_never_fits, scan_pos: beam_pos_fast }));
         let src = "smooth\nloop 1\ngray(abs(x - phase) < 0.1)";
         let mut fx = Fx::parse(&path(src)).unwrap();
         let mut plain = Fx::parse(&path(src)).unwrap();
@@ -4436,8 +4534,8 @@ mod tests {
             assert!(!c.dirty().is_clean(), "frame {k}: nothing left for the blit");
             c.dirty_mut().clear();
             let us = d.as_micros() as u32;
-            assert_eq!(us % 7_980, 0, "frame {k}: {us} us, not on the refresh grid");
-            assert!(us / 7_980 >= 2, "frame {k}: held {} refreshes, under a paced blit's need", us / 7_980);
+            assert_eq!(us % 3_984, 0, "frame {k}: {us} us, not on the refresh grid");
+            assert!(us / 3_984 >= 2, "frame {k}: held {} refreshes, under a paced blit's need", us / 3_984);
             // (`beam_us()` is a process-wide static the other tests' set_beam clears: not checked here.)
         }
         arm_beam(false);
@@ -4546,7 +4644,7 @@ mod tests {
         }
     }
 
-    fn split_end(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
+    fn split_end(bytes: &[u8], dirty: &mut crate::canvas::DirtyMap) -> (i32, u32, bool, bool) {
         SPLIT.with(|s| {
             let mut s = s.borrow_mut();
             if s.second_pass() {
@@ -4556,7 +4654,7 @@ mod tests {
                 }
             }
         });
-        (0, 0, false)
+        (0, 0, false, false)
     }
 
     /// Racing with the halves a refresh apart (`set_beam_split`): each
@@ -4638,13 +4736,13 @@ mod tests {
 
     /// The panel's end of a raced frame whose first frames after an open
     /// come in late (cold caches): `COLD` of them.
-    fn beam_end_cold(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool) {
+    fn beam_end_cold(_: &[u8], _: &mut crate::canvas::DirtyMap) -> (i32, u32, bool, bool) {
         let late = COLD.with(|c| {
             let n = c.get();
             c.set(n.saturating_sub(1));
             n > 0
         });
-        (0, 0, late)
+        (0, 0, late, false)
     }
 
     /// Starfield (100 fps) plays every refresh whether it opens fresh or is

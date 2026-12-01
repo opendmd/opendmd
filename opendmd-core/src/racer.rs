@@ -238,6 +238,12 @@ struct Frame {
     pair_waited: u32,
     first: u32,
     last: u32,
+    /// It hitched (`Racer::end`'s fourth: moved to the next refresh, or
+    /// started a quarter refresh behind, at a fast refresh).
+    hitch: bool,
+    /// Its rows were expected slower than the scan: their lags are
+    /// measured ([`Lags`]).
+    slow: bool,
     /// How its pairs lagged the scan's pace ([`Lags`]: `ready - p R`).
     lag_lo: i32,
     lag_hi: i32,
@@ -550,7 +556,11 @@ impl Racer {
         // behind: a start after its aim brings the next frame forward by
         // half the error (`beam_delay_us`), and a tick late for its due
         // time keeps the grid (the next is due that much sooner).
-        let catch_up = (plan.err.max(0) as u32).min(self.cycle() / 2) / 2 + std::mem::take(&mut self.behind);
+        let behind = std::mem::take(&mut self.behind);
+        let catch_up = (plan.err.max(0) as u32).min(self.cycle() / 2) / 2 + behind;
+        // A hitch at a fast refresh: the frame went up a refresh late, or the
+        // loop came to it a quarter refresh or more behind its due time.
+        let hitch = Pacing::new(self.row_us).fast() && (plan.retarget || behind > self.cycle() / 4);
         let room = frames >= 2 && second_room(frames, last, pre_us, self.cycle());
         let now_room = second_room(frames, last, pre_us + catch_up, self.cycle());
         let on_time = plan.late_by == 0 && !plan.retarget && now_room;
@@ -606,6 +616,8 @@ impl Racer {
             pair_waited: 0,
             first: 0,
             last: 0,
+            hitch,
+            slow: self.slow_now || (Pacing::new(self.row_us).fast() && self.lags.is_none()),
             lag_lo: i32::MAX,
             lag_hi: i32::MIN,
             late: false,
@@ -789,9 +801,13 @@ impl Racer {
         } else if p == PAIRS - 1 {
             f.last = ready;
         }
-        let g = (ready as i32).wrapping_sub((p as u32 * *row_us) as i32);
-        f.lag_lo = f.lag_lo.min(g);
-        f.lag_hi = f.lag_hi.max(g);
+        // (Only for rows slower than the scan, the one plan that uses them:
+        // nothing more a pair than before fast refresh for the rest.)
+        if f.slow {
+            let g = (ready as i32).wrapping_sub((p as u32 * *row_us) as i32);
+            f.lag_lo = f.lag_lo.min(g);
+            f.lag_hi = f.lag_hi.max(g);
+        }
         if dirty.row_mask() & ((1u32 << p) | (1 << (p + PAIRS))) == 0 {
             return;
         }
@@ -893,10 +909,11 @@ impl Racer {
     }
 
     /// `fx_psi::BeamHooks::end`: the frame drawn; its second pass if it
-    /// has one. `(err, waited, late)`.
-    pub fn end<I: RaceIo>(&mut self, io: &mut I, _bytes: &[u8], _dirty: &mut DirtyMap) -> (i32, u32, bool) {
+    /// has one. `(err, waited, late, hitch)`: `hitch` at a fast refresh,
+    /// late, moved to the next refresh or started a quarter refresh behind.
+    pub fn end<I: RaceIo>(&mut self, io: &mut I, _bytes: &[u8], _dirty: &mut DirtyMap) -> (i32, u32, bool, bool) {
         let Some(f) = self.frame.take() else {
-            return (0, 0, false);
+            return (0, 0, false, false);
         };
         // (The pass runs between frames: `pass_step`.)
         if self.race.second_pass() {
@@ -908,7 +925,9 @@ impl Racer {
         if f.late && self.slow_now {
             self.slow_late = true;
         }
-        self.shown(f.beam.shown_at());
+        if Pacing::new(self.row_us).fast() {
+            self.shown(f.beam.shown_at());
+        }
         self.raced = self.raced.saturating_add(1);
         self.raced_since_blit = self.raced_since_blit.saturating_add(1);
         if f.last > 0 && (self.raced > LEARN_SKIP || !Pacing::new(self.row_us).fast()) {
@@ -926,7 +945,7 @@ impl Racer {
         }
         self.stats.frames.fetch_add(1, Relaxed);
         self.stats.late_frames.fetch_add(u32::from(f.late), Relaxed);
-        (f.err, f.waited, f.late)
+        (f.err, f.waited, f.late, f.hitch || f.late)
     }
 }
 
