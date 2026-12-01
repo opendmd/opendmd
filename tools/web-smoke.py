@@ -4000,10 +4000,11 @@ def look_checks(page: Page, base: str, mock: bool) -> None:
     mock_keys = set(cfg0) - {"panel", "panel_now", "panel_next", "panel_trial_s"}
     check(len(fw) > 20 and set(fw) == mock_keys and "look_formula" in fw,
           f"config: the mock's keys are the firmware's settings_json ({len(fw)}; only in the firmware {sorted(set(fw) - mock_keys)}, only in the mock {sorted(mock_keys - set(fw))})")
-    check(list(st0)[-9:] == ["look", "glow", "glow_held", "formula_look", "boot_formula", "max_brightness",
-                             "brightness_safe_max", "safe_start_until", "scan"] and "attract_live" not in st0,
-          f"status: look/glow/glow_held/formula_look/boot_formula/max_brightness/brightness_safe_max/safe_start_until/scan"
-          f" end the object, no attract_live ({list(st0)[-9:]})")
+    # (As http.rs status_json's last line: scan, then display.)
+    check(list(st0)[-10:] == ["look", "glow", "glow_held", "formula_look", "boot_formula", "max_brightness",
+                              "brightness_safe_max", "safe_start_until", "scan", "display"] and "attract_live" not in st0,
+          f"status: look/glow/glow_held/formula_look/boot_formula/max_brightness/brightness_safe_max/safe_start_until/scan/display"
+          f" end the object, no attract_live ({list(st0)[-10:]})")
     ssu = st0["safe_start_until"]
     check(ssu is None or (isinstance(ssu, int) and ssu >= st0["uptime_secs"] - 1),
           f"status: safe_start_until is null or an uptime not yet passed ({ssu}, uptime {st0['uptime_secs']})")

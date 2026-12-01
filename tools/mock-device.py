@@ -162,6 +162,13 @@ firmware does: a set you install lands under `<SD_MOUNT>/sets/`).
   `/api/status` reports as `refresh_hz` (100 until set) and `refresh_us`
   (its period, or `&us=N`: a measured refresh unlike the driver's); web-smoke's
   Formulas time row checks a refresh that doesn't divide 1000 (117 Hz).
+  `?model=classic` instead makes both follow the panel timing that runs
+  (`panel_now`) as the classic ESP32 does (`classic_refresh`: the
+  library's figure as `refresh_hz`, the real clock's period as
+  `refresh_us` and `scan.row_us`; 100 Hz and 7,987 µs at the defaults);
+  `hz=` turns it off again; `&off_for=16` reports a refresh 10 % off the
+  table's whenever the running `i2s_speed` is 16 (a panel that doesn't
+  run the expected rate). tools/refresh_tools_test.py uses both.
 - **`GET /mock/dwell?s=N`** (mock only): `--dwell` from now on, the file
   on screen included; web-smoke holds the file with it where a check is
   about one file (Now's resume, a Formula shown over the panel's GIF), so
@@ -590,6 +597,34 @@ PANEL_DEFAULTS = {"clk_phase": True, "latch_blanking": 1, "driver": "shiftreg", 
 PANEL_DRIVERS = ("shiftreg", "fm6124", "fm6126a", "icn2038s", "mbi5124", "dp3246")
 PANEL_BOOT_KEYS = ("driver", "i2s_speed", "min_refresh")
 PANEL_TEST_S = 120  # panel_test::LIMIT
+# /api/status scan.beam and scan.beam.split, as the firmware names them
+# (docs/api.md): the mock draws nothing, so all zero.
+MOCK_BEAM = {k: 0 for k in ("frames", "late_frames", "late_pairs", "late_starts", "retargets", "waits", "pair_waits",
+                            "wait_us", "write_us", "pair_us", "first_us", "last_us", "unread")}
+MOCK_BEAM_SPLIT = {k: 0 for k in ("carried", "second", "heavy", "whole_pairs", "bursts", "late", "pass_us", "pass_write_us",
+                                  "spin_us", "flushes", "pass_missed", "whole_for_loop", "late_after_pass", "pass_lost")}
+
+
+def classic_refresh(i2s_speed, min_refresh, width=128, rows=16, depth=8):
+    """What the classic ESP32 runs for a panel timing: (transition bit,
+    the library's refresh figure in Hz, the real refresh in µs). The
+    library raises its transition bit T until its figure, worked out from
+    the clock asked for (ESP32-HUB75-MatrixPanel-I2S-DMA.cpp:149-176), reaches
+    `min_refresh`; the I2S divider then runs 10 MHz for 8 and 20 MHz for
+    anything above (esp32_i2s_parallel_dma.cpp:300). docs/firmware.md,
+    Panel timing, has the table."""
+    nominal = i2s_speed * 1_000_000
+    t = 0
+    while True:
+        ns_latch = (width * (10**12 // nominal)) // 1000
+        ns_row = depth * ns_latch + sum((1 << (i - t - 1)) * ns_latch for i in range(t + 1, depth))
+        calc = 10**9 // (ns_row * rows)
+        if calc >= min_refresh or t >= depth - 1:
+            break
+        t += 1
+    real = 10_000_000 if i2s_speed <= 8 else 20_000_000
+    passes = depth + (1 << (depth - 1 - t)) - 1
+    return t, calc, round(rows * passes * width * 1_000_000 / real)
 
 
 def panel_patch(obj):
@@ -3807,6 +3842,15 @@ def make_handler(ctx: Context, quiet: bool):
                 elapsed_ms, frame = player.position()
                 now_local = ctx.schedule.local_now()
                 time_synced_s = min(int(time.monotonic() - player.boot_time), 600)
+                refresh_hz = getattr(ctx, "refresh_hz", 100)
+                refresh_us = getattr(ctx, "refresh_us", None) or round(1_000_000 / refresh_hz)
+                row_us = 499
+                if getattr(ctx, "refresh_model", None) == "classic":
+                    t = ctx.panel.running
+                    _, calc, refresh_us = classic_refresh(t["i2s_speed"], t["min_refresh"])
+                    if t["i2s_speed"] == getattr(ctx, "refresh_off_for", None):
+                        refresh_us = round(refresh_us * 1.1)  # (`off_for`: a refresh unlike the table's)
+                    refresh_hz, row_us = min(calc, 255), round(refresh_us / 16)
                 obj = {
                     "version": ctx.version,
                     "variant": ctx.variant,
@@ -3838,8 +3882,8 @@ def make_handler(ctx: Context, quiet: bool):
                     "www_version": ctx.www_pushed or www_version(ctx.www_root),
                     "www": {**www_info(ctx.www_root, ctx.www_pushed), "staged": ctx.www_staged},
                     "heap": {"free": free, "floor": floor, "idf_min": idf_min, "transitions_cut": 0, "transitions_cut_upload": 0},
-                    "refresh_hz": getattr(ctx, "refresh_hz", 100),
-                    "refresh_us": getattr(ctx, "refresh_us", None) or round(1_000_000 / getattr(ctx, "refresh_hz", 100)),
+                    "refresh_hz": refresh_hz,
+                    "refresh_us": refresh_us,
                     "deadline_misses": player.deadline_misses,
                     "worst_lateness_ms": player.worst_lateness_ms,
                     "misses": player.misses_json(),
@@ -3869,11 +3913,13 @@ def make_handler(ctx: Context, quiet: bool):
                     if time.monotonic() - player.boot_time < SAFE_START_SECS else None,
                     # The panel's scan (no seams counted: there is no panel; none
                     # at all when power-safe left the panel off).
-                    "scan": None if ctx.power_safe else {"row_us": 499, "sync": ctx.settings["panel_sync"], "blits": 0, "torn": 0,
+                    # `beam` (racing the beam) all zero: nothing is drawn.
+                    "scan": None if ctx.power_safe else {"row_us": row_us, "sync": ctx.settings["panel_sync"], "blits": 0, "torn": 0,
                              "in_pair": 0, "waited": 0, "wait_us": 0, "wait_max_us": 0, "gave_up": 0,
                              "split_on": ctx.settings["panel_sync"] and ctx.settings["panel_split"],
                              "split": 0, "split_ok": 0, "unsplit": 0, "spin_us": 0,
-                             "retimed": 0},
+                             "retimed": 0, "beam": dict(MOCK_BEAM, split=dict(MOCK_BEAM_SPLIT, on=ctx.settings["panel_sync"] and ctx.settings["panel_split"]))},
+                    "display": {"wakes": 0, "wake_late": 0, "wake_max_us": 0, "spin_us": 0},
                 }
                 if query_param(query, "recent") == "1":
                     # Recently played, right after `paused` as the firmware puts it.
@@ -5457,10 +5503,20 @@ def make_handler(ctx: Context, quiet: bool):
             # GET /mock/refresh?hz=N (mock only): `refresh_hz` in /api/status.
             q = self.path.partition("?")[2] if "?" in self.path else None
             n, us = query_param(q, "hz"), query_param(q, "us")
+            model = query_param(q, "model")
+            if model is not None:
+                if model not in ("classic", "off"):
+                    self.send_error_json(400, "model must be classic or off")
+                    return
+                ctx.refresh_model = None if model == "off" else model
+                off_for = query_param(q, "off_for")
+                ctx.refresh_off_for = int(off_for) if off_for else None
             if n is not None:
                 ctx.refresh_hz = int(n)
+                ctx.refresh_model = None
             ctx.refresh_us = int(us) if us else None
-            self.send_json(200, {"hz": getattr(ctx, "refresh_hz", 100), "us": ctx.refresh_us})
+            self.send_json(200, {"hz": getattr(ctx, "refresh_hz", 100), "us": ctx.refresh_us,
+                                 "model": getattr(ctx, "refresh_model", None)})
 
         def h_mock_dwell(self, path):
             # GET /mock/dwell?s=N (mock only): the playlist's cadence (--dwell)
