@@ -743,6 +743,32 @@ endif
 # own idea of it (CONFIG_ESPTOOLPY_FLASHFREQ_*, which the flash driver's
 # SPI1 uses) both follow this. `/api/firmware` `flash` reads the clock back.
 FW_FLASH_FREQ ?= 80
+# The flash's read mode (FW_FLASH_MODE=dio|qio; dio by default, what every
+# device runs). On the classic the mode is the second-stage bootloader's
+# (bootloader_init_spi_flash: it sets the flash's QE bit and SPI0's read
+# mode from its own build); the app at start-up re-sets only the clock, the
+# pins' drive and the dummy cycles (cpu_start.c: bootloader_flash_clock_config,
+# _gpio_config, _dummy_config from the app's header), not the mode. So qio
+# reaches a board only with a new bootloader, by USB (make fw-release-flash):
+# an OTA update keeps the bootloader, and a qio app over a dio bootloader
+# simply runs dio. A measurement option for the spare: a flash chip whose
+# QE bit the bootloader does not know can fail to boot (USB to recover).
+FW_FLASH_MODE ?= dio
+# The drawing core's opt-level (FW_HOT_OPT=3, a measurement build; default
+# empty: the profile's 2). opendmd-core, opendmd-psi and the firmware are at
+# the release profile's opt-level 2 already (only serde, the signature
+# crypto and esp-idf-svc are built for size, "s"; IDF's C at -Os but the
+# shim's hub75 writers -O2); this raises the Psi engine and the core to 3
+# for a size and speed measurement. Give it a FW_RELEASE_TARGET_DIR of its
+# own, or the next default build rebuilds them. Measured 2026-12-01: alone
+# it does not link (the IRAM hot loops grow 4.5 KB: iram0_0_seg over by
+# 3,868 B); with FW_SRAM1_IRAM=1 the app is 48 KB larger (2,820,688 B, 62,896
+# B spare: under the 64 KB the 4mb layout needs) and SRAM1 takes 16.5 KB.
+FW_HOT_OPT ?=
+FW_HOT_OPT_ARGS = $(if $(FW_HOT_OPT),--config "profile.release.package.opendmd-psi.opt-level=$(FW_HOT_OPT)" --config "profile.release.package.opendmd-core.opt-level=$(FW_HOT_OPT)" )
+ifeq ($(filter dio qio,$(FW_FLASH_MODE)),)
+$(error FW_FLASH_MODE=$(FW_FLASH_MODE): dio or qio)
+endif
 # SRAM1 as IRAM (FW_SRAM1_IRAM=1): IDF's ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM,
 # up to 40 KB more IRAM (0x400A0000..), each byte used taken from the top of
 # the D/IRAM heap (heap/port/esp32/memory_layout.c reserves _heap_end..
@@ -802,6 +828,7 @@ FW_CONNECT_RELEASE_GUARD = $(if $(FW_CONNECT_IN_BENCH),{ echo "FW_FEATURES=$(FW_
 FW_CLIPPY_CONNECT = $(CURDIR)/$(FW)/target/connect-clippy$(if $(FW_CHIP_SDKCONFIG),-$(FW_CHIP))
 FW_FRAGMENT = { echo 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="$(CURDIR)/$(FW_PARTITIONS)"'; \
 	$(if $(filter 80,$(FW_FLASH_FREQ)),echo 'CONFIG_ESPTOOLPY_FLASHFREQ_40M=n'; echo 'CONFIG_ESPTOOLPY_FLASHFREQ_80M=y';) \
+	$(if $(filter qio,$(FW_FLASH_MODE)),echo 'CONFIG_ESPTOOLPY_FLASHMODE_DIO=n'; echo 'CONFIG_ESPTOOLPY_FLASHMODE_QIO=y';) \
 	$(if $(filter 8mb,$(FW_FLASH_SIZE)),echo 'CONFIG_ESPTOOLPY_FLASHSIZE_4MB=n'; echo 'CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y';) \
 	$(if $(filter 1,$(FW_SRAM1_IRAM)),echo 'CONFIG_ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM=y';) \
 	$(if $(filter 1,$(FW_L2_COPY)),echo 'CONFIG_LWIP_L2_TO_L3_COPY=y';) \
@@ -867,7 +894,7 @@ MONITOR_BAUD := 921600
 # dual-OTA one before it) wants `make fw-erase` first (NVS goes too); see
 # docs/deploying.md.
 fw-flash: fw-build web updater
-	bash -c '. $(ESPUP_ENV) && espflash write-bin --port $(PORT) --baud 115200 $(WWW_OFFSET) $(WWW_PACK) && espflash write-bin --port $(PORT) --baud 115200 $(UPDATER_OFFSET) $(UPDATER_BIN) && espflash flash --port $(PORT) --baud 115200 --bootloader $(FW_BOOTLOADER) --partition-table $(FW_PARTITIONS) --erase-parts otadata --flash-size $(FW_VARIANT) --flash-freq $(FW_FLASH_FREQ)mhz --monitor --monitor-baud $(MONITOR_BAUD) $(FW_BINARY)'
+	bash -c '. $(ESPUP_ENV) && espflash write-bin --port $(PORT) --baud 115200 $(WWW_OFFSET) $(WWW_PACK) && espflash write-bin --port $(PORT) --baud 115200 $(UPDATER_OFFSET) $(UPDATER_BIN) && espflash flash --port $(PORT) --baud 115200 --bootloader $(FW_BOOTLOADER) --partition-table $(FW_PARTITIONS) --erase-parts otadata --flash-size $(FW_VARIANT) --flash-freq $(FW_FLASH_FREQ)mhz --flash-mode $(FW_FLASH_MODE) --monitor --monitor-baud $(MONITOR_BAUD) $(FW_BINARY)'
 
 # NOTE: do NOT capture serial with `cat $(PORT)` or stty tricks — they toggle
 # DTR/RTS and the DevKit V1's auto-reset circuit reboots (or holds) the chip,
@@ -1115,6 +1142,7 @@ fw-release: web
 
 # One layout's release set (FW_VARIANT): needs `make web` done (fw-release).
 fw-release-variant:
+	@$(if $(filter qio,$(FW_FLASH_MODE)),$(if $(filter command line environment,$(origin DIST)),true,{ echo "FW_FLASH_MODE=qio is a measurement build: give a DIST of its own"; exit 2; }),true)
 	@$(FW_CONNECT_RELEASE_GUARD)
 	@$(FW_BETA_GUARD)
 	@$(FW_TEST_ONLY_GUARD)
@@ -1138,7 +1166,7 @@ fw-release-variant:
 	   echo $$want > $(FW_RELEASE_SDKCONFIG_STAMP); \
 	 fi
 	@$(call FW_SDKCONFIG_GUARD,$(FW_RELEASE_VTARGET)/$(FW_TRIPLE)/release/build/esp-idf-sys-*/out/sdkconfig)
-	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '$(FW_S3_CREDENTIALS_SOURCE). $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(FW_RELEASE_SDKCONFIG)" CARGO_TARGET_$(FW_TRIPLE_ENV)_RUSTFLAGS="$(FW_RELEASE_REMAP)" cargo build$(FW_TARGET_FLAG) --release --target-dir "$(FW_RELEASE_VTARGET)" $(FW_NO_DEFAULT)$(if $(FW_RELEASE_CARGO_FEATURES),--features $(FW_RELEASE_CARGO_FEATURES),)'
+	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '$(FW_S3_CREDENTIALS_SOURCE). $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(FW_RELEASE_SDKCONFIG)" CARGO_TARGET_$(FW_TRIPLE_ENV)_RUSTFLAGS="$(FW_RELEASE_REMAP)" cargo build$(FW_TARGET_FLAG) --release --target-dir "$(FW_RELEASE_VTARGET)" $(FW_HOT_OPT_ARGS)$(FW_NO_DEFAULT)$(if $(FW_RELEASE_CARGO_FEATURES),--features $(FW_RELEASE_CARGO_FEATURES),)'
 	@# The generated sdkconfig must carry the layout's flash size.
 	@out=$$($(FW_RELEASE_IDF_OUT)) || exit 1; cfg=$$out/sdkconfig; \
 	 want=$$(echo $(FW_FLASH_SIZE) | tr a-z A-Z); \
@@ -1156,7 +1184,7 @@ fw-release-variant:
 	@# components the classic does not (esp_lcd, the PSRAM driver): its
 	@# notices are the release phase's.
 	$(if $(FW_NO_UPDATER),@echo "notices: not checked for the $(FW_VARIANT) preview",$(if $(FW_DISABLE),@echo "notices: not checked with FW_DISABLE=$(FW_DISABLE) (a subset of the default build's crates)",$(MAKE) --no-print-directory notices-check))
-	bash -c '. $(ESPUP_ENV) && espflash save-image --chip $(FW_CHIP) --flash-size $(FW_FLASH_SIZE) --flash-freq $(FW_FLASH_FREQ)mhz $(FW_RELEASE_BINARY) $(FW_APP_IMAGE)'
+	bash -c '. $(ESPUP_ENV) && espflash save-image --chip $(FW_CHIP) --flash-size $(FW_FLASH_SIZE) --flash-freq $(FW_FLASH_FREQ)mhz --flash-mode $(FW_FLASH_MODE) $(FW_RELEASE_BINARY) $(FW_APP_IMAGE)'
 	@desc=$$(dd if=$(FW_APP_IMAGE) bs=1 skip=48 count=32 2>/dev/null | tr -d '\000'); \
 	 echo "app descriptor version: '$$desc'"; \
 	 test "$$desc" = "$(FW_VERSION) $(FW_VARIANT)" || { echo "expected '$(FW_VERSION) $(FW_VARIANT)' at 0x30"; exit 1; }
@@ -1220,7 +1248,7 @@ endif
 	@# The merged image: espflash lays out bootloader, table and app padded to
 	@# the flash size with 0xFF (so otadata is erased: the bootloader boots
 	@# factory); the updater and the pack go in at their offsets on top.
-	bash -c '. $(ESPUP_ENV) && espflash save-image --chip $(FW_CHIP) --flash-size $(FW_FLASH_SIZE) --flash-freq $(FW_FLASH_FREQ)mhz --merge --bootloader $(FW_RELEASE_BOOTLOADER) --partition-table $(FW_PARTITIONS) $(FW_RELEASE_BINARY) $(FW_FULL_IMAGE)'
+	bash -c '. $(ESPUP_ENV) && espflash save-image --chip $(FW_CHIP) --flash-size $(FW_FLASH_SIZE) --flash-freq $(FW_FLASH_FREQ)mhz --flash-mode $(FW_FLASH_MODE) --merge --bootloader $(FW_RELEASE_BOOTLOADER) --partition-table $(FW_PARTITIONS) $(FW_RELEASE_BINARY) $(FW_FULL_IMAGE)'
 	$(if $(FW_NO_UPDATER),@echo "$(FW_VARIANT): ota_0 left erased (no updater)",dd if=$(DIST)/updater.bin of=$(FW_FULL_IMAGE) bs=4096 seek=$$(( $(UPDATER_OFFSET) / 4096 )) conv=notrunc status=none)
 	dd if=$(FW_WWW_IMAGE) of=$(FW_FULL_IMAGE) bs=4096 seek=$$(( $(WWW_OFFSET) / 4096 )) conv=notrunc status=none
 	@test "$$(dd if=$(FW_FULL_IMAGE) bs=4096 skip=$$(( $(FW_APP_OFFSET) / 4096 )) count=1 status=none | head -c 1 | od -An -tx1 | tr -d ' ')" = e9 || { echo "no app image at $(FW_APP_OFFSET) in $(FW_FULL_IMAGE)"; exit 1; }
@@ -1321,7 +1349,7 @@ fw-sign:
 # fw-erase` first.
 fw-release-flash:
 	$(MAKE) --no-print-directory fw-release VARIANT=$(FW_VARIANT)
-	bash -c '. $(ESPUP_ENV) && espflash write-bin --port $(PORT) --baud 115200 $(WWW_OFFSET) $(FW_WWW_IMAGE) && espflash write-bin --port $(PORT) --baud 115200 $(UPDATER_OFFSET) $(DIST)/updater.bin && espflash flash --port $(PORT) --baud 115200 --bootloader $(FW_RELEASE_BOOTLOADER) --partition-table $(FW_PARTITIONS) --erase-parts otadata --flash-size $(FW_VARIANT) --flash-freq $(FW_FLASH_FREQ)mhz --monitor --monitor-baud $(MONITOR_BAUD) $(FW_RELEASE_BINARY)'
+	bash -c '. $(ESPUP_ENV) && espflash write-bin --port $(PORT) --baud 115200 $(WWW_OFFSET) $(FW_WWW_IMAGE) && espflash write-bin --port $(PORT) --baud 115200 $(UPDATER_OFFSET) $(DIST)/updater.bin && espflash flash --port $(PORT) --baud 115200 --bootloader $(FW_RELEASE_BOOTLOADER) --partition-table $(FW_PARTITIONS) --erase-parts otadata --flash-size $(FW_VARIANT) --flash-freq $(FW_FLASH_FREQ)mhz --flash-mode $(FW_FLASH_MODE) --monitor --monitor-baud $(MONITOR_BAUD) $(FW_RELEASE_BINARY)'
 
 # Updates across releases and flash layouts (tools/ota-compat.sh): an older
 # release's own opendmd-core (OTA_COMPAT_TAG, the last DevKit table v3 one,
