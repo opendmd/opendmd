@@ -96,6 +96,9 @@ pub struct PsiFx {
     /// The racer was told of this Formula ([`BeamHooks::fits`]'s `fresh`:
     /// false after the open and after a retune in place).
     beam_told: bool,
+    /// The last frame went to the blit: the racer's `fits` is asked again
+    /// (its dwell), whatever the frame's estimate.
+    blitted_last: bool,
     /// Never on the JIT: `vm` on its options ([`jit_refusal`]).
     vm_only: bool,
     /// The JIT's kernel for the pixel stage (the ESP32 with `psi-jit`).
@@ -1761,11 +1764,17 @@ impl PsiFx {
         // (Asked at a fast refresh, for a frame whose rows may be slower
         // than the scan, and once a Formula: at 125 Hz a frame every refresh
         // does no more than before fast refresh.)
-        let ask = |c: u32| fresh || holds.fine || est_frame > 15 * (c / crate::scan::PAIRS as u32);
+        // (And while the racer has the frames at the blit: its dwell decides
+        // when they race again. Not asked then, a Formula whose rows hover
+        // at the scan's pace, ~7.49 ms at 125 Hz, went raced, blitted,
+        // raced frame by frame through the dwell.)
+        let blitted_last = std::mem::take(&mut self.blitted_last);
+        let ask = |c: u32| fresh || blitted_last || holds.fine || est_frame > 15 * (c / crate::scan::PAIRS as u32);
         let blit_cycle = match (hooks, cycle) {
             (Some(h), Some(c)) if ask(c) && !(h.fits)(est_frame, fresh) => Some((h, c)),
             _ => None,
         };
+        self.blitted_last = blit_cycle.is_some();
         let hooks = hooks.filter(|_| cycle.is_some() && blit_cycle.is_none());
         let frames = match (hooks, cycle, vm_hint) {
             (Some(_), Some(c), Some(vm)) => {
@@ -4520,6 +4529,47 @@ mod tests {
     /// No frame can be raced (the scan would overtake every one).
     fn beam_never_fits(_: u32, _: bool) -> bool {
         false
+    }
+
+    thread_local! {
+        static ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The racer's dwell: its first three answers no, then yes.
+    fn beam_fits_after_three(_: u32, _: bool) -> bool {
+        ASKS.with(|n| {
+            n.set(n.get() + 1);
+            n.get() > 3
+        })
+    }
+
+    /// At 125 Hz a light Formula's frames are asked about only once (its
+    /// first) unless the last went to the blit: then each is asked while
+    /// the racer's dwell holds them there, so they never alternate raced
+    /// and blitted; once it says yes, raced and not asked again.
+    #[test]
+    fn the_blit_is_asked_again_while_it_has_the_frames() {
+        set_clock(Some(slow_clock));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end, fits: beam_fits_after_three, scan_pos: beam_pos }));
+        ASKS.with(|n| n.set(0));
+        let mut fx = Fx::parse(&path("smooth\nloop 1\ngray(abs(x - phase) < 0.1)")).unwrap();
+        let mut c = Canvas::new();
+        let mut raced = Vec::new();
+        for k in 0..10u32 {
+            arm_beam(true);
+            STARTS.with(|n| n.set(0));
+            TOLD.with(|t| t.borrow_mut().clear());
+            fx.frame(Duration::from_millis(u64::from(k) * 8), &mut c);
+            c.dirty_mut().clear();
+            raced.push(STARTS.with(|n| n.get()) > 0);
+        }
+        arm_beam(false);
+        set_beam(None);
+        set_clock(None);
+        // Frame 0 is never raced (the canvas may not be the panel's yet);
+        // 1-3 blitted (the dwell's noes), 4 on raced, asked 4 times in all.
+        assert_eq!(raced, [false, false, false, false, true, true, true, true, true, true]);
+        assert_eq!(ASKS.with(|n| n.get()), 4, "asked while blitted, not after");
     }
 
     /// The scan in the middle of its refresh (a blitted frame on its aim).
