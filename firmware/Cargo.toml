@@ -122,6 +122,10 @@ jit = ["formulas", "opendmd-core/psi-jit"]
 # trusted-certificate callback, one more socket), so a build without it is
 # today's, bit for bit.
 connect = ["opendmd-core/connect"]
+# The RTC FAST memory (8 KB, the classic's CPU0 only) as a private heap for
+# Remote control's TLS on its CPU0 worker (src/rtcheap.rs; FW_RTC_HEAP=1,
+# the classic's default).
+rtc-heap = []
 # The device tests' measuring half (src/connect/measure.rs: the telemetry,
 # the /api/debug/connect hooks, full and resumed handshake jobs, mbedTLS's
 # byte counts), never in a shipping build: what is left of spike S0's for

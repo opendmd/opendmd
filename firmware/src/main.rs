@@ -55,6 +55,8 @@ mod diag;
 mod dns_server;
 mod events;
 mod fatidx;
+#[cfg(feature = "rtc-heap")]
+mod rtcheap;
 mod task;
 mod uclock;
 mod files;

@@ -839,6 +839,11 @@ endif
 # reconnect and no Improv, whose handlers run there). A heapmap build
 # (FW_RELEASE_FEATURES=heapmap) reads the task table to check them.
 FW_STACK_TRIM ?= $(if $(filter esp32,$(FW_CHIP)),1,0)
+# The RTC FAST memory (8 KB, unused in this build; the classic's CPU0 alone
+# can reach it) as a private heap for Remote control's TLS on its CPU0
+# worker (FW_RTC_HEAP=1, the `rtc-heap` feature, src/rtcheap.rs: the
+# classic's default since 2026-12-01, owner's decision; 0 the off-switch).
+FW_RTC_HEAP ?= $(if $(filter esp32,$(FW_CHIP)),1,0)
 # lwIP copies each received frame out of the WiFi driver's buffer
 # (FW_L2_COPY=1: CONFIG_LWIP_L2_TO_L3_COPY, off by default; a test
 # switch, net-stall): the driver's eight receive buffers are then free again
@@ -1003,6 +1008,8 @@ fw-clippy: fw-sdkconfig-flavour
 # The connect feature sets (src/connect/) with their sdkconfig,
 # in a target dir of its own (FW_CLIPPY_CONNECT), so fw-clippy's other
 # lanes keep theirs. Run by fw-clippy.
+# (The classic's builds have the RTC heap: its lanes clippy it too.)
+FW_RTC_CLIPPY = $(if $(filter esp32,$(FW_CHIP)),$(comma)rtc-heap)
 fw-clippy-connect:
 	@mkdir -p $(FW_CLIPPY_CONNECT)
 	@$(FW_FRAGMENT) > $(FW_CLIPPY_CONNECT)/sdkconfig.fragment
@@ -1013,9 +1020,9 @@ fw-clippy-connect:
 	   echo $$want > $(FW_CLIPPY_CONNECT)/sdkconfig.stamp; \
 	 fi
 	@echo "==> Clippy firmware, connect-measure (Remote control with the device tests' measuring half, with sdkconfig.connect)"
-	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '. $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(CURDIR)/$(FW)/sdkconfig.defaults;$(if $(FW_CHIP_SDKCONFIG),$(FW_CHIP_SDKCONFIG);)$(FW_CLIPPY_CONNECT)/sdkconfig.fragment" cargo clippy$(FW_TARGET_FLAG) --all-targets --target-dir "$(FW_CLIPPY_CONNECT)" --features connect-measure -- -D warnings'
+	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '. $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(CURDIR)/$(FW)/sdkconfig.defaults;$(if $(FW_CHIP_SDKCONFIG),$(FW_CHIP_SDKCONFIG);)$(FW_CLIPPY_CONNECT)/sdkconfig.fragment" cargo clippy$(FW_TARGET_FLAG) --all-targets --target-dir "$(FW_CLIPPY_CONNECT)" --features connect-measure$(FW_RTC_CLIPPY) -- -D warnings'
 	@echo "==> Clippy firmware, connect (Remote control as a beta ships it, with sdkconfig.connect)"
-	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '. $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(CURDIR)/$(FW)/sdkconfig.defaults;$(if $(FW_CHIP_SDKCONFIG),$(FW_CHIP_SDKCONFIG);)$(FW_CLIPPY_CONNECT)/sdkconfig.fragment" cargo clippy$(FW_TARGET_FLAG) --all-targets --target-dir "$(FW_CLIPPY_CONNECT)" --features connect -- -D warnings'
+	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '. $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(CURDIR)/$(FW)/sdkconfig.defaults;$(if $(FW_CHIP_SDKCONFIG),$(FW_CHIP_SDKCONFIG);)$(FW_CLIPPY_CONNECT)/sdkconfig.fragment" cargo clippy$(FW_TARGET_FLAG) --all-targets --target-dir "$(FW_CLIPPY_CONNECT)" --features connect$(FW_RTC_CLIPPY) -- -D warnings'
 	@echo "==> Clippy firmware, connect-test (the emulator lane's image: its test hooks, nothing set)"
 	cd $(FW) && env -u OPENDMD_WIFI_SSID -u OPENDMD_WIFI_PASS bash -c '. $(ESPUP_ENV) && RUSTUP_TOOLCHAIN=esp CARGO_WORKSPACE_DIR="$(CURDIR)/$(FW)" $(FW_MCU_ENV)OPENDMD_FLASH_VARIANT=$(FW_VARIANT) OPENDMD_FW_VERSION="$(FW_VERSION)" ESP_IDF_SDKCONFIG_DEFAULTS="$(CURDIR)/$(FW)/sdkconfig.defaults;$(if $(FW_CHIP_SDKCONFIG),$(FW_CHIP_SDKCONFIG);)$(FW_CLIPPY_CONNECT)/sdkconfig.fragment" cargo clippy$(FW_TARGET_FLAG) --all-targets --target-dir "$(FW_CLIPPY_CONNECT)" --features connect-test -- -D warnings'
 	@echo "==> Clippy firmware, connect-test + connect-formula-add (Formulas added by remote: test images only)"
@@ -1101,16 +1108,16 @@ FW_VERSION := $(FW_VERSION)-connect
 endif
 # A measurement build (FW_PAD_KB, FW_HOT_OPT, FW_FLASH_MODE=qio,
 # FW_SRAM1_IRAM=1|lite, FW_HEAP_FLASH=1, FW_L2_COPY=1; on the classic
-# FW_HOT_IRAM=0|heap, FW_STACK_TRIM=0): its files and app descriptor say so
+# FW_HOT_IRAM=0|heap, FW_STACK_TRIM=0, FW_RTC_HEAP=0): its files and app descriptor say so
 # ("<version>-m.p4" …), it needs a DIST of its own, and `make release`
 # refuses it.
 # (Short: the app descriptor's version field holds 31 characters with the
 # layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio,
 # s1 SRAM1 as IRAM, sl its lite tier, hf the heap in flash, l2 lwIP's L2 copy,
 # on the classic ni the hot set not in IRAM (FW_HOT_IRAM=0), hh its heap
-# variant, ns the stacks untrimmed; a longer one fails the descriptor
+# variant, ns the stacks untrimmed, nr no RTC heap; a longer one fails the descriptor
 # check below.)
-FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter lite,$(FW_SRAM1_IRAM)),sl) $(if $(filter 1,$(FW_HEAP_FLASH)),hf) $(if $(filter 1,$(FW_L2_COPY)),l2) $(if $(filter esp32,$(FW_CHIP)),$(if $(filter 0,$(FW_HOT_IRAM)),ni)$(if $(filter heap,$(FW_HOT_IRAM)),hh) $(if $(filter 0,$(FW_STACK_TRIM)),ns))))
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter lite,$(FW_SRAM1_IRAM)),sl) $(if $(filter 1,$(FW_HEAP_FLASH)),hf) $(if $(filter 1,$(FW_L2_COPY)),l2) $(if $(filter esp32,$(FW_CHIP)),$(if $(filter 0,$(FW_HOT_IRAM)),ni)$(if $(filter heap,$(FW_HOT_IRAM)),hh) $(if $(filter 0,$(FW_STACK_TRIM)),ns) $(if $(filter 0,$(FW_RTC_HEAP)),nr))))
 ifneq ($(FW_MEASURE),)
 FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
 endif
@@ -1182,7 +1189,7 @@ FW_EXTRA_SDKCONFIG_CHECK = ; \
 	   else grep -qx "$$kv" "$$cfg" || { echo "$$cfg: no $$kv (asked; a dependency it lacks?)"; exit 1; }; fi; \
 	 done; echo "sdkconfig: $(FW_EXTRA_SDKCONFIG) in force"
 FW_COMMA := ,
-FW_RELEASE_CARGO_FEATURES = $(subst $(eval) ,$(FW_COMMA),$(strip $(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES)) $(FW_CHANNEL_FEATURES) $(if $(filter 1,$(FW_SRAM1_IRAM)),sram1-iram) $(if $(filter lite,$(FW_SRAM1_IRAM)),iram-lite) $(if $(filter-out 0,$(FW_HOT_IRAM)),sram1-iram) $(if $(FW_DISABLE),$(FW_ENABLED))))
+FW_RELEASE_CARGO_FEATURES = $(subst $(eval) ,$(FW_COMMA),$(strip $(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES)) $(FW_CHANNEL_FEATURES) $(if $(filter 1,$(FW_SRAM1_IRAM)),sram1-iram) $(if $(filter lite,$(FW_SRAM1_IRAM)),iram-lite) $(if $(filter-out 0,$(FW_HOT_IRAM)),sram1-iram) $(if $(filter 1,$(FW_RTC_HEAP)),rtc-heap) $(if $(FW_DISABLE),$(FW_ENABLED))))
 DIST := dist
 FW_APP_IMAGE := $(DIST)/opendmd-$(FW_VERSION)-$(FW_VARIANT)-app.bin
 FW_WWW_IMAGE := $(DIST)/opendmd-$(FW_VERSION)-www.pack

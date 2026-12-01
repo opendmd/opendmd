@@ -3312,9 +3312,21 @@ fn main_stack_json() -> String {
         r#","transitions_cut":{cut},"transitions_cut_upload":{up},"main_stack":{},"pushed":{}"#,
         crate::state::MAIN_STACK_UNUSED.load(Relaxed),
         crate::state::PIXELS_PUSHED.load(Relaxed)
-    );
+    ) + &rtc_heap_json();
     #[cfg(not(feature = "probe"))]
-    format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up}"#)
+    {
+        format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up}"#) + &rtc_heap_json()
+    }
+}
+
+/// `heap.rtc`: the RTC FAST memory's private heap (`rtc-heap`), `null`
+/// without it.
+fn rtc_heap_json() -> String {
+    #[cfg(feature = "rtc-heap")]
+    let j = crate::rtcheap::status_json();
+    #[cfg(not(feature = "rtc-heap"))]
+    let j = "null";
+    format!(r#","rtc":{j}"#)
 }
 
 /// `formula_look` in the status: `null`, or what is drawn over the picture
