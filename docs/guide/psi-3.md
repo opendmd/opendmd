@@ -123,6 +123,29 @@ Try `61 + 30*sin(t/8)` in place of 61 to send it from side to side. A fourth val
 
 To start from a picture instead of typing one, press **Picture…** under the code. [A sprite from a picture](editor.md#a-sprite-from-a-picture) has the details.
 
+A sprite can hold several pictures of one size, its frames, for something that moves:
+
+```psi
+name "Beating heart"
+sprite heart[2] {
+  key . 0, R #e24
+  .R.R.
+  RRRRR
+  .RRR.
+  ..R..
+
+  .....
+  .R.R.
+  .RRR.
+  ..R..
+}
+draw {
+  spr(heart[t*2], 61, 14)
+}
+```
+
+`sprite heart[2]` says it has 2 frames: one key, then each frame's rows in turn. `spr(heart[t*2], 61, 14)` paints frame `t*2` without its fraction. Past the last frame it goes round to the first again, so the heart beats twice a second for as long as it plays.
+
 ## Layers
 
 ```psi

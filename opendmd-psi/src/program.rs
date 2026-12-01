@@ -755,8 +755,9 @@ pub mod paint {
     pub const PRINT: u8 = 9;
     pub const PRINTNUM: u8 = 10;
     pub const LAST: u8 = 10;
-    /// Values a primitive takes.
-    pub const ARGS: [usize; 11] = [1, 3, 5, 5, 5, 4, 4, 7, 4, 6, 6];
+    /// Values a primitive takes (`spr`'s fifth: the frame, 0 for a plain
+    /// sprite).
+    pub const ARGS: [usize; 11] = [1, 3, 5, 5, 5, 4, 4, 7, 5, 6, 6];
 }
 
 /// The palettes `pal` reads of a formula's own: three live slots, `pal`'s
@@ -2297,9 +2298,10 @@ impl Prog {
                 let disc = (r.max(0) as u64 * 2 + 1).pow(2) * 785 / 1000;
                 (box_, rows, disc.min(box_))
             }),
+            // (A frame's pixels: one frame is painted.)
             SPR => v[0].map(|at| {
                 let hd = SprHead::new(&self.tables, at as u8);
-                (hd.w as u64 * hd.h as u64, hd.h as u64, 0)
+                (hd.w as u64 * hd.fh as u64, hd.fh as u64, 0)
             }),
             PRINT => v[1].zip(v[2]).map(|(len, font)| {
                 let cell = if font == 0 { 35 } else { 24 };
@@ -2464,7 +2466,11 @@ impl Prog {
                 alloc::format!("{args}; table {}..={}", op.b, op.b as usize + op.c as usize)
             } else if op.code == code::SPR {
                 let h = SprHead::new(&self.tables, op.c);
-                alloc::format!("{args}; sprite {} x {} at {}", h.w, h.h, op.c)
+                if h.frames > 1 {
+                    alloc::format!("{args}; sprite {} x {} x {} frames at {}", h.w, h.fh, h.frames, op.c)
+                } else {
+                    alloc::format!("{args}; sprite {} x {} at {}", h.w, h.h, op.c)
+                }
             } else if op.code == code::FOR {
                 alloc::format!("{args}; end {}", op.target())
             } else if op.code == code::END {
@@ -3165,14 +3171,21 @@ pub(crate) fn word(tabs: &[i32], i: usize) -> i32 {
     unsafe { *tabs.get_unchecked(i & (tabs.len() - 1)) }
 }
 
-/// A sprite's shape (`sprite NAME { … }`), from its header word in the
-/// tables at place `at` ([`store_at`]): `w | h << 8 | lb << 16 | keys << 20` (lb the log2 of
-/// its bits a pixel: 1, 2 or 4 bits), then its keys' numbers, then its
-/// rows, each `wpr` words of `32 >> lb` pixels, the first in the low bits.
+/// A sprite's shape (`sprite NAME { … }`, `sprite NAME[n] { … }`), from its
+/// header word in the tables at place `at` ([`store_at`]): `w | fh << 8 |
+/// lb << 16 | keys << 20 | (frames − 1) << 25` (lb the log2 of its bits a
+/// pixel: 1, 2 or 4 bits; `fh` a frame's rows), then its keys' numbers,
+/// then its rows, each `wpr` words of `32 >> lb` pixels, the first in the
+/// low bits: frame 0's `fh` rows, frame 1's, and so on. A plain sprite is
+/// one frame (its header as before frames).
 #[derive(Clone, Copy)]
 pub(crate) struct SprHead {
     pub(crate) w: u32,
+    /// All its rows (every frame's): what a read `S[u, v]` is bounded by.
     pub(crate) h: u32,
+    /// A frame's rows, and its frames (1..=64).
+    pub(crate) fh: u32,
+    pub(crate) frames: u32,
     pub(crate) lb: u32,
     pub(crate) lg: u32,
     pub(crate) wpr: usize,
@@ -3185,12 +3198,15 @@ impl SprHead {
     pub(crate) fn new(tabs: &[i32], at: u8) -> SprHead {
         let at = store_at(at) & (tabs.len() - 1);
         let hd = word(tabs, at) as u32;
-        let (w, h, lb, keys) = (hd & 0xff, (hd >> 8) & 0xff, (hd >> 16) & 3, (hd >> 20) & 31);
+        let (w, fh, lb, keys) = (hd & 0xff, (hd >> 8) & 0xff, (hd >> 16) & 3, (hd >> 20) & 31);
+        let frames = ((hd >> 25) & 63) + 1;
         // Pixels a word: 32, 16 or 8 (as its log2).
         let lg = 5 - lb.min(2);
         SprHead {
             w,
-            h,
+            h: fh * frames,
+            fh,
+            frames,
             lb: lb.min(2),
             lg,
             wpr: ((w + (1 << lg) - 1) >> lg) as usize,
@@ -3212,6 +3228,19 @@ impl SprHead {
         let w = word(tabs, self.data + y as usize * self.wpr + (x >> self.lg) as usize) as u32;
         let k = (w >> ((x & ((1 << self.lg) - 1)) << self.lb)) & ((1 << (1 << self.lb)) - 1);
         word(tabs, self.at + 1 + k as usize)
+    }
+
+    /// Frame `f` (Q16.16: floored, then wrapped into its frames, so −1 is
+    /// the last) as a sprite of its own: its rows only.
+    #[inline(always)]
+    pub(crate) fn frame(&self, f: i32) -> SprHead {
+        let k = if self.frames > 1 { (f >> 16).rem_euclid(self.frames as i32) as usize } else { 0 };
+        SprHead {
+            h: self.fh,
+            frames: 1,
+            data: self.data + k * self.fh as usize * self.wpr,
+            ..*self
+        }
     }
 
     /// The words it takes in the tables, its header first.

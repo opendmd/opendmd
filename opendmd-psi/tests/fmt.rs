@@ -240,6 +240,9 @@ fn the_layout() {
         ("table t = 1, -2,\n3\ngray(t[0])", "table t = 1, -2,\n  3\ngray(t[0])\n"),
         ("part p {\nloop 2\ngray( x )\n}\np(x , y).v", "part p {\n  loop 2\n  gray(x)\n}\np(x, y).v\n"),
         ("sprite s {   -- a sprite\n  key . 0, X 1\n.X.\n    X.X ; .X.\n}\ngray(s[px, py])", "sprite s { -- a sprite\n  key . 0, X 1\n  .X.\n  X.X\n  .X.\n}\ngray(s[px, py])\n"),
+        // A frame's blank line goes above the comment over it, and a row's own comment stays put.
+        ("sprite w[2] {\nkey . 0, X 1\n.X -- one\n-- the second\nX.\n}\ngray(w[0][px, py])", "sprite w[2] {\n  key . 0, X 1\n  .X -- one\n\n  -- the second\n  X.\n}\ngray(w[0][px, py])\n"),
+        ("sprite w[2] {\nkey . 0, X 1\n.X\nX.\n}\ngray(w[0][px, py])", "sprite w[2] {\n  key . 0, X 1\n  .X\n\n  X.\n}\ngray(w[0][px, py])\n"),
         ("draw {\nfor k < 4 {\ndot(k,k)\n}\n}\ngray(ink)", "draw {\n  for k < 4 {\n    dot(k, k)\n  }\n}\ngray(ink)\n"),
         ("g = glyph('A',px%6,py)\ngray(g)", "g = glyph('A', px%6, py)\ngray(g)\n"),
         ("name \"A  ;  b -- c\"  -- d\ngray(x)", "name \"A  ;  b -- c\" -- d\ngray(x)\n"),

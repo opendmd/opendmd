@@ -854,7 +854,7 @@ End the call with a colour: `#f80`, `pal(fire, v)` or `gray(v)` (for brightness 
 
 <h3 id="E722">E722 · <code>spr</code> of something that is not a sprite</h3>
 
-> `spr` draws a sprite: `spr(name, x, y)`, its name a `sprite name { … }`'s
+> `spr` draws a sprite: `spr(name, x, y)` (or `spr(name[f], x, y)`), its name a `sprite name { … }`'s
 
 Name a sprite block, as `spr(ship, x, y)`.
 
@@ -887,6 +887,12 @@ Write `normal`, `small` or, for a number, `bold`.
 > …: expected `)` here
 
 Close the call after its colour (and, for `print`, its font and digits).
+
+<h3 id="E728">E728 · <code>spr</code> of a sprite with frames, without one</h3>
+
+> `…` has … frame(s): say which, `spr(…[f], x, y)`
+
+Say which frame to draw: `spr(walk[t*8], x, y)` (the frame is floored and wraps round).
 
 <h3 id="E740">E740 · a function written wrongly</h3>
 
@@ -1134,9 +1140,9 @@ Make every row as wide as the first, at most 64.
 
 <h3 id="E916">E916 · a sprite with no rows or too many</h3>
 
-> a sprite has 1 to 32 rows of characters, after its key
+> a sprite has 1 to 32 rows of characters (a frame, when it has frames), after its key
 
-Use 1 to 32 rows.
+Use 1 to 32 rows (in each frame, for a sprite with frames).
 
 <h3 id="E917">E917 · a sprite without <code>[u, v]</code></h3>
 
@@ -1528,5 +1534,35 @@ Give it one of the built-in inputs listed (`since` and `was` follow the panel's 
 > a formula can read … built-in inputs at most (each `since` and `was` one more) — this one reads …
 
 Read fewer built-in inputs, or fewer `since` and `was` of them.
+
+<h3 id="E978">E978 · a sprite's frame count out of range</h3>
+
+> a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`
+
+Write how many frames the sprite has, a whole number from 1 to 64.
+
+<h3 id="E979">E979 · rows that do not split into the frames</h3>
+
+> `…[…]` has … rows: … frames need a number of rows that divides by …
+
+Give every frame the same number of rows: 3 frames of 7 rows are 21 rows.
+
+<h3 id="E980">E980 · a frame too tall</h3>
+
+> each frame of `…` has … rows: a frame has 32 at most
+
+Use frames of 32 rows at most, or more frames.
+
+<h3 id="E981">E981 · a sprite with frames read without one</h3>
+
+> `…` has … frame(s): read one as `…[f][u, v]`
+
+Say which frame first: `walk[f][u, v]`.
+
+<h3 id="E982">E982 · a frame of a sprite without frames</h3>
+
+> `…` has no frames: write `…[u, v]`, or declare `sprite …[n] {`
+
+Read it as `s[u, v]` and draw it as `spr(s, x, y)`, or give it frames: `sprite s[3] {` and three frames of rows.
 
 <!-- psi-errors end -->

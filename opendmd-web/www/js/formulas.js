@@ -205,7 +205,9 @@ async function toList(f, btn, keep) {
   if (!f) return;
   const c = ctlOf(f), p = (await import('./psishow.js')).fpath(f, c), q = f.name && !c?.name ? p + '&' + new URLSearchParams({ name: f.name.slice(0, MAX_NAME) }) : p;
   const l = S.line(f, c, q.length > MAX_PATH ? p : q);
-  if (l.length > MAX_PATH) { toast('This formula is too long for a playlist', 'bad'); return; }
+  // (Without a card a playlist names a Formula by its whole compiled self, a
+  // `@formula?psb=…` line of 6,144 B at most; with one, by its file.)
+  if (l.length > MAX_PATH) { toast('This formula is too long to name in a playlist without a card: save it to the card first', 'bad'); return; }
   const lists = await app.playlists().catch(() => []);
   if (!lists.length) lists.push({ path: '/filelist.txt', label: 'All GIFs' });
   const { appendTo } = await import('./gifs.js');
@@ -450,9 +452,10 @@ function sent() {
     }
     addEventListener('message', on);
     // (`feat`: this app's compiler level, a number that only grows (`opendmd_psi::Info::level`): none or 0
-    // OpenDMD 1.0's, 1 OpenDMD 1.1's (the built-in `phase`, a `smooth` line, the header in any order). The site sends a Formula only
-    // to an app whose level is at least the one it needs, and asks for the panel's update otherwise.)
-    for (const f of from) o.postMessage({ type: READY, feat: 1 }, f);
+    // OpenDMD 1.0's, 1 OpenDMD 1.1's (the built-in `phase`, a `smooth` line, the header in any order), 2 a sprite's frames
+    // (`sprite walk[3] {`, psb ABI 4). The site sends a Formula only to an app whose level is at least the one it needs,
+    // and asks for the panel's update otherwise.)
+    for (const f of from) o.postMessage({ type: READY, feat: 2 }, f);
   });
 }
 
@@ -1110,7 +1113,7 @@ function editor() {
   let SP = null;
   function blocks() {
     if (SP) return SP.caret?.();
-    if (/^[ \t]*(sprite[ \t]+\w+[ \t]*\{|palette[ \t]+\w+[ \t]*=)/m.test(ta.value)) SP = import('./fsprite.js').then((m) => { SP = m.blocks({ ta, put, peek, measure, row, picture: pick }); SP.caret(); }, () => { SP = null; });
+    if (/^[ \t]*(sprite[ \t]+\w+(?:[ \t]*\[[^\]\n]*\])?[ \t]*\{|palette[ \t]+\w+[ \t]*=)/m.test(ta.value)) SP = import('./fsprite.js').then((m) => { SP = m.blocks({ ta, put, peek, measure, row, picture: pick }); SP.caret(); }, () => { SP = null; });
   }
   ta.addEventListener('blur', away);
   // Back in the text: the pick so far goes in as one undo step.

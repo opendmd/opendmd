@@ -201,7 +201,7 @@ const WORDS = /^(loop|layer|part|draw|for|table|fn|line|dot|pset|rect|rectfill|c
 export function marks(s, bad) {
   const draws = /^\s*draw\s*\{/m.test(s.replace(/(--|\/\/).*/g, ''));
   const toks = [], cols = [], cls = new Array(s.length).fill(''), pic = [];
-  for (const b of s.matchAll(/^([ \t]*sprite[ \t]+\w+[ \t]*\{[^\n]*\n)([\s\S]*?)^[ \t]*\}/gm)) {
+  for (const b of s.matchAll(/^([ \t]*sprite[ \t]+\w+(?:[ \t]*\[[^\]\n]*\])?[ \t]*\{[^\n]*\n)([\s\S]*?)^[ \t]*\}/gm)) {
     let at = b.index + b[1].length;
     for (const line of b[2].split('\n')) {
       const r = line.replace(/(--|\/\/).*/, '').trim();
@@ -211,7 +211,7 @@ export function marks(s, bad) {
   }
   const inPic = (i) => pic.some(([a, e]) => i >= a && i < e);
   for (const m of s.matchAll(/(--|\/\/).*|"[^"\n]*"?|'[ -~]'|#[\da-f]{3}([\da-f]{3})?\b|[a-z_]\w*|\d+(?:\.(?!\.)\d*)?|(?<!\.)\.\d+/gi)) {
-    const k = m[1] ? 'c' : m[0][0] == '"' ? 's' : m[0][0] == '#' ? `k" style="--k:${m[0]}` : /[\d.']/.test(m[0][0]) ? 'n' : (WORDS.test(m[0]) && (draws || !DRAWS.test(m[0])) || DECLS.test(m[0]) && /(^|;)[ \t]*$/.test(s.slice(0, m.index).split('\n').pop()) && !/^[ \t]*[=(.[]/.test(s.slice(m.index + m[0].length)) || m[0] == 'fps' && /^[ \t]+\d/.test(s.slice(m.index + 3)) || m[0] == 'smooth' && /(^|;)[ \t]*$/.test(s.slice(0, m.index).split('\n').pop()) && /^[ \t]*(;|--|\/\/|\n|$)/.test(s.slice(m.index + 6)) || m[0] == 'forever' && /\bloop[ \t]+$/.test(s.slice(0, m.index)) || m[0] == 'sprite' && /^[ \t]+\w+[ \t]*\{/.test(s.slice(m.index + 6)) || m[0] == 'palette' && /^[ \t]+\w+[ \t]*=/.test(s.slice(m.index + 7)) || m[0] == 'rate' && /\blayer[ \t]+(\w+[ \t]+)?$/.test(s.slice(0, m.index))) ? 'w' : '';
+    const k = m[1] ? 'c' : m[0][0] == '"' ? 's' : m[0][0] == '#' ? `k" style="--k:${m[0]}` : /[\d.']/.test(m[0][0]) ? 'n' : (WORDS.test(m[0]) && (draws || !DRAWS.test(m[0])) || DECLS.test(m[0]) && /(^|;)[ \t]*$/.test(s.slice(0, m.index).split('\n').pop()) && !/^[ \t]*[=(.[]/.test(s.slice(m.index + m[0].length)) || m[0] == 'fps' && /^[ \t]+\d/.test(s.slice(m.index + 3)) || m[0] == 'smooth' && /(^|;)[ \t]*$/.test(s.slice(0, m.index).split('\n').pop()) && /^[ \t]*(;|--|\/\/|\n|$)/.test(s.slice(m.index + 6)) || m[0] == 'forever' && /\bloop[ \t]+$/.test(s.slice(0, m.index)) || m[0] == 'sprite' && /^[ \t]+\w+(?:[ \t]*\[[^\]\n]*\])?[ \t]*\{/.test(s.slice(m.index + 6)) || m[0] == 'palette' && /^[ \t]+\w+[ \t]*=/.test(s.slice(m.index + 7)) || m[0] == 'rate' && /\blayer[ \t]+(\w+[ \t]+)?$/.test(s.slice(0, m.index))) ? 'w' : '';
     let a = m.index;
     if (inPic(a)) continue;
     // A character in quotes ('A') is a number, but not one to drag.

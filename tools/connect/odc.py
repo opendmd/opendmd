@@ -674,7 +674,7 @@ ADD_GAVE_WAY = "gave-way"
 # the compiled format the mock panel plays.
 GALLERY_DOMAIN = b"opendmd-gallery-v1 formula\0"
 GALLERY_REV_FLOOR = 1
-GALLERY_ABI = 3
+GALLERY_ABI = 4
 _L = 2**252 + 27742317777372353535851937790883648493
 
 

@@ -120,7 +120,7 @@ sum       = term { ("+" | "-") term }
 term      = unary { ("*" | "/" | "%") unary }
 unary     = ("-" | "+") unary | atom
 atom      = NUMBER | CHAR | COLOUR | NAME | FUNC "(" args ")" | FN "(" args ")"
-          | TABLE "[" expr "]" | SPRITE "[" e "," e "]" | "(" expr ")"
+          | TABLE "[" expr "]" | SPRITE "[" e "," e "]" | FRAMES "[" e "]" "[" e "," e "]" | "(" expr ")"
 args      = e { "," e }                        -- digit/glyph: e "," e "," e [ "," FONT ]
                                                -- pick: e "," e { "," e }
 sep       = newline | ";"                      -- newlines inside ( ) and [ ] are spaces
@@ -652,6 +652,7 @@ nearest pixel.
 | `circ(x, y, r, c)` / `circfill(…)` | pixels whose centre is within r + ½ (the edge / all) |
 | `trifill(x0, y0, x1, y1, x2, y2, c)` | pixels whose centre is inside the triangle |
 | `spr(s, x, y [, flip])` | sprite `s`, top left at x, y; flip 1 across, 2 down, 3 both; its key's numbers are colours (`key . 0, R #d22`), 0 nothing |
+| `spr(s[f], x, y [, flip])` | frame `f` of a sprite with frames (`sprite s[n] {`); `f` floored and wrapping round: `spr(walk[t*8], x, y)` cycles |
 | `print("TEXT", x, y, c [, font])` | text (32 characters at most), the 5×7 font, or `small` (4×6) |
 | `print(v, x, y, c [, font [, digits]])` | the whole number v, at least `digits` digits; font `small`, `normal` or `bold` (chunky digits) |
 
@@ -737,7 +738,7 @@ a loop would wrap.
 
 | limit | value | error says |
 |---|---|---|
-| source | 32,768 bytes, comments included (a shared link past ~1,500 may be cut by apps; the gallery takes formulas up to 4,500 bytes once compiled) | too long |
+| source | 32,768 bytes, comments included (a shared link past ~1,500 may be cut by apps; the gallery takes formulas up to 8,192 bytes once compiled) | too long |
 | steps | 768 in all: per frame + draw + per row + per pixel + one per layer (the column run's and the still cache's markers not counted) | too long for the panel: N steps (per frame …, draw …, per row …, per pixel …) |
 | live per-pixel values at once | 12 | holds more than 12 values at once |
 | constants + per-frame/per-row values held at once | 241 with the inputs, ~232 of your own (a value's slot is used again once nothing reads it any more: a per-frame value only the frame's steps read frees its slot for the rows' values, a row value the pixels don't read for the next one; constants and values the pixels read hold theirs all frame) | needs N numbers and once-a-frame values, more than the 241 it can hold (with the steps by section) |
@@ -755,6 +756,7 @@ a loop would wrap.
 | `palette` (your own) | 1 to 32 colours; 8 palettes of colours (a store of their own; one in a tween's half takes half a place); `pal` and `cycle` read 3 (with `cycle`'s turns) | a palette is 1 to 32 colours / 8 palettes of its own at most / holds 3 palettes that `pal` and `cycle` read |
 | `tween` | its weight once a frame; 4 working palettes at once; a half's palettes 16 colours at most | mixes a palette once a frame / palettes worked out at once / a palette's half is a tween of palettes of your own |
 | `sprite` | key: 16 characters; rows: 64 wide, 32 tall; stored in the 1,024 table numbers (a 26 × 9 picture with 4 key characters takes 23) | `X` is not in the sprite's key / as wide as its first / 1 to 32 rows / tables and sprites hold 1024 numbers in all |
+| `sprite s[n]` (frames) | 1 to 64 frames, each 64 wide and 32 tall at most, all one size, one key; stored once: 1 + keys + n × a frame's numbers | a sprite's frame count is a whole number from 1 to 64 / need a number of rows that divides by / a frame has 32 at most |
 | `draw { }` blocks | one | there can be one `draw { }` block |
 | lines and dots drawn a frame | 2,048; and 16,384 line steps (pixels walked, on the panel or off; a line wholly off one side walks none): past either the rest are skipped, the same on every device | — |
 
@@ -1786,15 +1788,17 @@ k = smoothstep(0.45, 0.75, puff + haze*0.5)
 mix(#204080, #f0f0ff, k)
 ```
 
-### 36. Invaders (a sprite sheet)
+### 36. Invaders (a sprite with frames)
 
-Two frames of an invader in one sprite (the second 8 rows below the
-first), a row of nine across the panel marching side to side, the frame
-switching twice a second; the key's numbers are brightness.
+Two frames of an invader in one sprite (`inv[2]`: its 16 rows are two
+frames of 8), a row of nine across the panel marching side to side, the
+frame switching twice a second; the key's numbers are brightness. Frames,
+not an `if` for each picture: the frame is one value, `inv[f]`, and it
+wraps round, so `inv[t*2]` would switch them with no `% 2`.
 
 ```psi example=invaders
 loop 4
-sprite inv {
+sprite inv[2] {
   key . 0, X 1, o 0.6
   ..X.....X..
   ...X...X...
@@ -1804,6 +1808,7 @@ sprite inv {
   X.XXXXXXX.X
   X.X.....X.X
   ...XX.XX...
+
   ..X.....X..
   X..X...X..X
   X.XXXXXXX.X
@@ -1814,9 +1819,9 @@ sprite inv {
   .X.......X.
 }
 sway = floor(tri(t/4)*6)               -- side to side, a pixel at a time
-f = floor(t*2) % 2                     -- which frame
+f = t*2                                -- which frame (it wraps: 0, 1, 0, …)
 u = px - 2 - sway
-k = inv[u % 14, py - 10 + f*8] * (u >= 0) * (u < 123)   -- nine, 14 px apart
+k = inv[f][u % 14, py - 10] * (u >= 0) * (u < 123)   -- nine, 14 px apart
 hsv(0.33 - py/100, 0.7, k)
 ```
 

@@ -93,6 +93,9 @@ struct Fmt<'s> {
     pair: Vec<usize>,
     /// Whether a line end comes before the token (in the source's tokens).
     nl_before: Vec<bool>,
+    /// Per token: the first row of a sprite's frame after its first
+    /// (`sprite walk[3] {`): written after a blank line.
+    frame_gap: Vec<bool>,
 }
 
 impl<'s> Fmt<'s> {
@@ -119,7 +122,9 @@ impl<'s> Fmt<'s> {
             close: vec![false; n],
             pair: vec![n; n],
             nl_before,
+            frame_gap: vec![false; n],
         };
+        f.frame_gaps();
         f.pairs();
         f.unaries();
         f.level(0, n);
@@ -129,6 +134,35 @@ impl<'s> Fmt<'s> {
     fn text(&self, i: usize) -> &'s str {
         let t = self.toks[i];
         &self.src[t.start..t.end]
+    }
+
+    /// `sprite NAME[n] { key …; rows }`: a blank line before each frame's
+    /// rows but the first's (when its rows divide into the frames).
+    fn frame_gaps(&mut self) {
+        let t = |i: usize| self.toks.get(i).map(|t| t.tok);
+        for i in 0..self.toks.len() {
+            let head = t(i) == Some(Tok::Name)
+                && self.text(i) == "sprite"
+                && t(i + 1) == Some(Tok::Name)
+                && t(i + 2) == Some(Tok::LBracket)
+                && t(i + 4) == Some(Tok::RBracket)
+                && t(i + 5) == Some(Tok::LBrace);
+            let Some(Tok::Num(v)) = t(i + 3).filter(|_| head) else { continue };
+            let n = (v >> 16).max(1) as usize;
+            // The rows: after the key, to the `}`.
+            let first = i + 7;
+            let mut end = first;
+            while t(end) == Some(Tok::Raw) {
+                end += 1;
+            }
+            let rows = end.saturating_sub(first);
+            if n > 1 && rows > 0 && rows % n == 0 {
+                let h = rows / n;
+                for k in 1..n {
+                    self.frame_gap[first + k * h] = true;
+                }
+            }
+        }
     }
 
     fn pairs(&mut self) {
@@ -241,6 +275,10 @@ impl<'s> Fmt<'s> {
         if matches!(t, Tok::LParen | Tok::LBracket) && pt == Tok::Name {
             return true;
         }
+        // `walk[f][u, v]`: a sprite's frame, then its pixel.
+        if t == Tok::LBracket && pt == Tok::RBracket {
+            return true;
+        }
         self.close[p] || self.close[i]
     }
 
@@ -310,6 +348,8 @@ impl<'s> Fmt<'s> {
             let mut broke = prev.is_none();
             let (mut nl_run, mut blank) = (0, false);
             let mut since_content = true; // nothing but the token before since its line began
+            // A frame's gap goes before the comments on lines above it (they're its own).
+            let mut gap = self.frame_gap.get(i).copied().unwrap_or(false);
             for item in Self::items(self.gap(i)) {
                 match item {
                     Item::Break { nl } => {
@@ -324,8 +364,9 @@ impl<'s> Fmt<'s> {
                             out.cur().comment = Some(c);
                         } else {
                             line_cont(&mut cont);
-                            out.line(blank && !(after_open && since_content), indent(cont, false));
+                            out.line((blank || gap) && !(after_open && since_content), indent(cont, false));
                             out.cur().code.push_str(c);
+                            gap = false;
                         }
                         broke = false;
                         since_content = false;
@@ -339,7 +380,7 @@ impl<'s> Fmt<'s> {
             broke |= after_open || (t == Tok::RBrace && prev.is_some());
             if broke {
                 line_cont(&mut cont);
-                let keep = blank && t != Tok::RBrace && !(after_open && since_content);
+                let keep = (blank || gap) && t != Tok::RBrace && !(after_open && since_content);
                 out.line(keep, indent(cont, true));
             } else if let Some(p) = prev {
                 let s = self.text(i);

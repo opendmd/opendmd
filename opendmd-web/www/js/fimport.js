@@ -532,9 +532,12 @@ export async function open(file, kit) {
     call.textContent = on ? '' : `Draw it with spr(${nm}, ${x}, ${y}) in draw { }` + (hasDraw ? '' : drawC.checked ? ': it goes in with the sprite.' : '.');
     const blk = (n) => block(n, res.ents, res.rows);
     // Replacing: its lines between its head and its `}`, at their indent (its name, place and those lines kept).
+    // (Never a sprite with frames: a picture is one frame, and its others would go.)
+    let framed = false;
     if (on) {
       const t = sprites(cur).find((q) => q.name == target.name);
-      cand = t && cur.slice(0, cur.indexOf('\n', t.s) + 1) + inner(res.ents, res.rows, t.ind) + cur.slice(cur.lastIndexOf('\n', t.e - 1) + 1);
+      framed = (t?.frames || 0) > 1;
+      cand = t && !framed && cur.slice(0, cur.indexOf('\n', t.s) + 1) + inner(res.ents, res.rows, t.ind) + cur.slice(cur.lastIndexOf('\n', t.e - 1) + 1);
     } else {
       const [p, pre, post] = place(cur);
       cand = cur.slice(0, p) + pre + blk(nm) + (!hasDraw && drawC.checked ? `\ndraw { spr(${nm}, ${x}, ${y}) }` : '') + post + cur.slice(p);
@@ -542,7 +545,7 @@ export async function open(file, kit) {
     const sc = still(blk('pic'), x, y), c = cand && kit.still(cand);
     if (sc?.rgb) { const im = new ImageData(128, 32); for (let p = 0, q = 0; p < 12288; p += 3, q += 4) im.data.set([sc.rgb[p], sc.rgb[p + 1], sc.rgb[p + 2], 255], q); pv.getContext('2d').putImageData(im, 0, 0); }
     const pic = `This picture: ${cost(K, o.W, o.H).toLocaleString('en')} numbers.`;
-    const bad = !on && !/^[A-Za-z_]\w*$/.test(nm) ? 'A name starts with a letter, then letters, digits or _.' : !cand ? 'It can’t go in: the sprite isn’t in the text any more.'
+    const bad = !on && !/^[A-Za-z_]\w*$/.test(nm) ? 'A name starts with a letter, then letters, digits or _.' : framed ? `It can’t go in: ${target.name} has frames, and a picture would replace them all. Add it as a new sprite instead.` : !cand ? 'It can’t go in: the sprite isn’t in the text any more.'
       : !c ? 'It can’t be tried just now: try again in a moment.' : c.err && `It can’t go in: ${c.err}`;
     go.textContent = on ? `Replace ${target.name}` : 'Add the sprite';
     go.disabled = !!bad;

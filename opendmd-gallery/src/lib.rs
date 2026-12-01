@@ -51,10 +51,13 @@ pub mod png;
 /// compiled length ([`MAX_PSB`]) and its cost ([`MAX_US`]).
 pub const MAX_FILE: usize = 36 * 1024;
 
-/// The most a formula may be once compiled for the panel (the bytes a
-/// `@formula?psb=…` link carries), so that link, with its name and sliders,
-/// stays within the panel's 6,144-byte path.
-pub const MAX_PSB: usize = 4500;
+/// The most a formula may be once compiled for the panel: what the panel
+/// takes as a file (Remote control's `formula-add`, `fadd::MAX_PSB`, 8,192
+/// bytes; a card's `.psb`). Gallery Formulas reach a panel as files (built
+/// in, added, saved to its card), never squeezed into a `@formula?psb=…`
+/// link (the 4,500 bytes this was until 2026-12 only kept one inside the
+/// panel's 6,144-byte path).
+pub const MAX_PSB: usize = 8192;
 
 /// The sentence for a formula the panel refuses to play
 /// (`Program::panel_refusal`: its VM estimate, no JIT and no still cache,
@@ -74,7 +77,7 @@ pub fn panel_refuses(prog: &Program) -> Option<String> {
 pub fn too_long_prepared(psb_len: usize) -> Option<String> {
     (psb_len > MAX_PSB).then(|| {
         format!(
-            "the formula is too long for the panel to take in a link: {psb_len} bytes once prepared, {MAX_PSB} at most; cut tables or repeated steps (comments and spaces cost nothing)"
+            "the formula is too long for the panel: {psb_len} bytes once prepared, {MAX_PSB} at most; cut tables or repeated steps (comments and spaces cost nothing)"
         )
     })
 }

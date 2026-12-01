@@ -133,6 +133,9 @@ under(px + floor(sin(t*2)*2), py) * v
   slow bottom layer redrawn every 4th frame.
 - `table T = 0.2, 0.9, 0.5` numbers, read as `T[k]`.
 - `sprite S { key . 0, R #f00, W #fff … rows }`; in draw `spr(S, x, y)`.
+  Frames: `sprite W[3] { key …; each frame's rows }`, `spr(W[f], x, y)`,
+  `W[f][u, v]` (f floored, wrapping round; about 4 steps a row more than a
+  plain read, plus 5 a pixel only when f changes per pixel).
 - `palette P = #000, #f80, #fff` your own palette for `pal(P, v)` (8 in
   all; `pal` and `cycle` read 3 of them).
 - `scene NAME when c { v = … }`: values whose steps run only while `c`

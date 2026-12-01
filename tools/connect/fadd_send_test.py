@@ -108,7 +108,7 @@ async def main():
                f"{r['slug']}: landed, the mock card's .psi and .psb are gallery-out's bytes ({r['parts']} parts, ack {r['ack_ms']} ms)")
             ok(r["parts"] == -(-(len(src) + len(psb)) // odc.ADD_MAX_PART), f"{r['slug']}: one part per 384 bytes, source then compiled file")
         ok(" ".join(happy) == " ".join(r["slug"] for r in rep["adds"]), "the Formulas in the order asked")
-        ok("formulas: abi 3, gk [0]" in out, "formulas' abi and gk printed")
+        ok("formulas: abi 4, gk [0]" in out, "formulas' abi and gk printed")
 
         code, rep, out = await go("--only", "plasma,fire")
         ok(code == 0 and [r["status"] for r in rep["adds"]] == ["there", "there"] and all(r["parts"] == 0 for r in rep["adds"]),

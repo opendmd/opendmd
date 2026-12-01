@@ -742,7 +742,8 @@ fn the_web_apps_path_is_the_players() {
 /// Every bundled and gallery Formula needs OpenDMD 1.1's compiler
 /// (`Info::level` 1, pkg-psi `info()[18]`) exactly when it reads the
 /// built-in `phase` or has a `smooth` line: none needs it for its header's
-/// order alone (the 1.0 panels that refuse that never meet one).
+/// order alone (the 1.0 panels that refuse that never meet one); one with
+/// a sprite's frames needs 1.2's (2).
 /// (Called from `formulas`: the module's state is one, and tests run in
 /// threads.)
 #[cfg(not(target_arch = "wasm32"))]
@@ -753,7 +754,9 @@ fn the_examples_need_1_1_only_for_phase_and_smooth() {
         let code: Vec<&str> = e.src.lines().map(|l| l.split("--").next().unwrap_or("").trim()).collect();
         let uses = code.contains(&"smooth")
             || code.iter().any(|l| l.match_indices("phase").any(|(k, _)| !l[..k].ends_with('.')));
-        assert_eq!(info()[18], u32::from(uses), "{}", e.slug);
+        // A sprite with frames (`sprite NAME[n] {`) needs OpenDMD 1.2's: 2.
+        let frames = code.iter().any(|l| l.starts_with("sprite ") && l.contains('['));
+        assert_eq!(info()[18], if frames { 2 } else { u32::from(uses) }, "{}", e.slug);
         if uses {
             new.push(e.slug.clone());
         }

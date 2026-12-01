@@ -6809,6 +6809,39 @@ def psi_sprite_checks(page: Page) -> None:
     page.mouse.up()
     page.wait_for_timeout(300)
     check(page.input_value("#psi-src") == got and page.locator("#psi-pal-ed").count() == 0, f"palettes: Escape mid-drag drops the drag ({page.input_value('#psi-src')!r})")
+    # A sprite with frames: frame 1 is painted, its size kept (the others are the same size),
+    # the other frames and the key's characters they use untouched; no Replace from a picture.
+    framed = "sprite w[2] {\n  key . 0, R #e24, B #24e\n  .R.\n  R.R\n\n  B.B\n  .B.\n}\ngray(w[t*2][px, py])"
+    page.fill("#psi-src", framed)
+    page.wait_for_timeout(400)
+    caret_at(page, framed.index("key") + 1)
+    check(blk.is_visible() and blk.inner_text() == "Edit the picture", "frames: the caret in a sprite with frames shows Edit the picture")
+    blk.click()
+    page.wait_for_selector("#psi-pic-ed", timeout=5000)
+    offs = [page.is_disabled(f"#psi-pic-{b}") for b in ("c\\+", "c-", "r\\+", "r-")]
+    check(page.inner_text("#psi-pic-size") == "3 × 2, frame 1 of 2" and all(offs),
+          f"frames: frame 1 of 2, its size buttons off ({page.inner_text('#psi-pic-size')}, {offs})")
+    check(page.locator("#psi-pic-imp").count() == 0 and page.locator("#psi-pic-frames").is_visible(),
+          "frames: no Replace from a picture, and a line saying why")
+    page.click("#psi-pic-ed .psi-keys button[data-ch='R']")
+    x, y = pic_cell(page, 1, 1)
+    page.mouse.click(x, y)
+    page.wait_for_timeout(400)
+    painted = page.input_value("#psi-src")
+    check(painted == framed.replace("  R.R\n", "  RRR\n") and page.get_attribute("#psi-ed", "data-err") is None,
+          f"frames: a cell painted rewrites frame 1's row, frame 2 untouched ({painted!r})")
+    page.evaluate("() => { const k = document.querySelector('#psi-pic-add'); k.value = '#00ff00'; k.dispatchEvent(new Event('change')); }")
+    page.wait_for_timeout(400)
+    keyed = page.input_value("#psi-src")
+    check(keyed == painted.replace("B #24e", "B #24e, A #00ff00") and page.get_attribute("#psi-ed", "data-err") is None,
+          f"frames: a key colour goes in, B (frame 2's) kept ({keyed!r})")
+    page.keyboard.press("Escape")
+    # A character in frame 2 that isn't in the key: no editor (it couldn't write that frame back).
+    bad = framed.replace("  .B.\n", "  .Z.\n")
+    page.fill("#psi-src", bad)
+    page.wait_for_timeout(400)
+    caret_at(page, bad.index("key") + 1)
+    check(page.locator("#psi-blk").is_hidden(), "frames: a character in frame 2 that isn't in the key: no picture editor")
     # An unclosed sprite (its `}` missing): its rows would run into the code after it, so no editor.
     page.fill("#psi-src", "sprite s {\n  key . 0, X 1\n  .X.\ndraw {\n  dot(1, 1)\n}\ngray(0)")
     page.wait_for_timeout(400)
@@ -8827,7 +8860,7 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
     enc = page.evaluate("(s) => import('./js/psishow.js').then(m => m.fpath({src: s, a: 0.5}))", src)
     psb = enc[len("@formula?psb="):-len("&a=0.5")] if enc.startswith("@formula?psb=") and enc.endswith("&a=0.5") else ""
     raw = base64.urlsafe_b64decode(psb + "=" * (-len(psb) % 4)) if psb else b""
-    check(raw[:4] == b"PSB\x03" and raw[6:6 + raw[5]].decode() == "Ü", f"formulas panel: the formula's path as the device reads it ({enc[:60]})")
+    check(raw[:4] == b"PSB\x04" and raw[6:6 + raw[5]].decode() == "Ü", f"formulas panel: the formula's path as the device reads it ({enc[:60]})")
     clear_toasts(page)
     page.click("#psi-show")
     t = last_toast(page, "ok")
@@ -9171,7 +9204,7 @@ def looks_checks(browser, base: str, errors: list[str]) -> None:
           and t.startswith("“Matrix glow” is the panel’s look now") and (st.get("formula_look") or {}).get("source") == "setting",
           f"looks: Set as the panel’s look saves it on the panel and names its file ('{t}'; {c5['look_formula']!r})")
     compiled = urllib.request.urlopen(base + "/formulas/matrix-glow.psb", timeout=30).read() if saved else b""
-    check(compiled[:4] == b"PSB\x03", "looks: the saved Formula's compiled file is beside it")
+    check(compiled[:4] == b"PSB\x04", "looks: the saved Formula's compiled file is beside it")
     # Off: the line goes.
     page.click("#psi-set-btn")
     page.wait_for_selector("#psi-set #psi-set-look", timeout=10000)

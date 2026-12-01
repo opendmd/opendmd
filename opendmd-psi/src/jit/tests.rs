@@ -1389,6 +1389,39 @@ fn inline_table_and_sprite_reads_draw_as_the_vm() {
     }
 }
 
+/// A sprite's frames read through the kernel's inline sprite read as the
+/// VM reads them: frames of 1, 2, 3 and 64 (one row each), the frame index
+/// negative, fractional, ±32767, per frame, row and pixel, and rows −1 and
+/// `h` (outside the frame: 0, never the next frame's).
+#[test]
+fn sprite_frames_read_as_the_vm() {
+    let mut r: u64 = 0x0f4a_3e5d_9c21_7b11;
+    let mut next = |n: usize| {
+        r ^= r >> 12;
+        r ^= r << 25;
+        r ^= r >> 27;
+        (r.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+    };
+    for (n, fh) in [(1usize, 3usize), (2, 2), (3, 4), (64, 1)] {
+        let rows: Vec<String> = (0..n * fh).map(|_| (0..5).map(|_| b".XYZ"[next(4)] as char).collect()).collect();
+        let decl = format!("sprite w[{n}] {{\nkey . 0, X 1, Y 0.5, Z 0.25\n{}\n}}\n", rows.join("\n"));
+        for f in ["-1", "-0.5", "2.7", "32767", "-32767", "t*7.3", "y*9 - 3", "x*130 - 60", "py*0.6 + px"] {
+            for v in [format!("py % {}", fh + 2), "py*0 - 1".to_string(), format!("py*0 + {fh}"), "y * 3.7 - 0.5".to_string()] {
+                let src = format!("{decl}gray(w[{f}][px % 6, {v}] * 0.6 + (x * 0.7) * (y * 0.3))");
+                let p = compile(&src).unwrap_or_else(|e| panic!("{src}: {}", e.render(&src)));
+                let low = lower(&p).unwrap_or_else(|e| panic!("{src}: {e}"));
+                for ms in [0, 1300] {
+                    let mut inputs = golden::inputs(ms);
+                    inputs.set_ms(&p, u64::from(ms));
+                    let want = vm_frame(&p, &inputs, None, PLAIN);
+                    let (got, _) = kernel_frame(&p, &low, &inputs, None, PLAIN);
+                    assert!(first_diff(&got, &want).is_none(), "{src} at {ms} ms: {:?}", first_diff(&got, &want));
+                }
+            }
+        }
+    }
+}
+
 /// `div_s` (a lane divided by a scalar, language review A1) through the
 /// kernel's every form against the VM's `fixed::DivBy`: a shift, a magic
 /// number, a constant 0, a constant with neither, and a frame's or a row's

@@ -604,7 +604,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: 722,
         title: "`spr` of something that is not a sprite",
-        sentence: "`spr` draws a sprite: `spr(name, x, y)`, its name a `sprite name { … }`'s",
+        sentence: "`spr` draws a sprite: `spr(name, x, y)` (or `spr(name[f], x, y)`), its name a `sprite name { … }`'s",
         fix: "Name a sprite block, as `spr(ship, x, y)`.",
         matches: &["`spr` draws a sprite"],
     },
@@ -642,6 +642,13 @@ pub const ERRORS: &[ErrorDoc] = &[
         sentence: "…: expected `)` here",
         fix: "Close the call after its colour (and, for `print`, its font and digits).",
         matches: &["expected `)` here"],
+    },
+    ErrorDoc {
+        code: 728,
+        title: "`spr` of a sprite with frames, without one",
+        sentence: "`…` has … frame(s): say which, `spr(…[f], x, y)`",
+        fix: "Say which frame to draw: `spr(walk[t*8], x, y)` (the frame is floored and wraps round).",
+        matches: &[": say which, `spr("],
     },
     ErrorDoc {
         code: 740,
@@ -849,8 +856,8 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: 916,
         title: "a sprite with no rows or too many",
-        sentence: "a sprite has 1 to 32 rows of characters, after its key",
-        fix: "Use 1 to 32 rows.",
+        sentence: "a sprite has 1 to 32 rows of characters (a frame, when it has frames), after its key",
+        fix: "Use 1 to 32 rows (in each frame, for a sprite with frames).",
         matches: &["a sprite has 1 to 32 rows"],
     },
     ErrorDoc {
@@ -1230,6 +1237,41 @@ pub const ERRORS: &[ErrorDoc] = &[
         sentence: "a formula can read … built-in inputs at most (each `since` and `was` one more) — this one reads …",
         fix: "Read fewer built-in inputs, or fewer `since` and `was` of them.",
         matches: &["built-in inputs at most"],
+    },
+    ErrorDoc {
+        code: 978,
+        title: "a sprite's frame count out of range",
+        sentence: "a sprite's frame count is a whole number from 1 to 64: `sprite walk[4] {`",
+        fix: "Write how many frames the sprite has, a whole number from 1 to 64.",
+        matches: &["a sprite's frame count is a whole number"],
+    },
+    ErrorDoc {
+        code: 979,
+        title: "rows that do not split into the frames",
+        sentence: "`…[…]` has … rows: … frames need a number of rows that divides by …",
+        fix: "Give every frame the same number of rows: 3 frames of 7 rows are 21 rows.",
+        matches: &["frames need a number of rows that divides by"],
+    },
+    ErrorDoc {
+        code: 980,
+        title: "a frame too tall",
+        sentence: "each frame of `…` has … rows: a frame has 32 at most",
+        fix: "Use frames of 32 rows at most, or more frames.",
+        matches: &["rows: a frame has 32 at most"],
+    },
+    ErrorDoc {
+        code: 981,
+        title: "a sprite with frames read without one",
+        sentence: "`…` has … frame(s): read one as `…[f][u, v]`",
+        fix: "Say which frame first: `walk[f][u, v]`.",
+        matches: &[": read one as `"],
+    },
+    ErrorDoc {
+        code: 982,
+        title: "a frame of a sprite without frames",
+        sentence: "`…` has no frames: write `…[u, v]`, or declare `sprite …[n] {`",
+        fix: "Read it as `s[u, v]` and draw it as `spr(s, x, y)`, or give it frames: `sprite s[3] {` and three frames of rows.",
+        matches: &["has no frames: write `"],
     },
 ];
 

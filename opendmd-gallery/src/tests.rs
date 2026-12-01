@@ -202,19 +202,20 @@ fn size_compile_and_cost() {
     let over = format!("{GOOD}{}", "-- padding padding\n".repeat(1800));
     assert!(over.len() > opendmd_psi::MAX_SOURCE && over.len() < MAX_FILE);
     assert!(has(&problems("x", &over), "too long"), "{:?}", problems("x", &over));
-    // Over 4,500 B compiled: its length, the limit and what to cut.
-    assert!(too_long_prepared(MAX_PSB).is_none());
-    let long = too_long_prepared(5120).unwrap();
-    assert!(long.contains("5120 bytes once prepared, 4500 at most") && long.contains("comments and spaces cost nothing"));
+    // Over 8,192 B compiled (the panel's file limit): its length, the limit
+    // and what to cut; 4,863 (once over the link-era 4,500) taken.
+    assert!(too_long_prepared(MAX_PSB).is_none() && too_long_prepared(4863).is_none());
+    let long = too_long_prepared(9000).unwrap();
+    assert!(long.contains("9000 bytes once prepared, 8192 at most") && long.contains("comments and spaces cost nothing"));
     // A real one (P0's caps made it possible: 512 steps, a 256-number table,
     // palettes in a store, 120 paint colours; 4,863 B compiled, 7.7 KB of
-    // source): refused for its length. The JIT draws it in 9.4 ms (the
-    // tier, under MAX_US) where the VM would take 53: the gallery's gate
-    // counts the tier, but the panel's refusal counts the VM's, so it is
-    // refused for that too.
+    // source): its length is fine now (under 8,192). The JIT draws it in
+    // 9.4 ms (the tier, under MAX_US) where the VM would take 53: the
+    // gallery's gate counts the tier, but the panel's refusal counts the
+    // VM's, so it is refused for that.
     let over = include_str!("../../tools/fixtures/gallery-over-4500.psi");
     let ps = problems("x", over);
-    assert!(ps.len() == 2 && has(&ps, "4863 bytes once prepared, 4500 at most") && has(&ps, "the panel refuses the formula: about 53"), "{ps:?}");
+    assert!(ps.len() == 1 && has(&ps, "the panel refuses the formula: about 53"), "{ps:?}");
     let src = over.split_once("name ").map(|(_, r)| format!("name {r}")).unwrap();
     let p = compile(&src).unwrap();
     assert!(p.jit_takes() && p.tier_us(false) <= MAX_US && p.esp32_us_still() > MAX_US);

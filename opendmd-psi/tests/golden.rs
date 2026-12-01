@@ -2719,3 +2719,25 @@ fn scenes_draw_what_they_stand_for() {
         }
     }
 }
+
+/// Rift patrol (the gallery's) drawn with its sprites' frames (`boom[3]`,
+/// `foe[2]`) gives the frames it gave as twelve sprites and an if-chain:
+/// these hashes are the old source's, at both lane widths.
+#[test]
+fn rift_patrol_with_frames_draws_as_before() {
+    let src = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../opendmd-web/formulas/rift-patrol.psi"));
+    assert!(src.contains("sprite boom[3]") && src.contains("sprite foe[2]"), "converted");
+    let p = compile(src).unwrap_or_else(|e| panic!("{}", e.render(src)));
+    for (ms, want) in [
+        (0u32, 0x6a857b236cdded93u64),
+        (1_500, 0x56e00b48797cac97),
+        (7_300, 0x81a09801d730a57f),
+        (31_000, 0xf5aa61b337a30b66),
+        (123_456, 0x19adf2764c931e55),
+        (299_000, 0x86168aebd77c3f22),
+    ] {
+        let a = frame_ink::<128>(&p, ms, None);
+        assert!(a == frame_ink::<64>(&p, ms, None), "{ms} ms: lane widths differ");
+        assert_eq!(fnv(&a), want, "{ms} ms: not the frame it drew before frames");
+    }
+}
