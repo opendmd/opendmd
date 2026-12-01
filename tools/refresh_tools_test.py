@@ -187,6 +187,15 @@ def stage1_criteria():
     ]:
         lines = sw.stage1_checks(run(r125, r250), base)
         check(any(not ok for ok, _ in lines), f"red: stage 1 criteria fail when {what}")
+    # Held 2 at 250 Hz by hitches: counted from the play's start (the
+    # settle's hold holds the measured minute), not only in the window.
+    held = row(125.0, holds={2: 58}, late_holds=0, late_holds_play=1)
+    lines = sw.stage1_checks(run(dict(base125), good250 | {"f1.6-smooth": held}), base)
+    check(all(ok for ok, l in lines if "250 Hz f1.6-smooth" in l and "fps" in l),
+          "blue: f1.6 held 2 by a hitch hold taken in the settle passes")
+    unheld = row(125.0, holds={2: 58}, late_holds=0, late_holds_play=0)
+    lines = sw.stage1_checks(run(dict(base125), good250 | {"f1.6-smooth": unheld}), base)
+    check(any(not ok for ok, l in lines if "250 Hz f1.6-smooth" in l), "red: f1.6 held 2 with no hitch hold fails")
     # The hold over a play's first 5 s, from the settle's reads.
     early = [(0.2, None, "being checked"), (0.7, 1, "trial"), (1.2, 2, "being checked in play (the VM's frames)"),
              (4.9, 2, "in-play"), (5.4, 1, "won")]

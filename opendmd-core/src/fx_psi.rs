@@ -1824,7 +1824,7 @@ impl PsiFx {
                 let mut tell = |p: usize, out: &[u8], a: u32, b: u32| {
                     const HALF: usize = psi::H / 2;
                     if p == psi::BEAM_START {
-                        if (h.start)(est, frames) {
+                        if (h.start)(est_frame, frames) {
                             pair = h.pair_lags;
                         }
                         return;

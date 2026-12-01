@@ -277,7 +277,7 @@ def early(dev, settle):
     while (t := time.monotonic() - t0) < settle:
         try:
             f = ((dev.status().get("now_playing") or {}).get("formula") or {})
-            out.append((round(t, 1), f.get("refreshes"), (f.get("jit") or {}).get("why")))
+            out.append((round(t, 1), f.get("refreshes"), (f.get("jit") or {}).get("why"), f.get("late_holds")))
         except Exception:  # noqa: BLE001 (a missed read: the next one)
             pass
         time.sleep(max(0.0, min(0.5, settle - (time.monotonic() - t0))))
@@ -296,13 +296,18 @@ def measure(dev, path, seconds, settle, play=True):
     d["gauge"] = gauges(r)
     d["gif_rates"] = gif_rates(r)
     d["early"] = first
+    # The late holds since the play began (the settle's too: a hold taken
+    # in a play's first seconds holds the minute measured).
+    at0 = next((e[3] for e in first if isinstance(e[3], int)), None)
+    end = r.samples[-1][1].get("f_late_holds")
+    d["late_holds_play"] = end - at0 if isinstance(end, int) and at0 is not None else None
     return d
 
 
 def early_holds(early, upto):
     """{refreshes: reads} over `early`'s first `upto` s (None: none read)."""
     hist = {}
-    for t, refr, _ in early:
+    for t, refr, *_ in early:
         if t <= upto and refr is not None:
             hist[refr] = hist.get(refr, 0) + 1
     return dict(sorted(hist.items())) or None
@@ -352,6 +357,7 @@ def metrics(d, slot_us):
                     if fr and d.get("f_renders") else None),
         "steps": d.get("f_steps", 0) if g["stage1"] else None,
         "late_holds": d.get("f_late_holds", 0) if g["stage1"] else None,
+        "late_holds_play": d.get("late_holds_play") if g["stage1"] else None,
         "pre_us_mean": round(d.get("pre_us", 0) / d["pre_n"]) if d.get("pre_n") else None,
         "pre_spikes": d.get("pre_spikes", 0),
         "pre_loop_spikes": d.get("pre_loop_spikes", 0), "pre_frame_spikes": d.get("pre_frame_spikes", 0),
@@ -482,7 +488,7 @@ def table(rate, res):
             m.get("unsplit"), m.get("steps"), m.get("mode_flips"), m.get("iv_std"), m.get("iv_max"),
             m["write_per_pair_us"], m["frame_us"], m["first_us"], m["last_us"], m["refreshes"], m["misses"],
             m["wake_late"], m["heap_free_min"])))
-        extra = {k: m[k] for k in ("causes", "late_ms", "split_counters", "holds", "late_holds", "pre_us_mean",
+        extra = {k: m[k] for k in ("causes", "late_ms", "split_counters", "holds", "late_holds", "late_holds_play", "pre_us_mean",
                                    "pre_spikes", "pre_loop_spikes", "pre_frame_spikes", "hook_us", "draw_us",
                                    "jit_trial", "jit_play", "jit_why", "kernel", "holds_5s", "hold_end") if m.get(k)}
         if m.get("lag_hi") is not None:
@@ -627,13 +633,15 @@ def stage1_checks(results, baseline=None):
             if (label.endswith("-50") and want is not None and slow_row and slow_row.get("fps") is not None
                     and slow_row["fps"] < want):
                 want = None
-            hitch_held = (label == "f1.6-smooth" and main_hold(a) == 2 and a["fps"] >= 122
-                          and (a.get("late_holds") or 0) >= 1)
+            # (Counted from the play's start: a hold taken in its first
+            # seconds, the settle, holds the minute measured.)
+            held_by = max(a.get("late_holds") or 0, a.get("late_holds_play") or 0)
+            hitch_held = (label == "f1.6-smooth" and main_hold(a) == 2 and a["fps"] >= 122 and held_by >= 1)
             if want is not None:
                 pred = predicted(250, label)
                 if hitch_held:
                     chk(True, f"250 Hz {label}: {a['fps']} fps, held every 2nd refresh by its hitches (late_holds "
-                        f"{a['late_holds']}: every refresh was not clean)")
+                        f"{held_by} since the play began: every refresh was not clean)")
                 else:
                     chk(a["fps"] >= want, f"250 Hz {label}: {a['fps']} fps (at least {want}, or held 2 at 122 by its "
                         f"hitches; stage 1 predicts {pred})")
