@@ -72,7 +72,7 @@ const DRAW = [
   ['circ(x, y, r, c) circfill(…)', 'paint a circle, or a filled one'],
   ['trifill(x0, y0, x1, y1, x2, y2, c)', 'paint a filled triangle'],
   ['print("TEXT", x, y, c)', 'paint text in the panel\'s font (add small); or a number: print(minute, x, y, c, small, 2) with at least 2 digits'],
-  ['spr(s, x, y, flip)', 'paint sprite s with its top left at x, y, in its key\'s colours (key . 0, R #f00); flip 1 across, 2 down, 3 both'],
+  ['spr(s, x, y, flip)', 'paint sprite s with its top left at x, y, in its key\'s colours (key . 0, R #f00); flip 1 across, 2 down, 3 both. A sprite with frames: spr(walk[f], x, y), frame f floored and wrapping round'],
   ['pal(fire, v), gray(v)', 'colours to paint with besides #…: a palette\'s or a gray, v 0 to 1'],
   ['if c { … } else { … }', 'inside draw: only when c is not 0', 'if  {\n  \n}'],
   ['ink', 'what draw put at the pixel, 0 to 1: pal(ice, ink), #40c0ff * ink'],
@@ -80,7 +80,9 @@ const DRAW = [
   ['table T = 1, -2, 0.5', 'numbers, 256 a table and 1024 in all (tables and sprites)', 'table T = '],
   ['T[k]', 'number k of table T, from 0 (0 outside it)'],
   ['sprite s { … }', 'a small picture in characters. First the key, key . 0, X 1, gives each character the number it reads as (up to 16); then rows up to 64 wide and 32 tall', 'sprite s {\n  key . 0, X 1\n  .X.\n}\n'],
-  ['s[u, v]', 'sprite s at column u, row v from its top left: its key’s number (0 outside)']
+  ['s[u, v]', 'sprite s at column u, row v from its top left: its key’s number (0 outside)'],
+  ['sprite walk[3] { … }', 'a sprite of 3 frames (1 to 64): one key, then each frame\'s rows in turn, all the same size (a frame up to 64 wide and 32 tall)', 'sprite walk[2] {\n  key . 0, X 1\n  .X.\n\n  X.X\n}\n'],
+  ['walk[f][u, v]', 'frame f of sprite walk at column u, row v (0 outside the frame); f is floored and wraps round, so walk[t*8] cycles']
 ];
 const COLS = [
   ['hsv(hue, sat, val)', 'colour: hue in turns, 0 to 1 each'],
@@ -203,10 +205,10 @@ const NAMES = [
   ['sprite', 76],
   ['palette', 50],
   ['rate', 43],
-  ['name', 78],
-  ['about', 79],
-  ['control', 80],
-  ['look', 82],
+  ['name', 80],
+  ['about', 81],
+  ['control', 82],
+  ['look', 84],
   ['fire', 49],
   ['ice', 49],
   ['ocean', 49],
@@ -216,7 +218,7 @@ const NAMES = [
   ['over', 42],
   ['add', 42],
   ['multiply', 42],
-  ['screen', 82],
+  ['screen', 84],
   ['normal', -1],
   ['small', 33],
   ['bold', 33]
@@ -236,7 +238,7 @@ function own(s) {
   all(/^[ \t]*control[ \t]+([A-Za-z_]\w*)/gm, (m) => add(m[1], 'a control'));
   all(/\bfor[ \t]+([A-Za-z_]\w*)[ \t]*</g, (m) => add(m[1], 'a loop’s count'));
   all(/^[ \t]*table[ \t]+([A-Za-z_]\w*)/gm, (m) => add(m[1], 'your table', m[1] + '[k]'));
-  all(/^[ \t]*sprite[ \t]+([A-Za-z_]\w*)/gm, (m) => add(m[1], 'your sprite', m[1] + '[u, v]'));
+  all(/^[ \t]*sprite[ \t]+([A-Za-z_]\w*)([ \t]*\[)?/gm, (m) => add(m[1], m[2] ? 'your sprite with frames' : 'your sprite', m[1] + (m[2] ? '[f][u, v]' : '[u, v]')));
   all(/^[ \t]*palette[ \t]+([A-Za-z_]\w*)[ \t]*=([^\n]*(?:,[ \t]*\n[^\n]*)*)/gm, (m) => {
     add(m[1], 'your palette');
     for (const e of [...[...m[2].matchAll(/([A-Za-z_]\w*)[ \t]+#/g)].map((e) => e[1]), 'step', 'n']) add(`${m[1]}.${e}`, `palette ${m[1]}’s ${e}`);

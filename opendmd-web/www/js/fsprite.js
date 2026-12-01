@@ -27,20 +27,25 @@ export const as = (v, w) => { const x = w?.length == 4 && /^#(.)\1(.)\2(.)\3$/.t
 // block), key {s, e, le, ents [{ch, v}]}, rows [{s, e, le, t}] (the text of
 // each, its line's end), ind, ok}; `ok` only with a key, at most 32 rows of
 // at most 64 of its characters (else not this editor's: the compiler says
-// what is wrong).
+// what is wrong). A sprite with frames (`sprite walk[3] {`): `frames`, and
+// `rows` frame 0's only (the editor opens frame 0; it keeps the size, so the
+// other frames stay as they are).
 export function sprites(s) {
   const out = [];
-  for (const b of s.matchAll(/^([ \t]*)sprite[ \t]+(\w+)[ \t]*\{[^\n]*\n([\s\S]*?)^[ \t]*\}[ \t]*(?:(?:--|\/\/)[^\n]*)?$/gm)) {
-    const o = { k: 's', name: b[2], s: b.index, e: b.index + b[0].length, key: null, rows: [] };
+  for (const b of s.matchAll(/^([ \t]*)sprite[ \t]+(\w+)(?:[ \t]*\[[ \t]*(\d+)[ \t]*\])?[ \t]*\{[^\n]*\n([\s\S]*?)^[ \t]*\}[ \t]*(?:(?:--|\/\/)[^\n]*)?$/gm)) {
+    const o = { k: 's', name: b[2], s: b.index, e: b.index + b[0].length, key: null, rows: [], frames: b[3] ? +b[3] : 0 };
     let at = b.index + b[0].indexOf('\n') + 1;
-    for (const line of b[3].split('\n').slice(0, -1)) {
+    for (const line of b[4].split('\n').slice(0, -1)) {
       const r = code(line).trim(), a = at + line.indexOf(r), le = at + line.length;
       if (/^key\s/.test(r)) o.key = { s: a, e: a + r.length, le, ents: r.slice(4).split(',').map((x) => x.trim().match(/^(\S)\s+(\S+)$/)).filter(Boolean).map((m) => ({ ch: m[1], v: m[2] })) };
       else if (r) o.rows.push({ s: a, e: a + r.length, le, t: r });
       at += line.length + 1;
     }
     const ks = new Set(o.key?.ents.map((k) => k.ch));
-    o.ok = !!o.key && o.rows.length <= 32 && o.rows.every((r) => r.t.length <= 64 && [...r.t].every((c) => ks.has(c)));
+    const nf = Math.max(1, o.frames);
+    const whole = o.rows.length % nf === 0;
+    if (nf > 1) o.rows = o.rows.slice(0, o.rows.length / nf | 0);
+    o.ok = !!o.key && whole && o.frames <= 64 && o.rows.length <= 32 && o.rows.every((r) => r.t.length <= 64 && [...r.t].every((c) => ks.has(c)));
     o.ind = o.rows[0] ? s.slice(s.lastIndexOf('\n', o.rows[0].s - 1) + 1, o.rows[0].s) : b[1] + '  ';
     out.push(o);
   }
@@ -228,9 +233,11 @@ export function blocks(kit) {
       cv.style.width = `${W * cs}px`; cv.style.height = `${H * cs}px`;
       g.scale(d, d);
       for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) px(g, u, v);
-      size.textContent = `${W} × ${H}`;
       cv.setAttribute('aria-label', `The picture, ${W} by ${H}`);
-      for (const [b, n] of [[addC, W >= 64], [delC, W <= 1], [addR, H >= 32], [delR, H <= 1]]) b.disabled = n;
+      // (A sprite with frames keeps its size: its other frames are the same.)
+      const fixed = o.frames > 1;
+      for (const [b, n] of [[addC, fixed || W >= 64], [delC, fixed || W <= 1], [addR, fixed || H >= 32], [delR, fixed || H <= 1]]) b.disabled = n;
+      size.textContent = fixed ? `${W} × ${H}, frame 1 of ${o.frames}` : `${W} × ${H}`;
     }
     function swatches() {
       clear(keys, o.key.ents.map((k) => h('button' + (map[k.ch] ? '' : '.psi-chk'), { type: 'button', 'data-ch': k.ch, 'aria-pressed': String(k.ch === pick), title: map[k.ch] ? `${k.ch}: ${k.v}` : `${k.ch}: see-through`,
@@ -247,7 +254,7 @@ export function blocks(kit) {
     }
     // Rows and columns: added (see-through, or the key's first) or taken away, at the bottom and the right.
     const resize = (dw, dh) => {
-      if (!read()) return;
+      if (!read() || o.frames > 1) return;
       let r = rows.map((x) => (dw > 0 ? x + empty : dw < 0 ? x.slice(0, -1) : x));
       if (dh > 0) r.push(empty.repeat(r[0].length)); else if (dh < 0) r = r.slice(0, -1);
       land(spriteText(ta.value, o, r));

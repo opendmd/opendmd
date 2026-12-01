@@ -125,7 +125,7 @@ the editor.
 | `circ(x, y, r, c) circfill(…)` | paint a circle, or a filled one | <code class="psi-ex">loop 4; draw { circfill(64 + 40&#42;sin(t/4), 16, 9, &#35;f80); circ(64, 16, 14, &#35;0ff) }</code> |
 | `trifill(x0, y0, x1, y1, x2, y2, c)` | paint a filled triangle | <code class="psi-ex">draw { trifill(40, 28, 64, 4, 88, 28, &#35;0c4) }</code> |
 | `print("TEXT", x, y, c)` | paint text in the panel's font (add small); or a number: print(minute, x, y, c, small, 2) with at least 2 digits | <code class="psi-ex">draw { print("HELLO", 4, 4, &#35;ff0); print(minute, 90, 20, &#35;0ff, small, 2) }</code> |
-| `spr(s, x, y, flip)` | paint sprite s with its top left at x, y, in its key's colours (key . 0, R #f00); flip 1 across, 2 down, 3 both | <code class="psi-ex">sprite heart {<br>  key . 0, R &#35;e24<br>  .R.R.<br>  RRRRR<br>  .RRR.<br>  ..R..<br>}<br>draw { spr(heart, 60, 12); spr(heart, 70, 12, 2) }</code> |
+| `spr(s, x, y, flip)` | paint sprite s with its top left at x, y, in its key's colours (key . 0, R #f00); flip 1 across, 2 down, 3 both. A sprite with frames: spr(walk[f], x, y), frame f floored and wrapping round | <code class="psi-ex">sprite heart {<br>  key . 0, R &#35;e24<br>  .R.R.<br>  RRRRR<br>  .RRR.<br>  ..R..<br>}<br>draw { spr(heart, 60, 12); spr(heart, 70, 12, 2) }</code> |
 | `pal(fire, v), gray(v)` | colours to paint with besides #…: a palette's or a gray, v 0 to 1 | <code class="psi-ex">draw { for k &lt; 16 { rectfill(k&#42;8, 0, k&#42;8 + 7, 31, pal(fire, k/15)) } }</code> |
 | `if c { … } else { … }` | inside draw: only when c is not 0 | <code class="psi-ex">draw { for k &lt; 16 { if k % 2 == 0 { rectfill(k&#42;8, 4, k&#42;8 + 6, 27, &#35;f80) } else { circfill(k&#42;8 + 3, 16, 3, &#35;0ff) } } }</code> |
 | `ink` | what draw put at the pixel, 0 to 1: pal(ice, ink), #40c0ff * ink | <code class="psi-ex">draw { line(0, 16, 127, 16) }; &#35;40c0ff &#42; ink</code> |
@@ -134,6 +134,8 @@ the editor.
 | `T[k]` | number k of table T, from 0 (0 outside it) | <code class="psi-ex">table hue = 0, 0.1, 0.3, 0.6; hsv(hue&#91;px % 4&#93;, 1, 1)</code> |
 | `sprite s { … }` | a small picture in characters. First the key, key . 0, X 1, gives each character the number it reads as (up to 16); then rows up to 64 wide and 32 tall | <code class="psi-ex">sprite s {<br>  key . 0, X 1<br>  .X.<br>  XXX<br>  .X.<br>}<br>gray(s&#91;floor(px/4) - 14, floor(py/4) - 2&#93;)</code> |
 | `s[u, v]` | sprite s at column u, row v from its top left: its key’s number (0 outside) | <code class="psi-ex">sprite heart {<br>  key . 0, X 1<br>  .X.X.<br>  XXXXX<br>  .XXX.<br>  ..X..<br>}<br>rgb(1, 0.2, 0.3) &#42; heart&#91;px % 6, py % 5&#93;</code> |
+| `sprite walk[3] { … }` | a sprite of 3 frames (1 to 64): one key, then each frame's rows in turn, all the same size (a frame up to 64 wide and 32 tall) | <code class="psi-ex">sprite blink&#91;2&#93; {<br>  key . 0, X 1<br>  XXX<br>  X.X<br>  XXX<br><br>  ...<br>  .X.<br>  ...<br>}<br>gray(blink&#91;t&#42;2&#93;&#91;px % 4, py % 4&#93;)</code> |
+| `walk[f][u, v]` | frame f of sprite walk at column u, row v (0 outside the frame); f is floored and wraps round, so walk[t*8] cycles | <code class="psi-ex">sprite ring&#91;3&#93; {<br>  key . 0, X 1<br>  .X.<br>  X.X<br>  .X.<br><br>  X.X<br>  ...<br>  X.X<br><br>  XXX<br>  X.X<br>  XXX<br>}<br>rgb(0.3, 1, 0.6) &#42; ring&#91;t&#42;3 + px/4&#93;&#91;px % 4, py % 4&#93;</code> |
 
 #### Colours
 
@@ -290,7 +292,10 @@ multiple of 4 (a run already there, alike, is used again). A sprite of `K`
 key characters (see-through ones counted), `w` wide and `h` tall takes
 1 + K + h × ⌈w / P⌉ numbers, P being 32 characters a number for a key of
 up to 2, 16 for up to 4 and 8 for up to 16: a 64 × 32 sprite takes 67,
-133 or 273. Each `#hex` colour in a key is one of the 127 paint colours
+133 or 273. A sprite of `n` frames takes 1 + K + n × h × ⌈w / P⌉, `h`
+a frame's rows and `K` the characters of the one key all its frames share
+(4 frames of 16 × 16 with 4 key characters: 69 numbers, where four
+sprites would take 96). Each `#hex` colour in a key is one of the 127 paint colours
 a formula has (a palette drawn with in `draw { }` takes 32).
 
 A formula's cost is an estimate, in milliseconds, of the time the panel
@@ -528,6 +533,11 @@ function instead. From 1.0.0:
 - A **sprite** starts with `sprite NAME {` on a line of its own, then a key
   line and rows of characters, and ends with `}` alone. Its rows are read
   as written, a line at a time.
+- A **sprite with frames** starts `sprite NAME[n] {` (`n` from 1 to 64):
+  one key, then the rows of frame 0, of frame 1, and so on, every frame the
+  same width and height. A blank line or a comment between frames is
+  allowed, not needed. It is drawn `spr(NAME[f], x, y)` and read
+  `NAME[f][u, v]`, and never without its frame (E728, E981).
 
 ### Grammar
 
@@ -578,7 +588,7 @@ sum       = term { ("+" | "-") term }
 term      = unary { ("*" | "/" | "%") unary }
 unary     = ("-" | "+") unary | atom
 atom      = NUMBER | CHAR | COLOUR | NAME | FUNC "(" args ")" | FN "(" args ")"
-          | TABLE "[" expr "]" | SPRITE "[" e "," e "]" | "(" expr ")"
+          | TABLE "[" expr "]" | SPRITE "[" e "," e "]" | FRAMES "[" e "]" "[" e "," e "]" | "(" expr ")"
 args      = e { "," e }                        -- digit/glyph: e "," e "," e [ "," FONT ]
                                                -- pick: e "," e { "," e }
 sep       = newline | ";"                      -- newlines inside ( ) and [ ] are spaces
@@ -678,8 +688,10 @@ Error codes are only ever added, and a retired code is not used again.
   `since`'s 32766 for a change and 32767 for never, `hour minute second`
   whole.
 - **Reads outside their range give 0**: `pick` past its choices, `T[k]`
-  past a table, `S[u, v]` outside a sprite, `digit` and `glyph` outside the
-  cell.
+  past a table, `S[u, v]` outside a sprite (and `S[f][u, v]` outside its
+  frame), `digit` and `glyph` outside the cell. A sprite's frame index is
+  the one that does not: it is floored and wraps round (floored modulo, so
+  `walk[-1]` is the last frame and `walk[t*8]` cycles).
 - **The draw stage**: ink keeps the brighter value, paint is painter's
   order over the colour line, `line` and `dot` with no ink draw 1, the caps
   skip the rest the same way on every panel.

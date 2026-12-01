@@ -1110,7 +1110,7 @@ function editor() {
   let SP = null;
   function blocks() {
     if (SP) return SP.caret?.();
-    if (/^[ \t]*(sprite[ \t]+\w+[ \t]*\{|palette[ \t]+\w+[ \t]*=)/m.test(ta.value)) SP = import('./fsprite.js').then((m) => { SP = m.blocks({ ta, put, peek, measure, row, picture: pick }); SP.caret(); }, () => { SP = null; });
+    if (/^[ \t]*(sprite[ \t]+\w+(?:[ \t]*\[[^\]\n]*\])?[ \t]*\{|palette[ \t]+\w+[ \t]*=)/m.test(ta.value)) SP = import('./fsprite.js').then((m) => { SP = m.blocks({ ta, put, peek, measure, row, picture: pick }); SP.caret(); }, () => { SP = null; });
   }
   ta.addEventListener('blur', away);
   // Back in the text: the pick so far goes in as one undo step.

@@ -306,7 +306,7 @@ pub mod cheat {
         ("circ(x, y, r, c) circfill(…)", "paint a circle, or a filled one", ""),
         ("trifill(x0, y0, x1, y1, x2, y2, c)", "paint a filled triangle", ""),
         ("print(\"TEXT\", x, y, c)", "paint text in the panel's font (add small); or a number: print(minute, x, y, c, small, 2) with at least 2 digits", ""),
-        ("spr(s, x, y, flip)", "paint sprite s with its top left at x, y, in its key's colours (key . 0, R #f00); flip 1 across, 2 down, 3 both", ""),
+        ("spr(s, x, y, flip)", "paint sprite s with its top left at x, y, in its key's colours (key . 0, R #f00); flip 1 across, 2 down, 3 both. A sprite with frames: spr(walk[f], x, y), frame f floored and wrapping round", ""),
         ("pal(fire, v), gray(v)", "colours to paint with besides #…: a palette's or a gray, v 0 to 1", ""),
         ("if c { … } else { … }", "inside draw: only when c is not 0", "if  {\n  \n}"),
         ("ink", "what draw put at the pixel, 0 to 1: pal(ice, ink), #40c0ff * ink", ""),
@@ -315,6 +315,8 @@ pub mod cheat {
         ("T[k]", "number k of table T, from 0 (0 outside it)", ""),
         ("sprite s { … }", "a small picture in characters. First the key, key . 0, X 1, gives each character the number it reads as (up to 16); then rows up to 64 wide and 32 tall", "sprite s {\n  key . 0, X 1\n  .X.\n}\n"),
         ("s[u, v]", "sprite s at column u, row v from its top left: its key’s number (0 outside)", ""),
+        ("sprite walk[3] { … }", "a sprite of 3 frames (1 to 64): one key, then each frame's rows in turn, all the same size (a frame up to 64 wide and 32 tall)", "sprite walk[2] {\n  key . 0, X 1\n  .X.\n\n  X.X\n}\n"),
+        ("walk[f][u, v]", "frame f of sprite walk at column u, row v (0 outside the frame); f is floored and wraps round, so walk[t*8] cycles", ""),
     ];
 
     pub const COLS: &[Row] = &[

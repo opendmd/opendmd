@@ -86,6 +86,8 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("T[k]", "table hue = 0, 0.1, 0.3, 0.6; hsv(hue[px % 4], 1, 1)"),
     ("sprite s { … }", "sprite s {\n  key . 0, X 1\n  .X.\n  XXX\n  .X.\n}\ngray(s[floor(px/4) - 14, floor(py/4) - 2])"),
     ("s[u, v]", "sprite heart {\n  key . 0, X 1\n  .X.X.\n  XXXXX\n  .XXX.\n  ..X..\n}\nrgb(1, 0.2, 0.3) * heart[px % 6, py % 5]"),
+    ("sprite walk[3] { … }", "sprite blink[2] {\n  key . 0, X 1\n  XXX\n  X.X\n  XXX\n\n  ...\n  .X.\n  ...\n}\ngray(blink[t*2][px % 4, py % 4])"),
+    ("walk[f][u, v]", "sprite ring[3] {\n  key . 0, X 1\n  .X.\n  X.X\n  .X.\n\n  X.X\n  ...\n  X.X\n\n  XXX\n  X.X\n  XXX\n}\nrgb(0.3, 1, 0.6) * ring[t*3 + px/4][px % 4, py % 4]"),
     // Colours
     ("hsv(hue, sat, val)", "hsv(x, 1, y)"),
     ("rgb(r, g, b)", "rgb(x, y, 1 - x)"),
