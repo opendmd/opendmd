@@ -791,3 +791,41 @@ fn back_to_the_blit_soon_after_doubles_the_dwell() {
     assert_eq!(n, 2 * BLIT_DWELL, "back soon: twice as long");
     assert_eq!(r.stats.mode_flips.load(Relaxed), 4);
 }
+
+/// At the default timing, a frame whose rows keep up with the scan takes
+/// the code before fast refresh (`start_default`): the same plan, split,
+/// wait and record as the general path gives it, scan position by scan
+/// position, held 1, 2 or 4 refreshes; and the general path for slow rows.
+#[test]
+fn the_default_path_plans_as_the_general_one() {
+    for frames in [1u32, 2, 4] {
+        for (first, last) in [(90u32, 1_350u32), (230, 4_000), (480, 7_100), (60, 900)] {
+            for k in 0..64u64 {
+                let at = 3 * u64::from(C()) + k * u64::from(C()) / 64;
+                let (mut a, mut b) = (racer(true), racer(true));
+                for r in [&mut a, &mut b] {
+                    (r.first_us, r.last_us) = (first, last);
+                }
+                let (mut sa, mut sb) = (Sim::new(0, 7), Sim::new(0, 7));
+                (sa.t, sb.t) = (at, at);
+                let lags = a.start(&mut sa, last + PAIRS as u32 * 74, frames, 800);
+                assert!(!lags, "rows that keep up: no lags");
+                let now = sb.read_scan().unwrap();
+                let write = b.write_budget();
+                b.est_seen = mean(b.est_seen, last + PAIRS as u32 * 74);
+                b.slow_now = Lags::slow(b.row_us, first, last);
+                let slow = b.start_general(&mut sb, now, write, first, last, frames, 800);
+                assert!(!slow);
+                let (fa, fb) = (a.frame.unwrap(), b.frame.unwrap());
+                let what = format!("held {frames}, first {first}, last {last}, at {k}/64");
+                assert_eq!((fa.err, fa.waited, fa.beam.target(), fa.hitch, fa.slow), (fb.err, fb.waited, fb.beam.target(), fb.hitch, fb.slow), "{what}");
+                assert_eq!((a.mode(), sa.t), (b.mode(), sb.t), "{what}");
+            }
+        }
+    }
+    // Rows slower than the scan: the general path, their lags noted.
+    let mut r = racer(true);
+    (r.first_us, r.last_us) = (300, 300 + 16 * R());
+    let mut s = Sim::new(0, 7);
+    assert!(r.start(&mut s, 9_000, 2, 800), "slow rows: pair_lags");
+}

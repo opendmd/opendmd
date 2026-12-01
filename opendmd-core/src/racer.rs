@@ -542,12 +542,50 @@ impl Racer {
         let last = if self.last_us > 0 { self.last_us } else { est_us.max(PAIRS as u32 * write) };
         let first = if self.first_us > 0 { self.first_us } else { last / PAIRS as u32 };
         self.slow_now = Lags::slow(self.row_us, first, last);
+        // At the default timing, rows at least as fast as the scan: the
+        // code before fast refresh, apart, so the once-a-frame code a light
+        // Formula runs from flash is no more than it was (fast refresh 1 on
+        // the spare: f1.6's frame 2.8 % dearer at 125 Hz with the whole of
+        // this inline, its rows' planning cold in the flash cache each
+        // frame). The same plan as below (an even pace's lags), no hitch.
+        if !self.slow_now && !Pacing::new(self.row_us).fast() {
+            self.start_default(io, now, write, first, last, frames, pre_us);
+            return false;
+        }
+        self.start_general(io, now, write, first, last, frames, pre_us)
+    }
+
+    /// [`Racer::start`] at the default timing with rows at least as fast as
+    /// the scan: the plan before fast refresh ([`Beam::plan`]).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_default<I: RaceIo>(&mut self, io: &mut I, now: Reading, write: u32, first: u32, last: u32, frames: u32, pre_us: u32) {
+        let plan = Beam::plan(self.row_us, now, first, last, write, MARGIN_US, frames >= 2);
+        self.begin_frame(io, plan, frames, last, pre_us, false, false);
+    }
+
+    /// [`Racer::start`] at a fast refresh, or for rows slower than the
+    /// scan: the general window, hitches, moved frames.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_general<I: RaceIo>(&mut self, io: &mut I, now: Reading, write: u32, first: u32, last: u32, frames: u32, pre_us: u32) -> bool {
         // At a fast refresh a frame every refresh has a refresh to spare
         // too: a start past its window waits for the next refresh (shown a
         // refresh late, the frame before held one more) rather than writing
         // its first pairs under the scan.
         let fast = Pacing::new(self.row_us).fast();
         let plan = Beam::plan_lags(self.row_us, now, self.lags_for(first, last), write, MARGIN_US, frames >= 2 || fast);
+        let slow = self.slow_now || (fast && self.lags.is_none());
+        self.begin_frame(io, plan, frames, last, pre_us, fast, slow);
+        slow
+    }
+
+    /// The frame planned (`plan`): its split, its wait, its record. `fast`:
+    /// a fast refresh's (hitches, moved frames); `slow`: its pairs' lags
+    /// noted ([`Racer::pair_lags`]).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn begin_frame<I: RaceIo>(&mut self, io: &mut I, plan: crate::scan::BeamPlan, frames: u32, last: u32, pre_us: u32, fast: bool, slow: bool) {
         // The second pass only with room for it and the next frame's
         // start, steadily (`Hysteresis`), and never for a frame moved to
         // the next refresh (its start was late: the next one's may be too).
@@ -563,7 +601,7 @@ impl Racer {
         let catch_up = (plan.err.max(0) as u32).min(self.cycle() / 2) / 2 + behind;
         // A hitch at a fast refresh: the frame went up a refresh late, or the
         // loop came to it a quarter refresh or more behind its due time.
-        let hitch = Pacing::new(self.row_us).fast() && (plan.retarget || behind > self.cycle() / 4);
+        let hitch = fast && (plan.retarget || behind > self.cycle() / 4);
         let room = frames >= 2 && second_room(frames, last, pre_us, self.cycle());
         let now_room = second_room(frames, last, pre_us + catch_up, self.cycle());
         let on_time = plan.late_by == 0 && !plan.retarget && now_room;
@@ -620,12 +658,11 @@ impl Racer {
             first: 0,
             last: 0,
             hitch,
-            slow: self.slow_now || (Pacing::new(self.row_us).fast() && self.lags.is_none()),
+            slow,
             lag_lo: i32::MAX,
             lag_hi: i32::MIN,
             late: false,
         });
-        self.frame.as_ref().is_some_and(|f| f.slow)
     }
 
     /// The lags a frame whose first and last pairs are expected `first`
@@ -933,6 +970,39 @@ impl Racer {
         let Some(f) = self.frame.take() else {
             return (0, 0, false, false);
         };
+        // (At the default timing, rows at least as fast as the scan: the
+        // code before fast refresh, as `start`.)
+        if !f.slow && !Pacing::new(self.row_us).fast() {
+            return self.end_default(io, f);
+        }
+        self.end_general(io, f)
+    }
+
+    /// [`Racer::end`] for a frame [`Racer::start_default`] planned.
+    #[inline(never)]
+    fn end_default<I: RaceIo>(&mut self, io: &mut I, f: Frame) -> (i32, u32, bool, bool) {
+        if self.race.second_pass() {
+            self.pass = Some(f.beam);
+        }
+        if !self.race.bottoms.is_empty() {
+            self.kept_at = io.now_us();
+        }
+        self.raced = self.raced.saturating_add(1);
+        self.raced_since_blit = self.raced_since_blit.saturating_add(1);
+        if f.last > 0 {
+            self.first_us = mean(self.first_us, f.first);
+            self.last_us = mean(self.last_us, f.last);
+            self.stats.first_us.store(self.first_us, Relaxed);
+            self.stats.last_us.store(self.last_us, Relaxed);
+        }
+        self.stats.frames.fetch_add(1, Relaxed);
+        self.stats.late_frames.fetch_add(u32::from(f.late), Relaxed);
+        (f.err, f.waited, f.late, f.late)
+    }
+
+    /// [`Racer::end`] for a frame [`Racer::start_general`] planned.
+    #[inline(never)]
+    fn end_general<I: RaceIo>(&mut self, io: &mut I, f: Frame) -> (i32, u32, bool, bool) {
         // (The pass runs between frames: `pass_step`.)
         if self.race.second_pass() {
             self.pass = Some(f.beam);
