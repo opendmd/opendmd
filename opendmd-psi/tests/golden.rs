@@ -2725,9 +2725,9 @@ fn scenes_draw_what_they_stand_for() {
 /// these hashes are the old source's, at both lane widths.
 #[test]
 fn rift_patrol_with_frames_draws_as_before() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../opendmd-web/formulas/rift-patrol.psi")).unwrap();
+    let src = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../opendmd-web/formulas/rift-patrol.psi"));
     assert!(src.contains("sprite boom[3]") && src.contains("sprite foe[2]"), "converted");
-    let p = compile(&src).unwrap_or_else(|e| panic!("{}", e.render(&src)));
+    let p = compile(src).unwrap_or_else(|e| panic!("{}", e.render(src)));
     for (ms, want) in [
         (0u32, 0x6a857b236cdded93u64),
         (1_500, 0x56e00b48797cac97),
