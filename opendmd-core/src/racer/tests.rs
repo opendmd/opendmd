@@ -643,3 +643,37 @@ fn slow_rows_race_behind_the_scan_even_or_uneven() {
         }
     }
 }
+
+/// At a fast refresh a raced frame held two refreshes or more never has a
+/// second pass (it goes whole, `Heavy`), and one every refresh still
+/// carries its bottom rows to the next (`Carry`): 250 and 212 Hz, light
+/// rows with the split on, wakes up to 700 µs late; every bottom row
+/// first shown in the refresh after its top row when carried, nothing late
+/// or under the scan.
+#[test]
+fn no_second_pass_at_a_fast_refresh_carry_stays() {
+    for row in [249, 294] {
+        at_row(row);
+        let mut sim = Sim::new(700, 7);
+        let mut r = racer(true);
+        let mut pl = Player::new(sim.t + 500);
+        let mut modes = Vec::new();
+        for n in 1..=200u32 {
+            let frames = if n <= 100 { 1 } else { 2 };
+            modes.push(pl.frame(&mut sim, &mut r, n, frames, 1_000, 200, true, &mut |_, _| (0, WIDTH)));
+            pl.between(&mut sim, &mut r, 200);
+        }
+        assert!(!modes.contains(&Split::Second), "{row}: a second pass");
+        assert_eq!(r.stats.second.load(Relaxed), 0);
+        assert!(modes[..100].iter().filter(|&&m| m == Split::Carry).count() > 90, "{row}: carried");
+        assert!(modes[100..].iter().all(|&m| m == Split::Heavy), "{row}: held two, whole");
+        let late = r.stats.late_pairs.load(Relaxed) + r.stats.split_late.load(Relaxed);
+        assert!(late <= 2, "{row}: {late} late");
+        assert!(sim.under_scan() <= late);
+        assert_eq!(sim.backwards, 0);
+        r.flush_into(&mut sim, &mut pl.dirty, true);
+        pl.blit(&mut sim);
+        let canvas: Vec<u32> = pl.bytes.chunks(3).map(id).collect();
+        assert!(sim.panel == canvas, "{row}");
+    }
+}

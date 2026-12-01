@@ -694,9 +694,15 @@ pub const BURST_SLACK_US: u32 = 1_500;
 /// drawn `last_us` after its rows start and the loop's work before its
 /// rows `pre_us`, leaves room for the second pass before the next frame
 /// ([`Split::Second`]). Never for rows longer than a refresh: the pass
-/// could not meet `T + 1`.
+/// could not meet `T + 1`. Never at a fast refresh ([`Pacing::fast`]: one
+/// too short for the pass's own room, a late wake and the lightest rows):
+/// there frames held two refreshes or more go whole ([`Split::Heavy`]);
+/// [`Split::Carry`] (every refresh) and the GIF split stay.
 pub fn second_room(frames: u32, last_us: u32, pre_us: u32, cycle_us: u32) -> bool {
-    frames >= 2 && last_us <= cycle_us && (frames - 1) * cycle_us >= last_us + pre_us + SECOND_ROOM_US
+    frames >= 2
+        && last_us <= cycle_us
+        && (frames - 1) * cycle_us >= last_us + pre_us + SECOND_ROOM_US
+        && !Pacing::new(cycle_us / PAIRS as u32).fast()
 }
 
 /// The split for a raced frame held `frames` refreshes of `cycle_us`
@@ -1679,6 +1685,15 @@ mod tests {
         assert!(second_room(4, 7_000, 2_000, c));
         assert!(!second_room(4, c + 1, 0, c), "rows over a refresh: the pass can't meet T + 1");
         assert!(!second_room(1, 0, 0, c));
+        // A fast refresh: no second pass whatever the room (250 Hz: frames
+        // held 2-8 of light rows; 212 Hz; 425 Hz), and 137 Hz keeps it.
+        for (row, frames) in [(249, 2), (249, 8), (294, 4), (147, 16)] {
+            assert!(!second_room(frames, 1_200, 200, row * PAIRS as u32), "{row} {frames}");
+        }
+        assert!(second_room(2, 1_200, 200, 454 * PAIRS as u32), "137 Hz");
+        // (Carry, every refresh, stays.)
+        assert_eq!(race_split(true, 1, false, 3_984), Split::Carry);
+        assert_eq!(race_split(true, 2, false, 3_984), Split::Heavy);
     }
 
     #[test]
