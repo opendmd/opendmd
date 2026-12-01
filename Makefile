@@ -93,7 +93,7 @@ FW_TRIPLE_ENV := $(subst -,_,$(shell echo $(FW_TRIPLE) | tr a-z A-Z))
 # The classic's builds name neither (firmware/.cargo/config.toml's defaults);
 # the S3's pass both.
 FW_TARGET_FLAG := $(if $(filter esp32,$(FW_CHIP)),, --target $(FW_TRIPLE))
-FW_MCU_ENV = $(if $(filter esp32,$(FW_CHIP)),,MCU=$(FW_CHIP) )$(if $(filter-out 0,$(FW_PAD_KB)),OPENDMD_PAD_KB=$(FW_PAD_KB) )$(if $(filter 1,$(FW_STACK_TRIM)),OPENDMD_STACK_TRIM=1 )
+FW_MCU_ENV = $(if $(filter esp32,$(FW_CHIP)),,MCU=$(FW_CHIP) )$(if $(filter-out 0,$(FW_PAD_KB)),OPENDMD_PAD_KB=$(FW_PAD_KB) )
 # A measurement option (never a release): FW_PAD_KB=N puts N KB of dead
 # bytes at the start of the firmware's flash text (firmware/src/main.rs
 # `PAD`, hub75_shim's opendmd_pad.lf): all its code moves by N KB against
@@ -829,16 +829,24 @@ $(error FW_HOT_IRAM=$(FW_HOT_IRAM) places the hot set in IRAM proper: give FW_HO
 endif
 endif
 # Smaller task stacks (FW_STACK_TRIM=1, the classic's default since
-# 2026-12-01; 0 the off-switch), each leaving at least 512 B unused at the
-# deepest path measured (the heapmap census, emulator, 2026-11-20: unused
-# then -> after the trim): esp_timer 3584 -> 2560 (3,296 -> 2,272), mDNS
-# 4096 -> 3072 (2,640 -> 1,616), the read-ahead 4096 -> 3072 (2,120 ->
-# 1,096), lwIP's tcpip (tiT) 3072 -> 2560 (1,924 -> 1,412), each idle task
-# 1536 -> 1280 (920 -> 664): ~3.8 KB of heap. Not trimmed: the system event
-# task (2304; 1,252 unused, 740 after: the census saw no WiFi drop, no
-# reconnect and no Improv, whose handlers run there). A heapmap build
-# (FW_RELEASE_FEATURES=heapmap) reads the task table to check them.
+# 2026-12-01; 0 the off-switch): lwIP's tcpip task (tiT) 3072 -> 2560 and
+# each idle task 1536 -> 1280 (~0.8 KB of heap; 1,924 -> 1,412 and 920 ->
+# 664 B unused at the deepest path the heapmap census of 2026-11-20 saw).
+# Not trimmed, as that census measured nothing that decides them: the
+# esp_timer task (the WiFi and PHY blobs' timers run there; the emulator
+# runs neither), mDNS (no real LAN traffic), the read-ahead (its card error
+# paths), the system event task (no WiFi drop, reconnect or Improv). A
+# heapmap build (FW_RELEASE_FEATURES=heapmap) reads the task table;
+# FW_STACK_WATCH=1 catches an overflow at its first write.
 FW_STACK_TRIM ?= $(if $(filter esp32,$(FW_CHIP)),1,0)
+# A stack overflow caught at its first write (FW_STACK_WATCH=1, a test build:
+# CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK): a hardware data watchpoint on
+# the last 32 B of the running task's stack, moved at every context switch
+# (a few instructions each), panics at the write that would overflow,
+# where the default canary check finds it only at the next switch, after
+# the scribble. It takes one of each CPU's two watchpoints (a debugger has
+# one left). Not in releases: a measurement option (`sw`).
+FW_STACK_WATCH ?= 0
 # The RTC FAST memory (8 KB, unused in this build; the classic's CPU0 alone
 # can reach it) as a private heap for Remote control's TLS on its CPU0
 # worker (FW_RTC_HEAP=1, the `rtc-heap` feature, src/rtcheap.rs: the
@@ -897,7 +905,8 @@ FW_FRAGMENT = { echo 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="$(CURDIR)/$(FW_PAR
 	$(if $(filter 1,$(FW_HOT_IRAM)),echo 'CONFIG_ESP_WIFI_RX_IRAM_OPT=n';) \
 	$(if $(filter heap,$(FW_HOT_IRAM)),echo 'CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y'; echo 'CONFIG_SPI_MASTER_ISR_IN_IRAM=n';) \
 	$(if $(filter 1 heap,$(FW_HOT_IRAM)),echo 'CONFIG_SPI_FLASH_ENABLE_ENCRYPTED_READ_WRITE=n'; echo 'CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y';) \
-	$(if $(filter 1,$(FW_STACK_TRIM)),echo 'CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560'; echo 'CONFIG_MDNS_TASK_STACK_SIZE=3072'; echo 'CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2560'; echo 'CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=1280';) \
+	$(if $(filter 1,$(FW_STACK_TRIM)),echo 'CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2560'; echo 'CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=1280';) \
+	$(if $(filter 1,$(FW_STACK_WATCH)),echo 'CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y';) \
 	$(if $(filter 1,$(FW_L2_COPY)),echo 'CONFIG_LWIP_L2_TO_L3_COPY=y';) \
 	$(if $(filter psi-probe psi-refresh paint-probe,$(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES) $(FW_FEATURES))),echo 'CONFIG_ESP_MAIN_TASK_STACK_SIZE=18432';) \
 	$(if $(filter heapmap,$(subst $(FW_COMMA), ,$(FW_RELEASE_FEATURES) $(FW_FEATURES))),echo 'CONFIG_FREERTOS_USE_TRACE_FACILITY=y';) \
@@ -1115,9 +1124,9 @@ endif
 # layout, "1.1.0-beta.5-m.p12.o3.q 4mb": p<KB> padding, o<level>, q qio,
 # s1 SRAM1 as IRAM, sl its lite tier, hf the heap in flash, l2 lwIP's L2 copy,
 # on the classic ni the hot set not in IRAM (FW_HOT_IRAM=0), hh its heap
-# variant, ns the stacks untrimmed, nr no RTC heap; a longer one fails the descriptor
+# variant, ns the stacks untrimmed, nr no RTC heap; sw the stack watchpoint; a longer one fails the descriptor
 # check below.)
-FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter lite,$(FW_SRAM1_IRAM)),sl) $(if $(filter 1,$(FW_HEAP_FLASH)),hf) $(if $(filter 1,$(FW_L2_COPY)),l2) $(if $(filter esp32,$(FW_CHIP)),$(if $(filter 0,$(FW_HOT_IRAM)),ni)$(if $(filter heap,$(FW_HOT_IRAM)),hh) $(if $(filter 0,$(FW_STACK_TRIM)),ns) $(if $(filter 0,$(FW_RTC_HEAP)),nr))))
+FW_MEASURE := $(subst $(eval) ,.,$(strip $(if $(filter-out 0,$(FW_PAD_KB)),p$(FW_PAD_KB)) $(if $(FW_HOT_OPT),o$(FW_HOT_OPT)) $(if $(filter qio,$(FW_FLASH_MODE)),q) $(if $(filter 1,$(FW_SRAM1_IRAM)),s1) $(if $(filter lite,$(FW_SRAM1_IRAM)),sl) $(if $(filter 1,$(FW_HEAP_FLASH)),hf) $(if $(filter 1,$(FW_L2_COPY)),l2) $(if $(filter 1,$(FW_STACK_WATCH)),sw) $(if $(filter esp32,$(FW_CHIP)),$(if $(filter 0,$(FW_HOT_IRAM)),ni)$(if $(filter heap,$(FW_HOT_IRAM)),hh) $(if $(filter 0,$(FW_STACK_TRIM)),ns) $(if $(filter 0,$(FW_RTC_HEAP)),nr))))
 ifneq ($(FW_MEASURE),)
 FW_VERSION := $(FW_VERSION)-m.$(FW_MEASURE)
 endif

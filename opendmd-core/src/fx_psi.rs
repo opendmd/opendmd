@@ -2690,6 +2690,8 @@ fn median(v: &mut [u32]) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InPlay {
     n: [u8; 2],
+    /// Raced frames seen, counted or not ([`IN_PLAY_GIVE_UP`]).
+    seen: u16,
     /// The last VM frame's µs, skipped ones too ([`Choice::vm_hint`]).
     vm_last: u32,
     kernel: [u32; IN_PLAY_KERNEL as usize],
@@ -2698,7 +2700,7 @@ pub struct InPlay {
 
 impl Default for InPlay {
     fn default() -> Self {
-        InPlay { n: [0; 2], vm_last: 0, kernel: [0; IN_PLAY_KERNEL as usize], vm: [0; IN_PLAY_VM as usize] }
+        InPlay { n: [0; 2], seen: 0, vm_last: 0, kernel: [0; IN_PLAY_KERNEL as usize], vm: [0; IN_PLAY_VM as usize] }
     }
 }
 
@@ -2707,7 +2709,16 @@ impl Default for InPlay {
 pub enum InPlayVerdict {
     Keep { kernel_us: u32, vm_us: u32 },
     Drop { kernel_us: u32, vm_us: u32 },
+    /// [`IN_PLAY_GIVE_UP`] raced frames and no verdict: the kernel kept
+    /// handing its frames to the VM (inputs out of its range). The VM.
+    GaveUp,
 }
+
+/// The raced frames the in-play check waits for its verdict, at most (four
+/// times the frames it counts): a kernel that hands every frame of its part
+/// to the VM would hold the check, and the governor blind to the VM's
+/// frames, for ever.
+pub const IN_PLAY_GIVE_UP: u16 = 4 * (2 * IN_PLAY_SKIP as u16 + IN_PLAY_VM as u16 + IN_PLAY_KERNEL as u16);
 
 impl InPlay {
     /// Whether the kernel draws the next raced frame (the VM's first).
@@ -2720,6 +2731,10 @@ impl InPlay {
     /// due (the kernel handing a frame to the VM: inputs out of its range)
     /// is not counted.
     pub fn timed(&mut self, kernel: bool, us: u32) -> Option<InPlayVerdict> {
+        self.seen = self.seen.saturating_add(1);
+        if self.seen > IN_PLAY_GIVE_UP {
+            return Some(InPlayVerdict::GaveUp);
+        }
         if kernel != self.kernel_next() {
             return None;
         }
@@ -3007,6 +3022,8 @@ mod jit {
     const SLOWER: &str = "the VM is faster for this formula";
     /// Why, when the VM drew it faster in play ([`super::InPlay`]).
     const SLOWER_IN_PLAY: &str = "the VM is faster for this formula (in play)";
+    /// Why, when the kernel handed its in-play frames to the VM.
+    const GAVE_UP: &str = "the kernel did not draw its frames in play";
     /// Why, played again after that since boot.
     const SLOWER_BEFORE: &str = "the VM was faster for this formula in play (since boot)";
     /// How the kernel came to draw (`now_playing.formula.jit.why` with
@@ -3199,6 +3216,13 @@ mod jit {
                     log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the kernel draws");
                     set_jit_figures(which, 1, [kernel_us, vm_us]);
                     set_jit_status(which, true, BY_WON, bytes);
+                }
+                ChoiceEvent::InPlay(InPlayVerdict::GaveUp) => {
+                    log::info!("formula: in play, the kernel handed its frames to the VM: the VM draws");
+                    self.kernel = None;
+                    self.why = Some(GAVE_UP);
+                    super::dropped_add(self.key);
+                    set_jit_status(which, false, GAVE_UP, 0);
                 }
                 ChoiceEvent::InPlay(InPlayVerdict::Drop { kernel_us, vm_us }) => {
                     log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the VM draws");
@@ -4321,14 +4345,14 @@ mod tests {
         let mut p = InPlay::default();
         assert!(!p.kernel_next());
         assert_eq!(p.timed(true, 1), None);
-        assert_eq!(p, InPlay::default(), "a kernel frame in the VM's part: nothing counted");
+        assert_eq!(p.n, [0; 2], "a kernel frame in the VM's part: nothing counted");
         for _ in 0..IN_PLAY_SKIP + IN_PLAY_VM {
             assert_eq!(p.timed(false, 1_000), None);
         }
         assert!(p.kernel_next());
         let before = p;
         assert_eq!(p.timed(false, 1), None);
-        assert_eq!(p, before, "a VM frame in the kernel's part: nothing counted");
+        assert_eq!((p.n, p.kernel, p.vm), (before.n, before.kernel, before.vm), "a VM frame in the kernel's part: nothing counted");
     }
 
     #[test]
@@ -4466,6 +4490,20 @@ mod tests {
         assert!(Choice::governs(false, false), "nothing timed: the VM's frames as ever");
         assert!(Choice::governs(true, true), "the kernel's trial and check frames");
         assert!(!Choice::governs(true, false), "the VM's frames drawn to compare");
+    }
+
+    #[test]
+    fn a_check_whose_kernel_never_draws_gives_up() {
+        // The VM's frames counted, then every kernel frame handed to the VM.
+        let mut p = InPlay::default();
+        let mut v = None;
+        let mut n = 0u32;
+        while v.is_none() && n < 10_000 {
+            v = p.timed(false, 1_000);
+            n += 1;
+        }
+        assert_eq!(v, Some(InPlayVerdict::GaveUp));
+        assert_eq!(n, u32::from(IN_PLAY_GIVE_UP) + 1, "bounded");
     }
 
     #[test]

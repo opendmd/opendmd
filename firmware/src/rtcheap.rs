@@ -55,6 +55,9 @@ static LOW: AtomicU32 = AtomicU32::new(u32::MAX);
 /// it and fell back to the normal heap (full, or not the owner).
 static MOVED: AtomicU32 = AtomicU32::new(0);
 static FELL_BACK: AtomicU32 = AtomicU32::new(0);
+/// Blocks of the region given back on CPU1 (never expected): leaked, not
+/// freed there, and counted.
+static WRONG_CORE: AtomicU32 = AtomicU32::new(0);
 static OWNER: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 fn core() -> u32 {
@@ -125,11 +128,22 @@ pub fn contains(p: *const core::ffi::c_void) -> bool {
 /// normal heap.
 pub fn calloc(n: usize, size: usize) -> *mut core::ffi::c_void {
     let bytes = n.saturating_mul(size);
+    // (`is_owner` checks the core too: in a release build as well.)
     if SIZE.load(Relaxed) == 0 || bytes < MIN_BYTES || !is_owner() {
         return core::ptr::null_mut();
     }
-    // SAFETY: an allocation of the region's capability, on CPU0.
-    let p = unsafe { sys::heap_caps_calloc(n, size, sys::MALLOC_CAP_RTCRAM) };
+    // Only an allocation that fits: a failed one would fire the heap's
+    // failed-allocation callback (`restarts::alloc_failed`), overwriting
+    // the last real failure's record with a full private region's. (The
+    // margin: the block's own header and alignment.)
+    // SAFETY: a query of the region's capability, on CPU0.
+    let largest = unsafe { sys::heap_caps_get_largest_free_block(sys::MALLOC_CAP_RTCRAM) };
+    let p = if largest >= bytes.saturating_add(16) {
+        // SAFETY: an allocation of the region's capability, on CPU0.
+        unsafe { sys::heap_caps_calloc(n, size, sys::MALLOC_CAP_RTCRAM) }
+    } else {
+        core::ptr::null_mut()
+    };
     if p.is_null() {
         FELL_BACK.fetch_add(1, Relaxed);
     } else {
@@ -139,25 +153,32 @@ pub fn calloc(n: usize, size: usize) -> *mut core::ffi::c_void {
     p
 }
 
-/// Give back a block of the region (from CPU0: never another core).
+/// Give back a block of the region, on CPU0. On CPU1 (never expected: its
+/// owner is pinned to CPU0) the block is leaked rather than freed there,
+/// and counted (`wrong_core`), in a release build too.
 pub fn free(p: *mut core::ffi::c_void) {
     debug_assert_eq!(core(), 0, "rtc-heap: a block freed on CPU1");
+    if core() != 0 {
+        WRONG_CORE.fetch_add(1, Relaxed);
+        return;
+    }
     // SAFETY: a block `calloc` gave, on CPU0.
     unsafe { sys::heap_caps_free(p) };
     note();
 }
 
-/// `/api/status` `heap.rtc`: `{"size","free","low","moved","fell_back"}`,
+/// `/api/status` `heap.rtc`: `{"size","free","low","moved","fell_back","wrong_core"}`,
 /// or `null` when the region is not in use.
 pub fn status_json() -> String {
     match SIZE.load(Relaxed) {
         0 => "null".into(),
         size => format!(
-            r#"{{"size":{size},"free":{},"low":{},"moved":{},"fell_back":{}}}"#,
+            r#"{{"size":{size},"free":{},"low":{},"moved":{},"fell_back":{},"wrong_core":{}}}"#,
             FREE.load(Relaxed),
             LOW.load(Relaxed),
             MOVED.load(Relaxed),
-            FELL_BACK.load(Relaxed)
+            FELL_BACK.load(Relaxed),
+            WRONG_CORE.load(Relaxed)
         ),
     }
 }

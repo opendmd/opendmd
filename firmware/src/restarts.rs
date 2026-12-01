@@ -313,7 +313,9 @@ fn alloc_word(i: usize) -> &'static AtomicU32 {
 /// which checks every pointer before it follows it), the checksum folded
 /// as it goes, the magic last. A few µs.
 unsafe extern "C" fn alloc_failed(size: usize, caps: u32, _function: *const c_char) {
-    if FATAL.load(Relaxed) {
+    // (The RTC FAST memory's private heap, `rtc-heap`, falls back to the
+    // normal heap when full: not a failure worth the record.)
+    if FATAL.load(Relaxed) || caps & sys::MALLOC_CAP_RTCRAM != 0 {
         return;
     }
     let f = figures_light();
