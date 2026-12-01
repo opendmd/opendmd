@@ -804,7 +804,7 @@ that changed it, push the web app from the same tree (the flasher and
 | `www_version` / `www` | the `git describe` of the `make web` that built the pack in flash; `www.ok` `true`, `www.error` `null` | same |
 | `heap.free` | ~62-64 KB (originals through gifslim at cap 12) | ~76 KB (copies through gifslim at cap 9; 75.9-76.2 KB over 90 s idle on a 645-copy set) |
 | `heap.floor` (sampled low-water) | ~25 KB over the first 10 min after boot | 38,204 B over the first 2.5 min after boot (boot to idle on the copy set), 27,032 B after 120 s of `api-load WORKERS=3` |
-| `refresh_hz` | 100 | 100 |
+| `refresh_hz` / `refresh_us` | 100 / ~7,987 (the library's figure, and the real refresh: 125 Hz; docs/firmware.md, Panel timing) | same |
 | `deadline_misses` | a handful per few minutes idle (19 in 5 min, worst ~520 ms: opening a file in a big directory) | 0 idle; 2 (worst 3 ms) in 2 min of back-to-back downloads of the same set |
 | `worst_lateness_ms` | up to ~550 | 0 idle, single digits under load |
 | `sd.mounted` | `true` | `true` |

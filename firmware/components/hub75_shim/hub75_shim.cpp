@@ -397,8 +397,11 @@ extern "C" bool hub75_init(const hub75_cfg_t *cfg) { HUB75_S3_INIT_HOOK /* (the 
         ESP_LOGW(TAG, "no shutdown handler: a restart outside hub75_blank leaves the panel lit");
     }
     s_panel->clearScreen();
-    ESP_LOGI(TAG, "panel %ux%u up, refresh %d Hz", s_width, s_height,
-             s_panel->calculated_refresh_rate);
+    /* The library's figure, from the clock asked for: on the ESP32 the
+     * real clock is 10 MHz for 8 and 20 MHz above (its I2S divider), so
+     * the real refresh is the "scan:" line's (default: 100 here, 125 Hz). */
+    ESP_LOGI(TAG, "panel %ux%u up, the driver's refresh figure %d Hz (the scan line has the measured one)",
+             s_width, s_height, s_panel->calculated_refresh_rate);
     return true;
 }
 

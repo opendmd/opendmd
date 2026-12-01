@@ -169,6 +169,15 @@ pub fn refresh_us() -> u32 { #[cfg(esp32s3)] if let Some(r) = crate::s3panel::re
     counters::ROW_US.load(Relaxed) * opendmd_core::scan::PAIRS as u32
 }
 
+/// [`refresh_us`] as a rate, Hz rounded (0 when it could not be
+/// measured): what the boot log and the heartbeat print. On the ESP32 it
+/// differs from [`Panel::refresh_rate`] (the clock is not the one asked
+/// for: docs/firmware.md, Panel timing).
+pub fn refresh_measured_hz() -> u32 {
+    let us = refresh_us();
+    (1_000_000 + us / 2).checked_div(us).unwrap_or(0)
+}
+
 /// `/api/status` `scan`: `null` when the scan position cannot be read,
 /// else `{"row_us","sync","blits","torn","in_pair","waited","wait_us",
 /// "wait_max_us","gave_up","split_on","split","split_ok","unsplit",
@@ -847,7 +856,11 @@ impl Panel {
         }
     }
 
-    /// Scan rate the driver actually achieved, in Hz (0 before init).
+    /// The refresh the driver library works out from the clock asked for,
+    /// Hz (0 before init; at most 255): status `refresh_hz`. Not the real
+    /// rate on the ESP32, whose clock is not the one asked for (8 runs at
+    /// 10 MHz, 16 and 20 at 20 MHz): the default's 100 is really 125 Hz.
+    /// [`refresh_us`] is the measured one.
     pub fn refresh_rate(&self) -> u8 {
         // SAFETY: reads one `int` out of the driver instance.
         unsafe { hub75::hub75_refresh_rate() }
