@@ -884,6 +884,67 @@ pub fn beam_frames(grid_us: u32, cycle_us: u32) -> u32 {
     n
 }
 
+/// The most refreshes a raced picture is held for.
+pub const MAX_HOLD: u32 = 64;
+
+/// The holds a raced Formula's frames may take on a refresh of `cycle_us`
+/// for the frame time it asked (`grid_us`): from `unit` (its rate) to
+/// `max` (the governor's slowest), and whether any whole number between
+/// is one (`fine`) or only `unit` times 1, 2, 4, 8 (as before fast refresh).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holds {
+    pub unit: u32,
+    pub max: u32,
+    pub cycle: u32,
+    pub fine: bool,
+}
+
+/// [`Holds`] for a frame time asked of `grid_us` on a refresh of
+/// `cycle_us`.
+///
+/// At a refresh that is not fast ([`Pacing::fast`]: the default 125 Hz,
+/// 137 Hz and the slow ones) exactly as before: [`beam_frames`] times 1,
+/// 2, 4 or 8. At a fast refresh what a Formula asks keeps the frame rate
+/// it has at the default timing:
+/// - a frame time under two default refreshes (`smooth`, `fps 100`, a
+///   path's fps over ~62.6) means every refresh, as it does at 125 Hz:
+///   250 frames a second at 250 Hz for a light one;
+/// - a longer one (the default 50 fps, `fps 25`) keeps the frame time it
+///   gets at 125 Hz (every 2nd default refresh, 15.97 ms; every 4th): the
+///   fewest refreshes lasting at least that less a quarter refresh. Every
+///   4th refresh at 250 Hz (62.7 fps for the default, as at 125 Hz), every
+///   4th at 212 Hz (53), 5th at 326 (65), 7th at 425 (60.7);
+/// - any whole number of refreshes up to the default timing's slowest
+///   frame time (8 of its holds), at most [`MAX_HOLD`].
+pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
+    let p = Pacing::new(cycle_us / PAIRS as u32);
+    if !p.fast() {
+        let unit = beam_frames(grid_us, cycle_us);
+        return Holds { unit, max: unit << 3, cycle: cycle_us, fine: false };
+    }
+    let n = beam_frames(grid_us, DEFAULT_CYCLE_US);
+    let unit = if n == 1 { 1 } else { (n * DEFAULT_CYCLE_US - cycle_us / 4).div_ceil(cycle_us).clamp(1, MAX_HOLD) };
+    let max = ((n << 3) * DEFAULT_CYCLE_US + cycle_us / 2) / cycle_us;
+    Holds { unit, max: max.clamp(unit, MAX_HOLD), cycle: cycle_us, fine: true }
+}
+
+/// What a raced frame held for `frame_us` (render and writes, µs) may take
+/// on a refresh of `cycle_us`: a refresh less [`BEAM_SLACK_US`] when every
+/// refresh is a frame; held longer, half the frame but at least
+/// [`RACED_FLOOR_US`] (today's every-refresh budget at 125 Hz), and never
+/// more than the frame less the slack: `min(F - slack, max(6.5 ms, F / 2))`.
+/// At a refresh of 6.5 ms or more (the default, 137 Hz, the slow ones)
+/// that is exactly the old rule (the refresh less 1.5 ms, else half the
+/// frame); at 250 Hz a frame held two refreshes may take 6.5 ms of 8, as a
+/// frame every refresh may at 125 Hz.
+pub fn raced_budget_us(frame_us: u32, cycle_us: u32) -> u32 {
+    if frame_us <= cycle_us {
+        cycle_us.saturating_sub(BEAM_SLACK_US)
+    } else {
+        frame_us.saturating_sub(BEAM_SLACK_US).min(RACED_FLOOR_US.max(frame_us / 2))
+    }
+}
+
 /// A blit checked afterwards: the scan read before and after each pair's
 /// write.
 #[derive(Clone, Copy, Debug)]

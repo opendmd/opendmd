@@ -288,6 +288,12 @@ pub struct Governor {
     /// Raced frames after an open or a retune whose lateness is not
     /// counted ([`Governor::LATE_GRACE`]): they run from cold caches.
     grace: u8,
+    /// At a fast refresh ([`crate::scan::Holds::fine`]): the refreshes a
+    /// raced picture is held for, any whole number (0: not chosen yet,
+    /// taken from the mean at the next frame), and the floor a late
+    /// window put under it (0: none).
+    hold: u8,
+    floor_hold: u8,
 }
 
 impl Governor {
@@ -330,6 +336,8 @@ impl Governor {
         }
         self.avg_us = start.avg_us;
         (self.late, self.seen, self.floor, self.floor_left) = (0, 0, 0, 0);
+        // (A fast refresh's hold is chosen again from the new mean.)
+        (self.hold, self.floor_hold) = (0, 0);
         self.grace = Self::LATE_GRACE;
         self.edited();
     }
@@ -410,13 +418,10 @@ impl Governor {
 /// What a raced frame may take (render and writes, µs) at a frame time
 /// of `frame_us` on a refresh of `cycle_us`: a refresh less
 /// [`BEAM_SLACK_US`] when every refresh is a frame (~6.5 ms at 125 Hz), else
-/// half the frame (8 ms at 62.6 Hz, as 20 ms frames had 8).
+/// half the frame (8 ms at 62.6 Hz, as 20 ms frames had 8), at least ~6.5
+/// ms at a fast refresh ([`crate::scan::raced_budget_us`]).
 pub fn beam_budget_us(frame_us: u32, cycle_us: u32) -> u32 {
-    if frame_us <= cycle_us {
-        cycle_us.saturating_sub(BEAM_SLACK_US)
-    } else {
-        frame_us / 2
-    }
+    crate::scan::raced_budget_us(frame_us, cycle_us)
 }
 
 /// A raced frame's time left out of a refresh ([`crate::scan::BEAM_SLACK_US`]).
@@ -460,9 +465,69 @@ impl Governor {
     /// and over Old photo at 8 (psi-perf, 2026-11-02).
     pub const LATE_GRACE: u8 = 16;
 
-    /// The frames (refreshes) a raced picture is held for.
+    /// The frames (refreshes) a raced picture is held for, as before fast
+    /// refresh: `unit` times 1, 2, 4 or 8.
     pub fn beam_frames(&self, unit: u32) -> u32 {
         unit << self.level.max(self.floor)
+    }
+
+    /// The refreshes a raced picture is held for ([`crate::scan::Holds`]):
+    /// [`Governor::beam_frames`] at a refresh that is not fast; at a fast
+    /// one any whole number from the Formula's rate to the slowest, at
+    /// least the late floor.
+    pub fn beam_hold(&self, h: &crate::scan::Holds) -> u32 {
+        if !h.fine {
+            return self.beam_frames(h.unit);
+        }
+        self.fine_hold(h).max(u32::from(self.floor_hold)).min(h.max)
+    }
+
+    /// The hold now at a fast refresh, the floor aside: the one chosen, or
+    /// the first whose budget covers the mean.
+    fn fine_hold(&self, h: &crate::scan::Holds) -> u32 {
+        match self.hold {
+            0 => (h.unit..=h.max).find(|&n| beam_budget_us(n * h.cycle, h.cycle) >= self.avg_us).unwrap_or(h.max),
+            n => u32::from(n).clamp(h.unit, h.max),
+        }
+    }
+
+    /// [`Governor::observe_beam`] on [`crate::scan::Holds`]: as before
+    /// fast refresh at a refresh that is not fast. At a fast one: slower at
+    /// once to the first hold whose budget ([`beam_budget_us`]) covers the
+    /// mean and whose frame time covers the frame (the mean over the
+    /// budget, or one frame longer than its own hold); a refresh faster
+    /// after [`Governor::CALM`] frames under 31/32 of that one's budget.
+    pub fn observe_beam_hold(&mut self, us: u32, h: &crate::scan::Holds) -> bool {
+        if !h.fine {
+            return self.observe_beam(us, h.unit * h.cycle, h.cycle);
+        }
+        let c = h.cycle;
+        let n = self.fine_hold(h);
+        self.hold = n as u8;
+        let frame = n * c;
+        if self.skip > 0 && us < frame {
+            self.skip -= 1;
+            return false;
+        }
+        self.avg_us = self.avg_us - self.avg_us / 8 + us / 8;
+        if n < h.max && (self.avg_us > beam_budget_us(frame, c) || us >= frame) {
+            let avg = self.avg_us;
+            let m = (n + 1..=h.max).find(|&m| beam_budget_us(m * c, c) >= avg && m * c > us).unwrap_or(h.max);
+            self.hold = m as u8;
+            self.calm = 0;
+            return true;
+        }
+        if n > h.unit && self.avg_us < beam_budget_us((n - 1) * c, c) / 32 * 31 {
+            self.calm += 1;
+            if self.calm >= Self::CALM {
+                self.hold = (n - 1) as u8;
+                self.calm = 0;
+                return true;
+            }
+        } else {
+            self.calm = 0;
+        }
+        false
     }
 
     /// Raced frames in a window (~8 s at 125 Hz).
@@ -502,6 +567,7 @@ impl Governor {
             self.floor_left = self.floor_left.saturating_sub(1);
             if self.floor_left == 0 {
                 self.floor = 0;
+                self.floor_hold = 0;
             }
             return false;
         }
@@ -511,6 +577,10 @@ impl Governor {
             (self.late, self.seen) = (0, 0);
             self.floor = 1;
             self.floor_left = Self::LATE_HOLD;
+            // (At a fast refresh: one refresh slower than the hold now.)
+            if self.hold > 0 {
+                self.floor_hold = self.hold.saturating_add(1);
+            }
             return self.level == 0;
         }
         if self.seen >= Self::LATE_WINDOW {
@@ -1574,7 +1644,8 @@ impl PsiFx {
         let hooks = beam_hooks().filter(|_| self.racing);
         let cycle = hooks.and_then(|h| (h.begin)());
         let est = self.gov.avg_us();
-        let frames = self.gov.beam_frames(crate::scan::beam_frames(grid * 1000, cycle.unwrap_or(0)));
+        let holds = crate::scan::beam_holds(grid * 1000, cycle.unwrap_or(0));
+        let frames = self.gov.beam_hold(&holds);
         let hooks = hooks.filter(|_| cycle.is_some());
         // The in-play check's VM frames are held for the refreshes the VM
         // needs ([`hold_for`]), not the kernel's: a VM frame of 7 ms in a
@@ -1850,10 +1921,10 @@ impl PsiFx {
             let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
             self.jit.timed(0, self.trial_kernel, us, true, self.prog.rate().is_none());
         }
-        let unit = crate::scan::beam_frames(grid * 1000, cycle);
+        let holds = crate::scan::beam_holds(grid * 1000, cycle);
         // (An in-play check's VM frame: the hold it was given.)
         let held = match std::mem::take(&mut self.hold_vm) {
-            0 => self.gov.beam_frames(unit),
+            0 => self.gov.beam_hold(&holds),
             f => f,
         };
         let budget = beam_budget_us(held * cycle, cycle);
@@ -1861,17 +1932,17 @@ impl PsiFx {
         if govern && self.gov.note_late(late, budget) {
             log::info!(
                 "formula: over 1 in 1,000 raced frames late near its budget -> every {} refreshes for a while",
-                self.gov.beam_frames(unit)
+                self.gov.beam_hold(&holds)
             );
         }
         if let Some(c) = clock {
             let us = c().wrapping_sub(t0).saturating_sub(waited);
             note_render(us);
-            if govern && self.gov.observe_beam(us, unit * cycle, cycle) {
+            if govern && self.gov.observe_beam_hold(us, &holds) {
                 log::info!(
                     "formula: {} us a frame raced -> every {} refreshes (asked {grid} ms)",
                     self.gov.avg_us(),
-                    self.gov.beam_frames(unit)
+                    self.gov.beam_hold(&holds)
                 );
             }
         }
@@ -3812,6 +3883,155 @@ mod tests {
         assert_eq!(g.delay_ms(10), 40);
         g.retune(Governor::new(6_000, 10), Retune::Play);
         assert_eq!(g.delay_ms(10), 20);
+    }
+
+    /// The raced governor as it was before fast refresh (1.1.0-beta.5),
+    /// frozen: its unit (`scan::beam_frames`), its budget and its levels.
+    #[derive(Clone, Copy, Debug)]
+    struct OldGov {
+        level: u8,
+        calm: u16,
+        avg_us: u32,
+        skip: u8,
+    }
+
+    impl OldGov {
+        fn budget(frame_us: u32, cycle_us: u32) -> u32 {
+            if frame_us <= cycle_us {
+                cycle_us.saturating_sub(1_500)
+            } else {
+                frame_us / 2
+            }
+        }
+
+        fn unit(grid_us: u32, cycle_us: u32) -> u32 {
+            let mut n = 1;
+            while cycle_us > 0 && 2 * n * cycle_us <= grid_us && n < 64 {
+                n *= 2;
+            }
+            n
+        }
+
+        fn observe(&mut self, us: u32, unit_us: u32, cycle_us: u32) -> bool {
+            let frame = unit_us << self.level;
+            if self.skip > 0 && us < frame {
+                self.skip -= 1;
+                return false;
+            }
+            self.avg_us = self.avg_us - self.avg_us / 8 + us / 8;
+            if self.level < 3 && (self.avg_us > Self::budget(frame, cycle_us) || us >= frame) {
+                self.level += 1;
+                self.calm = 0;
+                return true;
+            }
+            if self.level > 0 && self.avg_us < Self::budget(frame >> 1, cycle_us) / 32 * 31 {
+                self.calm += 1;
+                if self.calm >= 100 {
+                    self.level -= 1;
+                    self.calm = 0;
+                    return true;
+                }
+            } else {
+                self.calm = 0;
+            }
+            false
+        }
+    }
+
+    /// Fast refresh stage 1: at the default timing (and every refresh that
+    /// is not fast: 137 Hz, the slow 68.8 and 72.3 Hz) every raced
+    /// decision is the one before it — the unit a frame time asked gets,
+    /// each frame's hold, the budget, when it steps — for light, heavy,
+    /// spiky and drifting Formulas at every rate the editor can ask.
+    #[test]
+    fn raced_holds_at_the_default_timing_are_todays() {
+        let mut checked = 0;
+        for cycle in [7_984, 7_984 + 16, 7_984 - 16, 7_264, 13_824, 14_496] {
+            for grid_ms in [10u32, 12, 16, 20, 25, 33, 40, 50, 100, 200, 255] {
+                let grid_us = grid_ms * 1000;
+                let holds = crate::scan::beam_holds(grid_us, cycle);
+                assert!(!holds.fine);
+                assert_eq!(holds.unit, OldGov::unit(grid_us, cycle), "{cycle} {grid_ms}");
+                for k in 1..40u32 {
+                    let frame = k * cycle;
+                    assert_eq!(beam_budget_us(frame, cycle), OldGov::budget(frame, cycle), "budget {cycle} {k}");
+                }
+                for (seed, base, spread) in [(1u64, 900, 300), (2, 4_000, 2_500), (3, 6_300, 400), (4, 12_000, 6_000), (5, 30_000, 9_000), (6, 2_000, 7_000)] {
+                    let est = base + spread / 2;
+                    let mut new = Governor::new(est, grid_ms);
+                    let mut old = OldGov { level: new.level, calm: 0, avg_us: est, skip: Governor::SKIP };
+                    let mut rng = seed * 0x9E37_79B9;
+                    for f in 0..3_000u32 {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 7;
+                        rng ^= rng << 17;
+                        // (A slow drift down and up, and a spike now and then.)
+                        let drift = (f % 1_000) * base / 2_000;
+                        let spike = if rng % 97 == 0 { 3 * cycle } else { 0 };
+                        let us = base - drift.min(base / 2) + (rng % u64::from(spread + 1)) as u32 + spike;
+                        let a = new.observe_beam_hold(us, &holds);
+                        let b = old.observe(us, holds.unit * cycle, cycle);
+                        assert_eq!(a, b, "{cycle} {grid_ms} ms seed {seed} frame {f}: stepped");
+                        assert_eq!(new.beam_hold(&holds), holds.unit << old.level, "{cycle} {grid_ms} ms seed {seed} frame {f}: the hold");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000_000, "{checked}");
+    }
+
+    /// A raced Formula of `us` a frame (±2 %) asking `grid_ms`, governed on
+    /// a refresh of `cycle` µs for 3,000 frames: the holds of its last
+    /// 1,000 (fewest, most).
+    pub(crate) fn steady_hold(us: u32, grid_ms: u32, cycle: u32) -> (u32, u32) {
+        let holds = crate::scan::beam_holds(grid_ms * 1000, cycle);
+        let mut g = Governor::new(us, grid_ms);
+        let (mut lo, mut hi) = (u32::MAX, 0);
+        let mut rng = 0x2545_F491u64;
+        for f in 0..3_000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let j = (rng % u64::from(us / 25 + 1)) as u32;
+            g.observe_beam_hold(us - us / 50 + j, &holds);
+            if f >= 2_000 {
+                let n = g.beam_hold(&holds);
+                (lo, hi) = (lo.min(n), hi.max(n));
+            }
+        }
+        (lo, hi)
+    }
+
+    /// At a fast refresh a raced Formula is held any whole number of
+    /// refreshes: the first whose budget covers its frames. 250 Hz: 1.7 ms
+    /// every refresh (250 fps), 3.9 and 5.5 ms every 2nd (125, the 6.5 ms
+    /// floor; every 3rd gives no more), 7 ms every 4th, 12 ms every 7th
+    /// (35.9 fps, where 125 Hz holds 4 of its refreshes, 31.3); 425 Hz:
+    /// 1.7 ms every 2nd, 3.9 ms every 3rd
+    /// (142 fps, where only 2 or 4 were possible). A Formula that asks a
+    /// rate keeps it: the default 50 fps every 4th refresh at 250 Hz (62.7,
+    /// as at 125 Hz), `fps 25` every 8th.
+    #[test]
+    fn fast_refresh_holds_any_whole_number_of_refreshes() {
+        for (us, grid, cycle, want) in [
+            (1_700, 10, 3_984, 1),
+            (3_900, 10, 3_984, 2),
+            (5_500, 10, 3_984, 2),
+            (7_000, 10, 3_984, 4),
+            (12_000, 10, 3_984, 7),
+            (30_000, 10, 3_984, 16),
+            (1_700, 20, 3_984, 4),
+            (6_300, 20, 3_984, 4),
+            (12_000, 20, 3_984, 7),
+            (1_700, 40, 3_984, 8),
+            (1_700, 10, 2_352, 2),
+            (3_900, 10, 2_352, 3),
+            (5_500, 10, 2_352, 3),
+            (1_700, 20, 2_352, 7),
+        ] {
+            assert_eq!(steady_hold(us, grid, cycle), (want, want), "{us} us asking {grid} ms on {cycle} us refreshes");
+        }
     }
 
     /// A live edit is the same Formula's frames: the level goes on (slower
