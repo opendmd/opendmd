@@ -1802,7 +1802,11 @@ impl PsiFx {
                 self.draw(bytes, compare.then_some(&mut changed), Some(&mut tell))
             }
             None => {
-                BEAM_US.store(0, Ordering::Relaxed);
+                // (A frame blitted on the refresh grid keeps its hold: a
+                // status read during its draw saw 0, "not on the grid".)
+                if blit_cycle.is_none() {
+                    BEAM_US.store(0, Ordering::Relaxed);
+                }
                 self.draw(bytes, compare.then_some(&mut changed), None)
             }
         };

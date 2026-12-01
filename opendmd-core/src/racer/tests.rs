@@ -756,12 +756,36 @@ fn a_late_start_at_a_fast_refresh_waits_a_refresh_once() {
             misses += u32::from(sim.t + 300 > pl.wake);
             pl.between(&mut sim, &mut r, 300);
         }
-        // (The stalled frame itself, the moved one, the one after it: three
-        // a stall; the err counted against the old target made five.)
-        assert!(misses <= 30, "held {frames}: {misses} deadline misses for 10 stalls");
+        // (The stalled frame itself, one a stall: the frame after it comes
+        // a refresh later in full. Counted against the old target the next
+        // came sooner, three a stall; and with no move at all, five.)
+        assert!(misses <= 10, "held {frames}: {misses} deadline misses for 10 stalls");
         let (late, retargets) = (r.stats.late_pairs.load(Relaxed), r.stats.retargets.load(Relaxed));
         assert_eq!(late, 0, "held {frames}: late pairs");
         assert!(retargets <= 12, "held {frames}: {retargets} retargets for 10 stalls: a burst");
         assert!(sim.under_scan() == 0);
     }
+}
+
+/// A Formula that goes back to the blit soon after it came back from it
+/// (near the line) waits twice as long each time: no flapping.
+#[test]
+fn back_to_the_blit_soon_after_doubles_the_dwell() {
+    at_row(249);
+    let mut r = racer(false);
+    // Slow rows, past any window: blitted.
+    assert!(!r.fits(9_000, true));
+    let mut n = 1;
+    while !r.fits(4_000, false) {
+        n += 1;
+    }
+    assert_eq!(n, BLIT_DWELL, "the first dwell");
+    // Raced a few frames, then too slow again: the dwell doubles.
+    assert!(!r.fits(9_000, false));
+    let mut n = 1;
+    while !r.fits(4_000, false) {
+        n += 1;
+    }
+    assert_eq!(n, 2 * BLIT_DWELL, "back soon: twice as long");
+    assert_eq!(r.stats.mode_flips.load(Relaxed), 4);
 }

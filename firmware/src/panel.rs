@@ -905,7 +905,14 @@ fn push(
     let scan = sync.row_us > 0;
     // What is left of the budget now (a glow step may have spent some).
     let spent = now_us().wrapping_sub(start);
+    // A Formula's frame the racer sent here (the scan would have overtaken
+    // it): whole, as raced frames that slow are, its refresh noted; and
+    // never written unpaced for want of time: waiting up to two refreshes
+    // more for the scan makes it (and the next frame) late, a lower frame
+    // rate, never a seam (the spare at 250 Hz: 1-2 gave up a minute).
+    let formula_whole = beam::take_blit_whole();
     let fit_us = budget.fit_us().saturating_sub(spent);
+    let fit_us = if formula_whole { fit_us.max(2 * sync.row_us * HALF as u32 + 1) } else { fit_us };
     let plan = if !(scan && sync.on && budget.sync) {
         None
     } else if fit_us > 0 {
@@ -916,9 +923,6 @@ fn push(
         None
     };
     let pacer = plan.map(|(p, _)| p);
-    // A Formula's frame the racer sent here (the scan would have overtaken
-    // it): whole, as raced frames that slow are, its refresh noted.
-    let formula_whole = beam::take_blit_whole();
     if let (true, Some(p)) = (formula_whole, &pacer) {
         beam::shown(p.shown_at());
     }

@@ -883,10 +883,28 @@ impl SplitRace {
 /// start brings the next one forward, an early one puts it back), so the
 /// frames lock onto the scan whatever the clocks' drift and the wake's
 /// lateness. The error counted is at most half a refresh either way.
+///
+/// A frame moved to the next refresh ([`BeamPlan::retarget`]) at a fast
+/// refresh comes as [`moved_err`]: it waited for its aim in the refresh
+/// after the one it was planned for, so the next frame comes `frames`
+/// refreshes after that, in full (a refresh less its error later than
+/// otherwise), not half an error sooner.
 pub fn beam_delay_us(frames: u32, cycle_us: u32, err: i32) -> u32 {
-    let half = (cycle_us / 2) as i32;
+    let c = cycle_us as i32;
+    if (-3 * c..=-5 * c / 2).contains(&err) {
+        let late = err + 3 * c;
+        return (frames.max(1) * cycle_us).saturating_add_signed(c - late);
+    }
+    let half = c / 2;
     let fix = err.clamp(-half, half) / 2;
     (frames.max(1) * cycle_us).saturating_add_signed(-fix)
+}
+
+/// A moved frame's error for [`beam_delay_us`] (its error, late, against
+/// the refresh it was planned for, `0..=C/2`, less three refreshes: a
+/// planned frame's error is never more than a refresh early).
+pub fn moved_err(err: i32, cycle_us: u32) -> i32 {
+    err - 3 * cycle_us as i32
 }
 
 /// The frames a raced Formula's frame grid holds each picture for: the
@@ -1377,6 +1395,10 @@ mod tests {
         assert_eq!(beam_delay_us(1, 8_000, 0), 8_000);
         assert_eq!(beam_delay_us(2, 8_000, 1_000), 15_500);
         assert_eq!(beam_delay_us(1, 8_000, -100_000), 10_000);
+        // A moved frame (fast refresh): a refresh less its error later.
+        assert_eq!(beam_delay_us(1, 3_984, moved_err(1_000, 3_984)), 3_984 + 2_984);
+        assert_eq!(beam_delay_us(2, 3_984, moved_err(0, 3_984)), 3 * 3_984);
+        assert_eq!(beam_delay_us(2, 3_984, moved_err(1_992, 3_984)), 2 * 3_984 + 1_992);
     }
 
     #[test]

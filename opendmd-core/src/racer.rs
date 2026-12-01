@@ -322,6 +322,9 @@ pub struct Racer {
     last_shown: u32,
     /// Frames raced since the Formula started ([`LEARN_SKIP`]).
     raced: u32,
+    /// Frames raced since it last came back from the blit (`u32::MAX`:
+    /// never blitted).
+    raced_since_blit: u32,
     /// `panel_split` for raced frames: the halves a refresh apart, and
     /// the bottom rows still waiting.
     split: bool,
@@ -362,6 +365,7 @@ impl Racer {
             blit_whole: false,
             last_shown: 0,
             raced: 0,
+            raced_since_blit: u32::MAX,
             split: false,
             race: SplitRace::new(),
             hyst: Hysteresis { run: 0, out: 0, on: false },
@@ -404,6 +408,7 @@ impl Racer {
         self.blit_whole = false;
         self.last_shown = 0;
         self.raced = 0;
+        self.raced_since_blit = u32::MAX;
     }
 
     pub fn set_tinted(&mut self, tinted: bool) {
@@ -587,14 +592,15 @@ impl Racer {
         }
         self.frame = Some(Frame {
             beam: plan.beam,
-            // A frame moved to the next refresh was planned late for the one
-            // before: for the next frame's delay it is early for its own
-            // (half a refresh at most). Counted against the old target the
-            // next frame came sooner while this one went up a refresh later:
-            // at 250 Hz, held two refreshes, the next start was late again,
-            // a burst of retargets and deadline misses (the spare's sweep,
-            // f3 and f1.6 at 250 Hz). As before at a refresh that is not fast.
-            err: if plan.retarget && fast { plan.err - self.cycle() as i32 } else { plan.err },
+            // A frame moved to the next refresh went up a refresh later than
+            // planned: the next frame comes that much later in full
+            // (`scan::moved_err`). Counted against the old target the next
+            // frame came sooner while this one went up a refresh later: at
+            // 250 Hz it was due before this one ended, a deadline miss and a
+            // late start again (the spare's sweeps: bursts of retargets and
+            // misses, f1.6 every refresh 510 misses a minute). As before at
+            // a refresh that is not fast.
+            err: if plan.retarget && fast { crate::scan::moved_err(plan.err, self.cycle()) } else { plan.err },
             start: io.now_us(),
             waited,
             pair_waited: 0,
@@ -687,10 +693,17 @@ impl Racer {
         };
         let fits = window && !self.slow_late && !(self.blitting > 0 && self.blitting < self.dwell);
         if fits {
+            if self.blitting > 0 {
+                self.raced_since_blit = 0;
+            }
             self.blitting = 0;
         } else {
-            if self.blitting == 0 && self.slow_late {
-                // (A late raced frame sent it here: longer before trying again.)
+            if self.blitting == 0 && (self.slow_late || self.raced_since_blit < BLIT_DWELL) {
+                // (A late raced frame sent it here, or it was back from the
+                // blit only a short while: longer before trying again, so a
+                // Formula near the line does not flap between the ways; the
+                // spare at 250 Hz: 6.3 ms, six changes a minute, each back to
+                // racing a burst of late starts.)
                 self.dwell = (self.dwell * 2).min(4_096);
             }
             self.slow_late = false;
@@ -897,6 +910,7 @@ impl Racer {
         }
         self.shown(f.beam.shown_at());
         self.raced = self.raced.saturating_add(1);
+        self.raced_since_blit = self.raced_since_blit.saturating_add(1);
         if f.last > 0 && (self.raced > LEARN_SKIP || !Pacing::new(self.row_us).fast()) {
             if f.lag_lo <= f.lag_hi {
                 let m = self.lags.unwrap_or(Lags { lo: f.lag_lo, hi: f.lag_hi });
