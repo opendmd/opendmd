@@ -890,6 +890,10 @@ pub fn beam_frames(grid_us: u32, cycle_us: u32) -> u32 {
     n
 }
 
+/// The frame time `smooth` (and `fps 100`, its old spelling) asks, µs:
+/// every refresh, at any refresh.
+pub const SMOOTH_GRID_US: u32 = 10_000;
+
 /// The most refreshes a raced picture is held for.
 pub const MAX_HOLD: u32 = 64;
 
@@ -912,14 +916,18 @@ pub struct Holds {
 /// 137 Hz and the slow ones) exactly as before: [`beam_frames`] times 1,
 /// 2, 4 or 8. At a fast refresh what a Formula asks keeps the frame rate
 /// it has at the default timing:
-/// - a frame time under two default refreshes (`smooth`, `fps 100`, a
-///   path's fps over ~62.6) means every refresh, as it does at 125 Hz:
-///   250 frames a second at 250 Hz for a light one;
-/// - a longer one (the default 50 fps, `fps 25`) keeps the frame time it
-///   gets at 125 Hz (every 2nd default refresh, 15.97 ms; every 4th): the
-///   fewest refreshes lasting at least that less a quarter refresh. Every
-///   4th refresh at 250 Hz (62.7 fps for the default, as at 125 Hz), every
-///   4th at 212 Hz (53), 5th at 326 (65), 7th at 425 (60.7);
+/// - `smooth` means every refresh: 250 frames a second at 250 Hz for a
+///   light one. `fps 100` compiles to the same program (the language
+///   defines it as the old spelling of `smooth`, "every refresh of the
+///   panel": the same 10 ms frame time in the compiled file, nothing tells
+///   them apart), so it is every refresh too: [`SMOOTH_GRID_US`];
+/// - any other rate asked keeps the frame rate it has at the default
+///   timing, never more: the fewest refreshes lasting at least its 125 Hz
+///   frame time (one default refresh for a path's fps 63-99, every 2nd for
+///   the default 50 fps, every 4th for `fps 25`) less a quarter refresh.
+///   A path's fps 70 every 2nd refresh at 250 Hz (125.5, as at 125 Hz),
+///   the default 50 fps every 4th (62.7), `fps 25` every 8th; at 212 Hz
+///   every 2nd and 4th, at 425 Hz every 4th and 7th;
 /// - any whole number of refreshes up to the default timing's slowest
 ///   frame time (8 of its holds), at most [`MAX_HOLD`].
 pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
@@ -929,7 +937,11 @@ pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
         return Holds { unit, max: unit << 3, cycle: cycle_us, fine: false };
     }
     let n = beam_frames(grid_us, DEFAULT_CYCLE_US);
-    let unit = if n == 1 { 1 } else { (n * DEFAULT_CYCLE_US - cycle_us / 4).div_ceil(cycle_us).clamp(1, MAX_HOLD) };
+    let unit = if grid_us <= SMOOTH_GRID_US {
+        1
+    } else {
+        (n * DEFAULT_CYCLE_US - cycle_us / 4).div_ceil(cycle_us).clamp(1, MAX_HOLD)
+    };
     let max = ((n << 3) * DEFAULT_CYCLE_US + cycle_us / 2) / cycle_us;
     Holds { unit, max: max.clamp(unit, MAX_HOLD), cycle: cycle_us, fine: true }
 }
@@ -1670,6 +1682,38 @@ mod tests {
 
     /// The racer's write allowance at the default timing, as it was.
     const WRITE_US_OF_RACER: (u32, u32) = (crate::racer::WRITE_US, crate::racer::WRITE_US_TINTED);
+
+    /// At a fast refresh only `smooth` (and `fps 100`, the same program)
+    /// is every refresh; any other rate asked keeps its 125 Hz frame rate
+    /// at most: a path's fps 70 (14 ms) every 2nd refresh at 250 Hz, not
+    /// every one.
+    #[test]
+    fn a_rate_asked_keeps_its_default_frame_rate_at_a_fast_refresh() {
+        for (cycle, grid_ms, unit) in [
+            (3_984, 10, 1),
+            (3_984, 12, 2),
+            (3_984, 14, 2),
+            (3_984, 15, 2),
+            (3_984, 16, 4),
+            (3_984, 20, 4),
+            (3_984, 40, 8),
+            (4_704, 10, 1),
+            (4_704, 14, 2),
+            (4_704, 20, 4),
+            (2_352, 10, 1),
+            (2_352, 14, 4),
+            (2_352, 20, 7),
+        ] {
+            let h = beam_holds(grid_ms * 1000, cycle);
+            assert!(h.fine);
+            assert_eq!(h.unit, unit, "{grid_ms} ms on {cycle} us refreshes");
+            if grid_ms > 10 {
+                // Never faster than at the default timing.
+                let today = beam_frames(grid_ms * 1000, DEFAULT_CYCLE_US) * DEFAULT_CYCLE_US;
+                assert!(h.unit * cycle >= today - cycle / 4, "{grid_ms} ms on {cycle}: {} us frames against {today}", h.unit * cycle);
+            }
+        }
+    }
 
     #[test]
     fn the_split_follows_the_hold_and_the_room_for_a_second_pass() {
