@@ -937,7 +937,7 @@ fn push(
     // rate, never a seam (the spare at 250 Hz: 1-2 gave up a minute).
     let formula_whole = beam::take_blit_whole();
     let fit_us = budget.fit_us().saturating_sub(spent);
-    let fit_us = if formula_whole { fit_us.max(2 * sync.row_us * HALF as u32 + 1) } else { fit_us };
+    let fit_us = opendmd_core::scan::blit_fit_us(fit_us, formula_whole, sync.row_us);
     let plan = if !(scan && sync.on && budget.sync) {
         None
     } else if fit_us > 0 {
@@ -1427,8 +1427,19 @@ mod beam {
     /// ([`Racer::fits`]; else it goes through the paced blit, held on the
     /// refresh grid).
     pub(super) fn fits(est_us: u32, fresh: bool) -> bool {
-        state().0.fits(est_us, fresh)
+        let fits = state().0.fits(est_us, fresh);
+        if !fits {
+            BLIT_ASKED_AT.store(now_us(), Relaxed);
+        }
+        fits
     }
+
+    /// When the racer last sent a Formula's frame to the blit (µs clock):
+    /// its push comes right after the frame's draw, so a mark older than
+    /// [`BLIT_MARK_US`] is a frame that never reached the panel (its
+    /// Formula stopped, nothing changed) and is not the next blit's.
+    static BLIT_ASKED_AT: AtomicU32 = AtomicU32::new(0);
+    const BLIT_MARK_US: u32 = 100_000;
 
     /// `fx_psi::BeamHooks::scan_pos`: the scan's position in its refresh.
     pub(super) fn scan_pos() -> Option<u32> {
@@ -1438,7 +1449,7 @@ mod beam {
     /// This blit is a Formula's frame the racer sent through it
     /// ([`Racer::take_blit_whole`]): whole, its refresh noted. Once.
     pub(super) fn take_blit_whole() -> bool {
-        state().0.take_blit_whole()
+        state().0.take_blit_whole() && now_us().wrapping_sub(BLIT_ASKED_AT.load(Relaxed)) < BLIT_MARK_US
     }
 
     /// A blitted Formula frame is first shown by the refresh starting at
