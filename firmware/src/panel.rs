@@ -218,22 +218,34 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
 pub fn pre_start_json() -> String {
     let n = beam::PRE_N.load(Relaxed);
     let sum = beam::PRE_SUM.load(Relaxed);
-    format!(
-        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{},"loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}}}"#,
-        sum.checked_div(n).unwrap_or(0),
-        beam::PRE_MAX.load(Relaxed),
-        beam::PRE_SPIKES.load(Relaxed),
+    // (`loop` and `frame`: a psi-probe build's.)
+    #[cfg(feature = "psi-probe")]
+    let parts = format!(
+        r#","loop":{{"mean_us":{},"spikes":{}}},"frame":{{"mean_us":{},"spikes":{}}}"#,
         beam::PRE_LOOP.mean.load(Relaxed),
         beam::PRE_LOOP.spikes.load(Relaxed),
         beam::PRE_FRAME.mean.load(Relaxed),
         beam::PRE_FRAME.spikes.load(Relaxed),
+    );
+    #[cfg(not(feature = "psi-probe"))]
+    let parts = "";
+    format!(
+        r#"{{"n":{n},"us":{sum},"mean_us":{},"max_us":{},"spikes":{}{parts}}}"#,
+        sum.checked_div(n).unwrap_or(0),
+        beam::PRE_MAX.load(Relaxed),
+        beam::PRE_SPIKES.load(Relaxed),
     )
 }
 
 /// The display loop's tick begins now (`display.pre_start` `loop` and
-/// `frame`: the time before a raced frame's rows split at it).
+/// `frame`, a psi-probe build's: the time before a raced frame's rows
+/// split at it; nothing in other builds).
+#[inline(always)]
 pub fn note_tick(at_us: u32) {
+    #[cfg(feature = "psi-probe")]
     beam::TICK_AT.store(at_us, Relaxed);
+    #[cfg(not(feature = "psi-probe"))]
+    let _ = at_us;
 }
 
 /// `scan.beam` alone (psi-probe's play lines).
@@ -925,7 +937,7 @@ fn push(
     // rate, never a seam (the spare at 250 Hz: 1-2 gave up a minute).
     let formula_whole = beam::take_blit_whole();
     let fit_us = budget.fit_us().saturating_sub(spent);
-    let fit_us = if formula_whole { fit_us.max(2 * sync.row_us * HALF as u32 + 1) } else { fit_us };
+    let fit_us = opendmd_core::scan::blit_fit_us(fit_us, formula_whole, sync.row_us);
     let plan = if !(scan && sync.on && budget.sync) {
         None
     } else if fit_us > 0 {
@@ -1294,17 +1306,23 @@ mod beam {
     pub(super) const PRE_SPIKE_US: u32 = 300;
 
     /// The display loop's tick began (µs clock): `start` splits the time
-    /// before a raced frame's rows at it.
+    /// before a raced frame's rows at it (a psi-probe build's: the split
+    /// costs a once-a-frame path the light Formulas feel).
+    #[cfg(feature = "psi-probe")]
     pub(super) static TICK_AT: AtomicU32 = AtomicU32::new(0);
     /// A part of that time: running mean (µs, 1/16) and spikes (over the
     /// mean by more than [`PRE_SPIKE_US`]).
+    #[cfg(feature = "psi-probe")]
     pub(super) struct Part {
         pub(super) mean: AtomicU32,
         pub(super) spikes: AtomicU32,
     }
+    #[cfg(feature = "psi-probe")]
     pub(super) static PRE_LOOP: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
+    #[cfg(feature = "psi-probe")]
     pub(super) static PRE_FRAME: Part = Part { mean: AtomicU32::new(0), spikes: AtomicU32::new(0) };
 
+    #[cfg(feature = "psi-probe")]
     fn note_part(p: &Part, us: u32) {
         let mean = p.mean.load(Relaxed);
         if mean > 0 && us > mean + PRE_SPIKE_US {
@@ -1347,10 +1365,13 @@ mod beam {
         // Which part a spike is in: the loop's own work before the tick,
         // or the tick to the rows (the engine, the frame's steps, the draw
         // stage).
-        let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
-        if loop_us < pre {
-            note_part(&PRE_LOOP, loop_us);
-            note_part(&PRE_FRAME, pre - loop_us);
+        #[cfg(feature = "psi-probe")]
+        {
+            let loop_us = TICK_AT.load(Relaxed).wrapping_sub(woke);
+            if loop_us < pre {
+                note_part(&PRE_LOOP, loop_us);
+                note_part(&PRE_FRAME, pre - loop_us);
+            }
         }
         let (r, mut io) = state();
         r.start(&mut io, est_us, frames, mean)
@@ -1406,8 +1427,19 @@ mod beam {
     /// ([`Racer::fits`]; else it goes through the paced blit, held on the
     /// refresh grid).
     pub(super) fn fits(est_us: u32, fresh: bool) -> bool {
-        state().0.fits(est_us, fresh)
+        let fits = state().0.fits(est_us, fresh);
+        if !fits {
+            BLIT_ASKED_AT.store(now_us(), Relaxed);
+        }
+        fits
     }
+
+    /// When the racer last sent a Formula's frame to the blit (µs clock):
+    /// its push comes right after the frame's draw, so a mark older than
+    /// [`BLIT_MARK_US`] is a frame that never reached the panel (its
+    /// Formula stopped, nothing changed) and is not the next blit's.
+    static BLIT_ASKED_AT: AtomicU32 = AtomicU32::new(0);
+    const BLIT_MARK_US: u32 = 100_000;
 
     /// `fx_psi::BeamHooks::scan_pos`: the scan's position in its refresh.
     pub(super) fn scan_pos() -> Option<u32> {
@@ -1417,7 +1449,7 @@ mod beam {
     /// This blit is a Formula's frame the racer sent through it
     /// ([`Racer::take_blit_whole`]): whole, its refresh noted. Once.
     pub(super) fn take_blit_whole() -> bool {
-        state().0.take_blit_whole()
+        state().0.take_blit_whole() && now_us().wrapping_sub(BLIT_ASKED_AT.load(Relaxed)) < BLIT_MARK_US
     }
 
     /// A blitted Formula frame is first shown by the refresh starting at

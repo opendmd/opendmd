@@ -792,12 +792,62 @@ fn back_to_the_blit_soon_after_doubles_the_dwell() {
     assert_eq!(r.stats.mode_flips.load(Relaxed), 4);
 }
 
+/// The plan before fast refresh, frozen (main 30c6972, `Beam::plan` and
+/// `late_share`): `(target, err, wait_us, late_by, retarget)`.
+fn frozen_plan(row_us: u32, now: Reading, first_us: u32, last_us: u32, write_us: u32, margin: u32, spare: bool) -> (u32, i32, u32, u32, bool) {
+    let c = i64::from(crate::scan::Clock::new(row_us, now).cycle());
+    let u = i64::from(now.pos);
+    let e = i64::from(last_us.max(first_us));
+    let w = i64::from(write_us) + 2 * i64::from(margin);
+    let late_lead = i64::from(first_us) + w;
+    let room = (e - late_lead).max(0);
+    let late_room = (room * 3 / 4).min(1_500);
+    let lead = late_lead + late_room;
+    let mut target = ((u + lead + c / 2) / c).max(1);
+    let err = u + lead - target * c;
+    let late_by = (err - late_room).max(0) as u32;
+    let retarget = late_by > 0 && spare;
+    let wait_us = if retarget {
+        target += 1;
+        (c - err).max(0) as u32
+    } else {
+        (-err - (room - late_room)).max(0) as u32
+    };
+    (target as u32, err as i32, wait_us, late_by, retarget)
+}
+
+/// `Racer::start` before fast refresh, frozen (main 30c6972): the split,
+/// the counts, the wait; `(mode, err, waited, target)`.
+fn frozen_start(r: &mut Racer, io: &mut Sim, est_us: u32, frames: u32, pre_us: u32) -> (Split, i32, u32, u32) {
+    let now = io.read_scan().unwrap();
+    let write = r.write_budget();
+    let last = if r.last_us > 0 { r.last_us } else { est_us.max(PAIRS as u32 * write) };
+    let first = if r.first_us > 0 { r.first_us } else { last / PAIRS as u32 };
+    let (target, err, wait_us, late_by, retarget) = frozen_plan(r.row_us, now, first, last, write, MARGIN_US, frames >= 2);
+    let catch_up = (err.max(0) as u32).min(r.cycle() / 2) / 2 + std::mem::take(&mut r.behind);
+    let room = frames >= 2 && second_room(frames, last, pre_us, r.cycle());
+    let now_room = second_room(frames, last, pre_us + catch_up, r.cycle());
+    let on_time = late_by == 0 && !retarget && now_room;
+    let second = frames >= 2 && r.split && r.hyst.next(room) && on_time;
+    let mut mode = race_split(r.split, frames, second, r.cycle());
+    let forced = r.whole > 0 && matches!(mode, Split::Carry | Split::Second);
+    r.whole = r.whole.saturating_sub(1);
+    if forced {
+        mode = Split::Heavy;
+    }
+    r.overran = false;
+    r.race.begin(mode);
+    let waited = if wait_us > 0 { Racer::wait_for(io, wait_us) } else { 0 };
+    (mode, err, waited, target)
+}
+
 /// At the default timing, a frame whose rows keep up with the scan takes
 /// the code before fast refresh (`start_default`): the same plan, split,
-/// wait and record as the general path gives it, scan position by scan
-/// position, held 1, 2 or 4 refreshes; and the general path for slow rows.
+/// wait and record as a frozen copy of it (main 30c6972), scan position by
+/// scan position, held 1, 2 or 4 refreshes; and the general path for slow
+/// rows.
 #[test]
-fn the_default_path_plans_as_the_general_one() {
+fn the_default_path_plans_as_before_fast_refresh() {
     for frames in [1u32, 2, 4] {
         for (first, last) in [(90u32, 1_350u32), (230, 4_000), (480, 7_100), (60, 900)] {
             for k in 0..64u64 {
@@ -810,16 +860,11 @@ fn the_default_path_plans_as_the_general_one() {
                 (sa.t, sb.t) = (at, at);
                 let lags = a.start(&mut sa, last + PAIRS as u32 * 74, frames, 800);
                 assert!(!lags, "rows that keep up: no lags");
-                let now = sb.read_scan().unwrap();
-                let write = b.write_budget();
-                b.est_seen = mean(b.est_seen, last + PAIRS as u32 * 74);
-                b.slow_now = Lags::slow(b.row_us, first, last);
-                let slow = b.start_general(&mut sb, now, write, first, last, frames, 800);
-                assert!(!slow);
-                let (fa, fb) = (a.frame.unwrap(), b.frame.unwrap());
+                let (mode, err, waited, target) = frozen_start(&mut b, &mut sb, last + PAIRS as u32 * 74, frames, 800);
+                let fa = a.frame.unwrap();
                 let what = format!("held {frames}, first {first}, last {last}, at {k}/64");
-                assert_eq!((fa.err, fa.waited, fa.beam.target(), fa.hitch, fa.slow), (fb.err, fb.waited, fb.beam.target(), fb.hitch, fb.slow), "{what}");
-                assert_eq!((a.mode(), sa.t), (b.mode(), sb.t), "{what}");
+                assert_eq!((fa.err, fa.waited, fa.beam.target(), fa.hitch, fa.slow), (err, waited, target, false, false), "{what}");
+                assert_eq!((a.mode(), sa.t), (mode, sb.t), "{what}");
             }
         }
     }

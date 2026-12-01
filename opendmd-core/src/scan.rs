@@ -519,6 +519,7 @@ impl Beam {
     /// `spare_refresh`: the frame has a refresh to spare (it is held for two
     /// or more): a start past the late edge moves to the next refresh and
     /// waits for it, rather than writing its first pairs late.
+    #[inline]
     pub fn plan(
         row_us: u32,
         now: Reading,
@@ -534,6 +535,7 @@ impl Beam {
     /// [`Beam::plan`] for pairs that lag the scan's pace by `lags` (the
     /// general window: [`Beam`]). For rows at least as fast as the scan
     /// the same window as before fast refresh (`[T C - E, T C - F - w]`).
+    #[inline]
     pub fn plan_lags(
         row_us: u32,
         now: Reading,
@@ -975,6 +977,19 @@ pub fn beam_holds(grid_us: u32, cycle_us: u32) -> Holds {
     Holds { unit, max: max.clamp(unit, MAX_HOLD), cycle: cycle_us, fine: true }
 }
 
+/// The time a paced blit may take for its waits (`fit_us`: what the
+/// frame's budget leaves): for a Formula's frame the racer sent to the blit
+/// (`formula_whole`), never less than two refreshes and a µs (rows of
+/// `row_us`), so it is never written unpaced for want of time: waiting for
+/// the scan makes it late (a lower frame rate), never a seam.
+pub fn blit_fit_us(fit_us: u32, formula_whole: bool, row_us: u32) -> u32 {
+    if formula_whole {
+        fit_us.max(2 * row_us * PAIRS as u32 + 1)
+    } else {
+        fit_us
+    }
+}
+
 /// The fewest refreshes of `cycle_us` a Formula's frame of `avg_us` (drawn
 /// whole, its writes counted) needs when it is blitted paced instead of
 /// raced: its time, a wait of up to a refresh for the scan to pass its
@@ -1067,6 +1082,16 @@ impl Judge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Formula's frame sent to the blit has two refreshes and a µs for
+    /// its paced waits at least; a GIF's frame what its budget leaves.
+    #[test]
+    fn a_formula_blit_never_runs_out_of_time_for_its_waits() {
+        assert_eq!(blit_fit_us(0, true, 249), 2 * 249 * 16 + 1);
+        assert_eq!(blit_fit_us(20_000, true, 249), 20_000, "more left: kept");
+        assert_eq!(blit_fit_us(0, false, 249), 0, "a GIF's frame: as before");
+        assert_eq!(blit_fit_us(3_000, false, 499), 3_000);
+    }
 
     const ROW: u32 = 500;
     const CYCLE: u32 = ROW * PAIRS as u32;
