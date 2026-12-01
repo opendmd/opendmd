@@ -123,6 +123,30 @@ asked for (160 MHz ÷ 20, 10 or 8: 8, 16 or 20 MHz), so the clock is
 honest there and the library's figure is the real refresh: the same
 settings give other rates (the default 100 Hz, (16, 120) about 200 Hz).
 
+**What Formulas do at a faster refresh.** A Formula is drawn in step
+with the panel's scan: each pair of rows goes up just after the scan has
+passed it, so a frame never shows half old and half new. At a faster
+refresh the scan comes round sooner, so there is less time per frame.
+At 250 Hz, for example, a light Formula like a moving line still shows
+every refresh (about 250 frames a second); a heavier one that needs 5 ms
+shows every second refresh (125 a second); and one at 7 ms every
+second or third, whichever fits. In short:
+
+- A Formula can be held for any whole number of refreshes, not only 1, 2
+  or 4, so it runs as fast as its drawing allows.
+- It shows every refresh only while that stays clean. If over 1 in 100 of
+  those frames come late or a refresh behind, it drops to every second
+  refresh for a couple of minutes and then tries again; if it hitches again
+  at once, it waits twice as long before the next try.
+- A frame the scan would overtake halfway through (its rows slower than
+  the scan) is not drawn in step at all: it is drawn whole, then written to
+  the panel between two passes of the scan and kept up for whole
+  refreshes. It comes a little later than a raced frame would, but never
+  shows a seam.
+
+At the default 125 Hz none of this changes what you see: every Formula
+plays as it did before the faster refreshes existed.
+
 The model is `opendmd_core::panel_timing` (host-tested), executed by the
 main task:
 
