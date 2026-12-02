@@ -44,6 +44,8 @@ PREPARE_S = 240
 OLD_ABI = 3
 EIGHT = ["neon-city", "neon-city-2", "rift-patrol", "road-v2", "storm-front", "waterfall", "copper-sky", "big-clock-remix"]
 RED = "too-big"
+FILLER = b'name "Filler"\nrgb(frac(x + t / 3), y, 0.5)\n'
+FILLERS = 100
 GIFS = ["/gifs/Spectrum_Slide/SPECTRUM_SLIDE_01.gif", "/gifs/Pixel_Art/PIXEL_ART_01.gif", "/gifs/Spectrum_Slide/SPECTRUM_SLIDE_02.gif", "/gifs/Pixel_Art/PIXEL_ART_02.gif"]
 MT_ENV = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
 REFUSED = re.compile(r"skipping /formulas/(\S+)\.psi: ")
@@ -125,6 +127,11 @@ def host_build(work: Path) -> dict[str, bytes]:
         built[stem] = (work / f"{stem}.psb").read_bytes()
         if not built[stem].startswith(b"PSB"):
             raise LaneFail(f"the host's build of {stem} is not a compiled Formula")
+    # Boot E's fillers (one text, one build).
+    (work / "filler.src").write_bytes(FILLER)
+    subprocess.run(["cargo", "run", "-q", "--release", "--manifest-path", str(REPO / "opendmd-psi-cli" / "Cargo.toml"), "--",
+                    "build", str(work / "filler.src"), "-o", str(work / "filler.bin")],
+                   check=True, env={**__import__("os").environ, "RUSTUP_TOOLCHAIN": "stable"})
     return built
 
 
@@ -264,7 +271,31 @@ class Lane:
                     self.expect(i > chk, "written behind", f"/formulas/{m[1]}.psi played before its pass")
         finally:
             e.kill()
+        time.sleep(1)
+        self.headers_cost(out)
         self.ok("written behind", f"old-format files under this version's record: headers read, all {len(live)} prepared in the boot's pass ({summ[0][0][:120] if summ else ''})")
+
+    def headers_cost(self, out_d: Path):
+        """Boot E: boot D's card, its record removed, and 100 more pairs (all current): every
+        header read, nothing compiled; the pass's time is what reading the headers costs."""
+        card = self.work / "card-e.img"
+        shutil.copyfile(out_d, card)
+        subprocess.run(["mdel", "-i", str(card), "::/formulas/.psb-abi"], env=MT_ENV, capture_output=True)
+        files = {}
+        for k in range(FILLERS):
+            files[f"/formulas/fill{k:03d}.psi"] = FILLER
+        for k in range(FILLERS):
+            files[f"/formulas/fill{k:03d}.psb"] = (self.work / "filler.bin").read_bytes()
+        card = offline_lane.make_card(card, self.work / "card-e2.img", files)
+        e, api, out = self.emu("E", self.a.seeded, card, seconds=120)
+        try:
+            e.wait_for(CHECKED, 300, what="the boot's pass")
+            summ = [m for _, m in e.find(re.compile(r"formulas: (\d+) on the card: (\d+) ready, (\d+) prepared now.* in (\d+) ms"))]
+            self.expect(summ and summ[0][3] == "0", "headers", f"boot E's summary: {summ and summ[0][0]}")
+            n, ms = int(summ[0][1]), int(summ[0][4])
+        finally:
+            e.kill()
+        self.ok("headers' cost", f"{n} Formulas, every header read (no record), nothing compiled: the pass took {ms} ms")
 
     def cut_short(self, built):
         """Boot B (a test image: its boot budget from the card): the boot's pass cut at 1 ms,
