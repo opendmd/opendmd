@@ -167,6 +167,14 @@ class Lane:
         if not self.a.want_sha.startswith(m[1]):
             raise LaneFail(f"the booted app ({m[1]}) is not {self.a.image}")
         st = api.wait_up(900)
+        # (The first answer can come during a reconnect: a station within a minute.)
+        end = time.time() + 120
+        while st.get("wifi") != "sta" and time.time() < end:
+            time.sleep(3)
+            try:
+                st = api.status()
+            except LaneFail:
+                pass
         self.expect(st.get("wifi") == "sta", "boot", f"not a station: {st.get('wifi')}")
         cx = (st.get("connect") or {})
         self.ok("boot", f"{st.get('version')}: a station on the virtual AP, Remote control {json.dumps(cx)[:80]}")
