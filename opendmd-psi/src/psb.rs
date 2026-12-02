@@ -78,6 +78,9 @@ pub const DAMAGED: Refusal = "a damaged Formula: the display prepares it again s
 /// ABI 0: the player's mark for a Formula it could not compile (the
 /// firmware's `card_formulas`).
 pub const MARKED: Refusal = "this Formula does not compile: open it in the editor to see why";
+/// ABI 0 with a `T` after the mark: the player's note for a Formula whose
+/// compile took too long on the display (prepared by the web app instead).
+pub const SLOW: Refusal = "this Formula takes too long to prepare on the display: open Formulas in the web app to prepare it";
 
 /// The program was loaded into a store too small for its numbers (a
 /// caller's mistake: [`store_needed`] says how big).
@@ -320,7 +323,7 @@ fn head(b: &[u8]) -> Result<(u8, &str, usize), Refusal> {
         return Err(NOT_PSB);
     }
     if b[3] == 0 {
-        return Err(MARKED);
+        return Err(if b.len() == 13 && b[12] == b'T' { SLOW } else { MARKED });
     }
     if b[3] != ABI {
         return Err(OTHER_ABI);

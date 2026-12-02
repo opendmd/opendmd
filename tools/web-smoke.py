@@ -6031,6 +6031,7 @@ def mock_pass(browser) -> None:
         formulas_panel_checks(browser, base, errors)
         formula_keep_checks(browser, base, errors)
         formulas_playlist_checks(browser, base, overlay, errors)
+        formulas_newer_panel_checks(browser, errors)
         now_formula_checks(browser, base, errors)
         now_sent_checks(browser, base, errors)
         now_identity_checks(browser, base, errors)
@@ -8624,6 +8625,33 @@ def formulas_copy_checks(browser, base: str, errors: list[str]) -> None:
         for card in (True, False):
             formulas_copy_pass(browser, base if card else base2, card, errors)
         formulas_copy_phone(browser, base, errors)
+    finally:
+        proc.terminate()
+        shutil.rmtree(ov, ignore_errors=True)
+
+
+def formulas_newer_panel_checks(browser, errors: list[str]) -> None:
+    """A page older than the panel (a tab left open across an update, an old pack): the panel
+    plays a newer compiled format (`psi_abi`) and counts the card's Formulas unprepared; the page
+    writes nothing (its files would be ones the player can't play) and says to reload."""
+    ov = Path(tempfile.mkdtemp(prefix="web-smoke-newer-"))
+    (ov / "formulas").mkdir()
+    (ov / "formulas" / "kept-new.psi").write_text('name "Kept new"\ngray(x)\n')
+    psb_file = ov / "formulas" / "kept-new.psb"
+    psb_file.write_bytes(b"PSB\x04\x00\x08Kept new" + bytes(40))
+    before = psb_file.read_bytes()
+    proc, b2 = start_mock(["--root", str(CARD), "--overlay", str(ov), "--psi-abi", "99"])
+    try:
+        st = get_json(b2 + "/api/status")
+        check(st.get("psi_abi") == 99 and (st.get("card_formulas") or {}).get("unprepared") == 1,
+              f"newer panel: the mock plays format 99 and counts the Formula unprepared ({st.get('card_formulas')})")
+        page = new_page(browser, "laptop", errors)
+        page.goto(b2 + "/#now")
+        page.wait_for_function("[...document.querySelectorAll('#toasts .toast')].some(t => t.textContent.startsWith('This page is a different version from the panel'))", timeout=20000)
+        page.wait_for_timeout(1500)
+        check(psb_file.read_bytes() == before and sorted(p.name for p in (ov / "formulas").iterdir()) == ["kept-new.psb", "kept-new.psi"],
+              "newer panel: the older page writes no compiled file, and says to reload")
+        page.close()
     finally:
         proc.terminate()
         shutil.rmtree(ov, ignore_errors=True)

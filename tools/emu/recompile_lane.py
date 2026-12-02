@@ -54,6 +54,14 @@ KEPT = re.compile(r"formulas: /formulas/(\S+)\.psb \(format (\d+)\) kept in \.ab
 HANDED = re.compile(r"boot: card handed over (\d+) ms after the boot task started")
 
 
+def source_sum(text: bytes) -> str:
+    """The firmware's sum of a source (`card_formulas::source_sum`): its length and FNV-1a 64."""
+    h = 0xCBF29CE484222325
+    for x in text:
+        h = ((h ^ x) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{len(text)} {h:016x}"
+
+
 def card_read(img: Path, path: str, dst: Path) -> bytes | None:
     """`path` on the card image `img`, or None."""
     dst.unlink(missing_ok=True)
@@ -184,32 +192,49 @@ class Lane:
             self.cut_short(built)
 
     def put_back(self, built):
-        """Boot C: this version's files kept from before (`.abi4`, newer than their sources) and
-        another version's in their place: put back, not compiled; the others kept in `.abi3`."""
-        files = {}
-        for stem in EIGHT:
-            files[f"/formulas/{stem}.psi"] = sources()[stem]
-            files[f"/formulas/{stem}.psb"] = old(self.work, stem)
-        files["/formulas/.psb-abi"] = bytes([OLD_ABI, 0x0A])
-        for stem in EIGHT:
-            files[f"/formulas/.abi4/{stem}.psb"] = built[stem]
-        files["/filelist.txt"] = ("\n".join(GIFS) + "\n").encode()
-        files["/opendmd.json"] = b'{"dwell_min":4,"dwell_max":6,"shuffle":false,"boot_show":"off"}\n'
-        card = card_with_dirs(self.a.card, self.work / "card-c.img", files)
+        """Boot C, from boot A's own card: as if the previous version had run since (its files
+        live again, this version's kept in `.abi4` the way the firmware keeps them: moved, their
+        dates kept, each with its source's sum). Put back without a compile when the source is the
+        same text; compiled when it changed (copper-sky: a newer source), or when it is another
+        text with an older date (storm-front: a clock-less panel's or a copy's dates)."""
+        src_card, card = self.out, self.work / "card-c.img"
+        shutil.copyfile(src_card, card)
+        mt = lambda *a: subprocess.run([*a], env=MT_ENV, capture_output=True, check=True)
+        live = [s for s in EIGHT if s != "waterfall"]
+        mt("mmd", "-D", "s", "-i", str(card), "::/formulas/.abi4")
+        for stem in live:
+            text = card_read(card, f"/formulas/{stem}.psi", self.work / "s.psi")
+            mt("mmove", "-i", str(card), f"::/formulas/{stem}.psb", f"::/formulas/.abi4/{stem}.psb")
+            (self.work / "sum.src").write_bytes(source_sum(text).encode())
+            mt("mcopy", "-o", "-i", str(card), str(self.work / "sum.src"), f"::/formulas/.abi4/{stem}.src")
+            mt("mmove", "-i", str(card), f"::/formulas/.abi3/{stem}.psb", f"::/formulas/{stem}.psb")
+            subprocess.run(["mdel", "-i", str(card), f"::/formulas/.abi3/{stem}.src"], env=MT_ENV, capture_output=True)
+        (self.work / "abi.txt").write_bytes(bytes([OLD_ABI, 0x0A]))
+        mt("mcopy", "-o", "-i", str(card), str(self.work / "abi.txt"), "::/formulas/.psb-abi")
+        # Changed sources: a newer one, and another text dated in the past.
+        (self.work / "c.psi").write_bytes(sources()["copper-sky"] + b"-- changed\n")
+        mt("mcopy", "-o", "-i", str(card), str(self.work / "c.psi"), "::/formulas/copper-sky.psi")
+        old_text = self.work / "s2.psi"
+        old_text.write_bytes(sources()["storm-front"] + b"-- another text, an old date\n")
+        __import__("os").utime(old_text, (946684800, 946684800))
+        mt("mcopy", "-o", "-m", "-i", str(card), str(old_text), "::/formulas/storm-front.psi")
         e, api, out = self.emu("C", self.a.seeded, card, seconds=240)
         try:
             e.wait_for(CHECKED, 300, what="the boot's pass")
             back = {m[1] for _, m in e.find(PUT_BACK)}
             compiled = {m[1] for _, m in e.find(PREPARED)} & set(EIGHT)
-            self.expect(back == set(EIGHT) and not compiled, "put back", f"put back {sorted(back)}, compiled {sorted(compiled)}")
+            want_back = set(live) - {"copper-sky", "storm-front"}
+            self.expect(back == want_back and compiled == {"copper-sky", "storm-front"}, "put back",
+                        f"put back {sorted(back)} (want {sorted(want_back)}), compiled {sorted(compiled)} (want copper-sky, storm-front)")
         finally:
             e.kill()
         time.sleep(1)
-        for stem in EIGHT:
+        for stem in want_back:
             got = card_read(out, f"/formulas/{stem}.psb", self.work / "x.psb")
             kept = card_read(out, f"/formulas/.abi3/{stem}.psb", self.work / "y.psb")
             self.expect(got == built[stem] and kept == old(self.work, stem), "put back", f"/formulas/{stem}.psb not this version's, or the old one not in .abi3")
-        self.ok("put back", "this version's eight put back from .abi4 (no compile), the old ones kept in .abi3")
+        self.ok("put back", f"from boot A's card: {len(want_back)} put back from .abi4 (no compile), the old ones kept in .abi3; "
+                "a changed source (newer) and another text with an older date compiled instead")
 
     def cut_short(self, built):
         """Boot B (a test image: its boot budget from the card): the boot's pass cut at 1 ms,

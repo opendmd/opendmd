@@ -147,6 +147,9 @@ const REDO_MAX: usize = 64;
 /// size and FAT date (date << 16 | time), little-endian.
 const MARK: &[u8; 4] = b"PSB\0";
 const MARK_LEN: u32 = 12;
+/// After the mark, the note that the compile took too long (`psb::SLOW`
+/// where it plays).
+const MARK_SLOW: u8 = b'T';
 /// The ABI the last full check of the card's `.psb` headers ran under.
 const ABI_FILE: &str = ".psb-abi";
 
@@ -483,6 +486,10 @@ enum State {
     /// A known non-compile: an empty `.psb` not older than its source, or
     /// this module's mark for the source as it is.
     Failed,
+    /// This module's note that the source's compile took too long
+    /// ([`MARK_SLOW`]): not compiled again until it changes (the web app
+    /// prepares it).
+    Slow,
     Stale(&'static str),
 }
 
@@ -510,6 +517,12 @@ fn state(psb: Option<&Entry>, psb_path: &str, psi: &Entry, check_abi: bool) -> S
         return State::Stale("not prepared");
     };
     // A mark first: its own date is the clock's (1980 with none).
+    if b.size == MARK_LEN + 1 {
+        let h = head(psb_path, MARK_LEN as usize + 1);
+        if h.len() == MARK_LEN as usize + 1 && &h[..4] == MARK && h[12] == MARK_SLOW {
+            return if h[..12] == mark_bytes(psi)[..] { State::Slow } else { State::Stale("its source changed") };
+        }
+    }
     if b.size == MARK_LEN {
         let h = head(psb_path, MARK_LEN as usize);
         if h.len() == MARK_LEN as usize && &h[..4] == MARK {
@@ -564,6 +577,79 @@ fn ms_until(t: Instant) -> u32 {
     t.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX / 4)) as u32
 }
 
+/// A source file's length and FNV-1a 64 of its bytes (`"<len> <hash>"`),
+/// read in pieces; `None` if it can't be read.
+#[optimize(size)]
+fn source_sum(path: &str) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let (mut h, mut n) = (0xcbf2_9ce4_8422_2325u64, 0u64);
+    let mut b = [0u8; 256];
+    loop {
+        let got = f.read(&mut b).ok()?;
+        if got == 0 {
+            break;
+        }
+        for &x in &b[..got] {
+            h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
+        }
+        n += got as u64;
+    }
+    Some(format!("{n} {h:016x}"))
+}
+
+/// The `.abi<N>` folders in `card_dir` (their N).
+#[optimize(size)]
+fn abi_dirs(card_dir: &str) -> Vec<u8> {
+    use esp_idf_sys as sys;
+    let mut out = Vec::new();
+    let Ok(path) = std::ffi::CString::new(format!("0:{card_dir}")) else { return out };
+    // SAFETY: plain data FatFs fills, the directory closed before return.
+    unsafe {
+        let mut d: sys::FF_DIR = std::mem::zeroed();
+        if sys::f_opendir(&mut d, path.as_ptr()) != sys::FRESULT_FR_OK {
+            return out;
+        }
+        let mut fi: sys::FILINFO = std::mem::zeroed();
+        while sys::f_readdir(&mut d, &mut fi) == sys::FRESULT_FR_OK && fi.fname[0] != 0 {
+            if fi.fattrib as u32 & sys::AM_DIR != 0 {
+                let name = std::ffi::CStr::from_ptr(fi.fname.as_ptr()).to_str().unwrap_or("");
+                if let Some(n) = name.strip_prefix(".abi").and_then(|n| n.parse::<u8>().ok()) {
+                    out.push(n);
+                }
+            }
+        }
+        sys::f_closedir(&mut d);
+    }
+    out
+}
+
+/// `base`'s kept files in the folder `d` gone.
+fn drop_kept_in(d: &str, base: &str) {
+    let _ = fs::remove_file(format!("{d}/{base}.psb"));
+    let _ = fs::remove_file(format!("{d}/{base}.src"));
+}
+
+/// Before an HTTP write, delete or move of `fs_path` (`http`): another
+/// version's `.psb` about to be written over is kept aside first (as a
+/// compile does); a source written, deleted or moved, or a `.psb` deleted
+/// or moved, takes its kept copies with it (they are for the text that was).
+#[optimize(size)]
+pub fn before_http_change(fs_path: &str, write: bool) {
+    let Some((dir, name)) = fs_path.rsplit_once('/') else { return };
+    if formula_key(fs_path).is_none() || !dir.ends_with("/formulas") {
+        return;
+    }
+    if let (Some(base), true) = (stem(name, ".psb"), write) {
+        keep_old(dir, fs_path, base);
+        return;
+    }
+    let Some(base) = stem(name, ".psi").or_else(|| stem(name, ".psb")) else { return };
+    let card_dir = dir.strip_prefix(config::SD_MOUNT).unwrap_or(dir);
+    for n in abi_dirs(card_dir) {
+        drop_kept_in(&abi_dir(dir, n), base);
+    }
+}
+
 /// The folder a version's compiled files are kept in: `/formulas/.abi<N>`
 /// (a dot folder: no listing, count or playlist sees it).
 fn abi_dir(dir: &str, abi: u8) -> String {
@@ -583,6 +669,11 @@ fn keep_old(dir: &str, psb_path: &str, base: &str) {
     let _ = fs::create_dir(&d);
     let to = format!("{d}/{base}.psb");
     let _ = fs::remove_file(&to);
+    // (Bound to its source by content: put back only beside the same text.)
+    let Some(sum) = source_sum(&format!("{dir}/{base}.psi")) else { return };
+    if fs::write(format!("{d}/{base}.src"), sum.as_bytes()).is_err() {
+        return;
+    }
     match fs::rename(psb_path, &to) {
         Ok(()) => log::info!("formulas: /formulas/{base}.psb (format {}) kept in .abi{}/", h[3], h[3]),
         Err(e) => log::warn!("formulas: /formulas/{base}.psb not kept ({e})"),
@@ -600,11 +691,20 @@ fn restore(dir: &str, base: &str, k: u32) -> bool {
     if h.len() < 4 || &h[..3] != b"PSB" || h[3] != psi::psb::ABI {
         return false;
     }
+    // The source it was compiled from, by content (a clock-less panel's
+    // dates, or a copy's, say nothing): another text is compiled instead.
+    let kept = fs::read_to_string(format!("{}/{base}.src", abi_dir(dir, psi::psb::ABI))).unwrap_or_default();
+    if kept.is_empty() || source_sum(&format!("{dir}/{base}.psi")).as_deref() != Some(kept.as_str()) {
+        log::info!("formulas: /formulas/{base}.psb kept in .abi{}/ is for another text of its source: compiled instead", psi::psb::ABI);
+        drop_kept_in(&abi_dir(dir, psi::psb::ABI), base);
+        return false;
+    }
     let to = format!("{dir}/{base}.psb");
     keep_old(dir, &to, base);
     let _ = fs::remove_file(&to);
     match fs::rename(&from, &to) {
         Ok(()) => {
+            let _ = fs::remove_file(format!("{}/{base}.src", abi_dir(dir, psi::psb::ABI)));
             log::info!("formulas: /formulas/{base}.psb put back from .abi{}/", psi::psb::ABI);
             true
         }
@@ -1358,8 +1458,23 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     let compiled = |base: &str| {
         entries.iter().find(|e| stem(&e.name, ".psb").is_some_and(|s| s.eq_ignore_ascii_case(base)))
     };
+    // Kept versions' folders: this version's and the one before it only
+    // (the boot's pass; older ones go).
+    if opts.wait {
+        for n in abi_dirs(card_dir) {
+            if n != psi::psb::ABI && n.wrapping_add(1) != psi::psb::ABI {
+                let d = abi_dir(&dir, n);
+                for e in list(&format!("{card_dir}/.abi{n}")) {
+                    let _ = fs::remove_file(format!("{d}/{}", e.name));
+                }
+                let _ = fs::remove_dir(&d);
+                log::info!("formulas: /formulas/.abi{n}/ removed (two versions old)");
+            }
+        }
+    }
     // This version's compiled files kept from before (`keep_old`): put back
-    // instead of compiled when their source has not changed since.
+    // instead of compiled when their source has not changed since (by
+    // content: `restore`).
     let kept = list(&format!("{card_dir}/.abi{}", psi::psb::ABI));
     let mut c = Counts::default();
     let mut left = Left::default();
@@ -1373,6 +1488,13 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         let base = stem(name, ".psi").unwrap_or(name);
         let psb_path = format!("{dir}/{base}.psb");
         let k = key(&format!("{card_dir}/{base}"));
+        // Past the boot's time, no more header reads (the format check
+        // reads one per file) or put-backs: the rest queued.
+        if !abi_same && opts.until.is_some_and(|u| Instant::now() >= u) {
+            c.queued += 1;
+            stopped = true;
+            continue;
+        }
         let checked = if redo.contains(&k) {
             State::Stale("refused where it played")
         } else {
@@ -1385,6 +1507,11 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
             }
             State::Failed => {
                 c.failed += 1;
+                continue;
+            }
+            State::Slow => {
+                c.short += 1;
+                left.heavy.push(k);
                 continue;
             }
             State::Stale(why) => why,
@@ -1404,7 +1531,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         }
         // Kept from when this version last ran, and still current: back.
         if let Some(e) = kept.iter().find(|e| stem(&e.name, ".psb").is_some_and(|s| s.eq_ignore_ascii_case(base))) {
-            if e.stamp >= psi_entry.stamp && e.size > MARK_LEN && restore(&dir, base, k) {
+            if e.size > MARK_LEN && !opts.until.is_some_and(|u| Instant::now() >= u) && restore(&dir, base, k) {
                 c.prepared += 1;
                 if redo.contains(&k) {
                     redone.push(k);
@@ -1632,9 +1759,12 @@ fn compile_one(
         c.short += 1;
         return Done::Short { compiled: false };
     }
-    // Another version's compiled file: kept aside before it is first
-    // overwritten, for a return to that version.
-    keep_old(dir, &psb_path, base);
+    // Another version's compiled file, for its source as it is (its date
+    // not older): kept aside before it is first overwritten, for a return
+    // to that version. (Older than its source: it is for another text.)
+    if why == "prepared for another version" {
+        keep_old(dir, &psb_path, base);
+    }
     // Marked first: a compile that crashes the board leaves it so, and the
     // next start moves on. (Meanwhile the panel finds the mark if it plays
     // this Formula: skipped as "does not compile" for the compile's few
@@ -1694,7 +1824,17 @@ fn compile_one(
         Ok(b) => b,
         Err(e) if e.msg == psi::NO_MEMORY => {
             if GUARD_TIMED_OUT.load(Relaxed) {
-                log::warn!("formulas: /formulas/{name} not prepared: its compile took too long ({took} ms), stopped");
+                // (Noted beside its source, so the next starts don't spend
+                // the time again: until the source changes.)
+                log::warn!("formulas: /formulas/{name} not prepared: its compile took too long ({took} ms), stopped; not tried again until it changes");
+                let mut m = [0u8; MARK_LEN as usize + 1];
+                m[..12].copy_from_slice(&mark_bytes(psi_entry));
+                m[12] = MARK_SLOW;
+                if put(&psb_path, &m) {
+                    shorts.push(format!("/formulas/{name}"));
+                    c.short += 1;
+                    return Done::Short { compiled: true };
+                }
             } else {
                 log::warn!("formulas: /formulas/{name} not prepared: the compile ran short of memory (it keeps the heap's reserve)");
             }

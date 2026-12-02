@@ -28,8 +28,12 @@ export async function ready(st) {
     const bad = await S.prepare(say, true);
     // (Settings › Device says these, not "getting them ready", while the panel counts them.)
     app.unreadyNames = bad;
+    app.unreadyOther = !!bad.other;
+    if (bad.other) { toast('This page is a different version from the panel: reload it to get your Formulas ready', 'bad', null, true); return; }
+    // (The panel was writing one itself: asked again at the next status, quietly.)
+    if (bad.busy) last = '';
     if (bad.length) toast(`Couldn’t get ${bad.length == 1 ? '“' + bad[0] + '”' : bad.length + ' of your Formulas (' + bad.slice(0, 3).map((x) => '“' + x + '”').join(', ') + (bad.length > 3 ? ', …' : '') + ')'} ready for the panel: open ${bad.length == 1 ? 'it' : 'them'} in Formulas and save again`, 'bad', null, true);
-    else if (said) toast('Your Formulas are ready for the panel', 'ok');
+    else if (said && !bad.busy) toast('Your Formulas are ready for the panel', 'ok');
   } catch {
     // (Not said: the listing or a write failed, and the view that asked says
     // that; Settings › Device keeps saying they aren't ready. Tried again at

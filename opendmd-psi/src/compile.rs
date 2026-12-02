@@ -227,7 +227,8 @@ const HEAP_FLOOR: usize = 16 * 1024;
 fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
     if v.len() == v.capacity() {
-        if !guard_ok((v.capacity().max(4)) * core::mem::size_of::<T>()) {
+        // (The block the growth asks for: double, 4 at least.)
+        if !guard_ok((v.capacity() * 2).max(4) * core::mem::size_of::<T>()) {
             return Err(no_memory());
         }
         v.try_reserve(1).map_err(|_| no_memory())?;
@@ -240,7 +241,9 @@ fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn try_extend<T: Copy>(v: &mut Vec<T>, s: &[T]) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
-    if !guard_ok((v.len() + s.len()) * core::mem::size_of::<T>()) {
+    // (Only a growth asks: the block it takes, double or what fits.)
+    let want = v.len() + s.len();
+    if want > v.capacity() && !guard_ok((v.capacity() * 2).max(want).max(4) * core::mem::size_of::<T>()) {
         return Err(no_memory());
     }
     v.try_reserve(s.len()).map_err(|_| no_memory())?;
@@ -5209,7 +5212,7 @@ impl<'s> Parser<'s> {
             let t = self.peek();
             match t.tok {
                 Tok::Raw => {
-                    raws.push(t);
+                    try_push(&mut raws, t)?;
                     self.next();
                 }
                 Tok::RBrace => {
@@ -5321,9 +5324,15 @@ impl<'s> Parser<'s> {
             3..=4 => 1,
             _ => 2,
         };
+        // (Its width checked before anything is sized by it: a damaged
+        // source's one 30 KB row must not ask for hundreds of KB.)
+        if w > 64 {
+            // E915.
+            return self.err(rows[0], format!("a sprite's rows are as wide as its first ({w} characters), at most 64"));
+        }
         let ppw = 32 >> lb;
         let wpr = w.div_ceil(ppw);
-        let mut words: Vec<i32> = Vec::with_capacity(1 + chars.len() + rows.len() * wpr);
+        let mut words: Vec<i32> = try_with_capacity(1 + chars.len() + rows.len() * wpr)?;
         words.push(
             (w as u32
                 | (fh as u32) << 8
@@ -9187,6 +9196,12 @@ fn emit(
     // them, the fast part without the slow steps).
     // (Lists of their own only for a `rate` formula: this is where the
     // compile's heap peaks.)
+    // The lowering's scratch lists below are plain (each at most
+    // `MAX_NODES` entries): their room asked of the host once, about 24 B a
+    // node held at once at most.
+    if !guard_ok(n.max(64) * 24) {
+        return Err(no_memory());
+    }
     let none = alloc::vec![false; n];
     let mut in_slow = Vec::new();
     if let Some(sl) = slow {

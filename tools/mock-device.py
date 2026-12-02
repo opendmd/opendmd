@@ -5876,6 +5876,7 @@ def parse_args():
                     help="seconds a name check listens when no one answers (the firmware's 1.2)")
     ap.add_argument("--variant", choices=sorted(OTA_CURRENT), default="4mb",
                     help="the flash layout the mock's firmware is built for (GET /api/firmware, /api/status)")
+    ap.add_argument("--psi-abi", type=int, help="the compiled format the (mock) player plays, as /api/status psi_abi (default the web app's: a newer panel than its page, for one)")
     ap.add_argument("--no-formulas", action="store_true",
                     help="a firmware build without Formulas (features [], psi_abi null: /api/play of one a 501, "
                          "look_formula a 400, a playlist's Formula lines skipped)")
@@ -5968,6 +5969,9 @@ def main():
         ctx.panel_id = panel_id(mac)
         ctx.variant = args.variant
         ctx.formulas = not args.no_formulas
+        if args.psi_abi is not None:
+            global PSI_ABI
+            PSI_ABI = args.psi_abi
         ctx.connect = connect_state() if args.connect else None
         ctx.power_safe = args.power_safe
         if args.no_formulas:

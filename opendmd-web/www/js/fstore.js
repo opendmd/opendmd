@@ -202,21 +202,33 @@ async function current(file) {
 // short, refused where it played). `say()` before the first one is
 // compiled; the names of the ones that failed. One run at a time: a second
 // call while one runs gets the same.
-let preparing = null;
+let preparing = null, freshRun = false;
 export function prepare(say, fresh) {
-  return (preparing ??= run(say, fresh).finally(() => { preparing = null; }));
+  // (A fresh request never takes a plain run's result: it runs after it.)
+  if (preparing && (freshRun || !fresh)) return preparing;
+  const after = preparing ? preparing.catch(() => {}) : Promise.resolve();
+  freshRun = !!fresh;
+  const p = after.then(() => run(say, fresh));
+  preparing = p;
+  p.catch(() => {}).finally(() => { if (preparing === p) { preparing = null; freshRun = false; } });
+  return p;
 }
+// The names that failed; `.busy`: how many the panel said wait for (a 503:
+// it was writing that Formula itself), `.other`: this page and the panel
+// are of different versions, nothing written.
 async function run(say, fresh) {
   if (!card) return [];
+  // A page of another version than the panel's player (a tab left open
+  // across an update, an old pack) writes nothing: its files would be ones
+  // the player can't play.
+  if (app.status?.psi_abi != null && app.status.psi_abi !== abi()) return Object.assign([], { other: true });
   if (fresh) checked.clear();
-  const stale = fresh || (app.status?.psi_abi != null && app.status.psi_abi !== abi());
-  if (!fresh && stale && app.status.psi_abi > abi()) return [];
-  let n = 0;
+  let n = 0, busy = 0;
   const bad = [];
   for (const f of cache) {
-    if (!f.file || (!stale && built.has(psb(f.file).toLowerCase()) && await current(f.file))) continue;
-    if (!n && !bad.length) say?.();
-    await compile(f.file, f.src).then(() => n++, () => bad.push(f.name));
+    if (!f.file || (!fresh && built.has(psb(f.file).toLowerCase()) && await current(f.file))) continue;
+    if (!n && !bad.length && !busy) say?.();
+    await compile(f.file, f.src).then(() => n++, (e) => (e?.status == 503 ? busy++ : bad.push(f.name)));
   }
-  return bad;
+  return Object.assign(bad, { busy });
 }
