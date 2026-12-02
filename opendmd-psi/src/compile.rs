@@ -64,7 +64,7 @@ static STACK_HIT: Cell = Cell::new();
 /// A word the host sets for its compile (the floor, the hit, the guard):
 /// a relaxed atomic; in the host's tests one per thread (they compile in
 /// parallel: one test's floor must not stop another's compile).
-struct Cell(core::sync::atomic::AtomicUsize);
+struct Cell(#[cfg_attr(test, allow(dead_code))] core::sync::atomic::AtomicUsize);
 impl Cell {
     const fn new() -> Cell {
         Cell(core::sync::atomic::AtomicUsize::new(0))
