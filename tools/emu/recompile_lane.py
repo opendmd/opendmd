@@ -188,6 +188,7 @@ class Lane:
                 e.kill()
         print(f"recompile: log {e.log}", flush=True)
         self.put_back(built)
+        self.written_behind(built)
         if getattr(self.a, "census_seeded", None):
             self.cut_short(built)
 
@@ -235,6 +236,35 @@ class Lane:
             self.expect(got == built[stem] and kept == old(self.work, stem), "put back", f"/formulas/{stem}.psb not this version's, or the old one not in .abi3")
         self.ok("put back", f"from boot A's card: {len(want_back)} put back from .abi4 (no compile), the old ones kept in .abi3; "
                 "a changed source (newer) and another text with an older date compiled instead")
+
+    def written_behind(self, built):
+        """Boot D, from boot A's card, its record (`.psb-abi`) as A left it: the .psb files
+        replaced behind the panel's back with the old format's (a downgrade's web app writes
+        them, the older firmware leaves the record alone; then this version again). The record
+        no longer matches the files: their headers are read, none is called current, every one
+        is prepared again in the boot's pass, and none plays before it is."""
+        card = self.work / "card-d.img"
+        shutil.copyfile(self.out, card)
+        live = [s for s in EIGHT if s != "waterfall"]
+        for stem in live:
+            (self.work / "d.psb").write_bytes(old(self.work, stem))
+            subprocess.run(["mcopy", "-o", "-i", str(card), str(self.work / "d.psb"), f"::/formulas/{stem}.psb"], env=MT_ENV, check=True, capture_output=True)
+        e, api, out = self.emu("D", self.a.seeded, card, seconds=240)
+        try:
+            e.wait_for(CHECKED, 300, what="the boot's pass")
+            chk = e.find(CHECKED)[0][0]
+            prepared = {m[1] for i, m in e.find(PREPARED) if i < chk} | {m[1] for i, m in e.find(PUT_BACK) if i < chk}
+            self.expect(set(live) <= prepared, "written behind", f"prepared in the boot's pass: {sorted(prepared)} (want all of {sorted(live)})")
+            summ = [m for _, m in e.find(re.compile(r"formulas: (\d+) on the card: .* in (\d+) ms"))]
+            st = api.wait_up(900)
+            c = st.get("card_formulas") or {}
+            self.expect(c.get("current", 0) <= c.get("sources", 0) - len(live), "written behind", f"files of the old format counted current: {c}")
+            for i, m in e.find(PLAYED):
+                if m[1] in live:
+                    self.expect(i > chk, "written behind", f"/formulas/{m[1]}.psi played before its pass")
+        finally:
+            e.kill()
+        self.ok("written behind", f"old-format files under this version's record: headers read, all {len(live)} prepared in the boot's pass ({summ[0][0][:120] if summ else ''})")
 
     def cut_short(self, built):
         """Boot B (a test image: its boot budget from the card): the boot's pass cut at 1 ms,

@@ -153,6 +153,24 @@ const MARK_SLOW: u8 = b'T';
 /// The ABI the last full check of the card's `.psb` headers ran under.
 const ABI_FILE: &str = ".psb-abi";
 
+/// What [`ABI_FILE`] holds: the ABI (its first byte, as earlier firmware
+/// reads it), then a sum of every `.psb`'s name, size and date (hex, 16)
+/// and a line end: a `.psb` written, removed or replaced since (by anything)
+/// changes it, and the headers are read again.
+fn abi_record(entries: &[Entry]) -> Vec<u8> {
+    let mut sum = 0u64;
+    for e in entries.iter().filter(|e| stem(&e.name, ".psb").is_some()) {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in e.name.bytes().map(|b| b.to_ascii_lowercase()).chain(e.size.to_le_bytes()).chain(e.stamp.to_le_bytes()) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        sum = sum.wrapping_add(h);
+    }
+    let mut out = vec![psi::psb::ABI, b' '];
+    out.extend_from_slice(format!("{sum:016x}\n").as_bytes());
+    out
+}
+
 /// What a mount found and did.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Counts {
@@ -1452,9 +1470,14 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     };
     // The refused ones dealt with (prepared, or found not to compile).
     let mut redone: Vec<u32> = Vec::new();
+    // The record says this player's format, and the compiled files are the
+    // ones it was written over (their names, sizes and dates): only then
+    // are their headers not read. (Another firmware's web app may have
+    // written them since: going back to 1.1.0-beta.5 and forward again
+    // left ABI-3 files under a record of 4, all taken as current.)
     let abi_same = redo.is_empty()
         && entries.iter().any(|e| e.name == ABI_FILE)
-        && head(&abi_path, 4).first().is_some_and(|&b| b == psi::psb::ABI);
+        && head(&abi_path, 20) == abi_record(&entries);
     let compiled = |base: &str| {
         entries.iter().find(|e| stem(&e.name, ".psb").is_some_and(|s| s.eq_ignore_ascii_case(base)))
     };
@@ -1609,7 +1632,8 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     // Every header checked under this ABI (and every source looked at):
     // record it, so the next start reads none.
     if !abi_same && c.short + c.queued == 0 && n_sources < MAX_FILES {
-        let _ = fs::write(&abi_path, [psi::psb::ABI, b'\n']);
+        // (Over the files as they are now: this pass's compiles included.)
+        let _ = fs::write(&abi_path, abi_record(&list(card_dir)));
     }
     // The refused ones dealt with leave the card's list, and any whose
     // source is gone; the rest (or one noted meanwhile, `tick`) stay for a
