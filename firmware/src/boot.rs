@@ -388,11 +388,13 @@ fn run(task: BootTask) {
         network_decided(&status, &snapshot);
         // The start-up show's Formula as the card's settings name it: one
         // of the card's read here, where the card is this task's, while the
-        // show runs; any other told when it is not NVS's. Then room for the
-        // index beside it (`show::make_room_for_index`).
+        // show runs; any other told when it is not NVS's. Then (after the
+        // card's Formulas, below) room for the index beside it
+        // (`show::make_room_for_index`).
+        #[cfg(feature = "psi")]
+        let mut sent = false;
         #[cfg(feature = "psi")]
         {
-            let mut sent = false;
             if snapshot.boot_show != opendmd_core::boot::ShowLength::Off {
                 let file = opendmd_core::synth::formula_file(&snapshot.boot_formula);
                 if file.is_some() || snapshot.boot_formula != nvs_boot {
@@ -400,7 +402,6 @@ fn run(task: BootTask) {
                     sent = tx.send(Event::Formula(Box::new((snapshot.boot_formula.clone(), read)))).is_ok();
                 }
             }
-            crate::show::make_room_for_index(sent);
         }
         // The card's Formulas, compiled where their compiled files are
         // missing or stale (an update that changed the compiled format,
@@ -415,16 +416,17 @@ fn run(task: BootTask) {
         {
             crate::card_formulas::prepare_at_boot(&settings);
             log::info!("boot: card Formulas checked (stack {} B unused)", stack_unused());
+            crate::show::make_room_for_index(sent);
         }
         let mut handover = prepare(c, &snapshot, &status);
         crate::heapmap::cp("playlist index (prepare)");
         handover.settings = card_settings;
-        let _ = tx.send(Event::Ready(Box::new(handover)));
-        let ready = t0.elapsed().as_millis();
         if online {
             start_http(ctx);
             crate::heapmap::cp("httpd + stream task");
         }
+        let _ = tx.send(Event::Ready(Box::new(handover)));
+        let ready = t0.elapsed().as_millis();
         if online {
             crate::www::init();
             // A pack an update left on the card, when flash has none (`www.rs`).

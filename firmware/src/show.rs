@@ -147,11 +147,24 @@ impl Text {
             None if ready => "",
             None if s.sd_formatting => CARD_FORMATTING,
             None if s.sd_mounted && !s.sd_readable => CARD_UNREADABLE,
+            None if s.sd_mounted && preparing() => PREPARING,
             None if s.sd_mounted => "Loading the playlist",
             None => s.sd_error.as_deref().map_or("Reading the card", plain),
         };
         t
     }
+}
+
+/// The status card while the boot prepares the card's Formulas
+/// (`card_formulas::preparing`: an update changed the compiled format, or
+/// Formulas were copied onto the card), before anything plays.
+const PREPARING: &str = "Preparing Formulas";
+
+fn preparing() -> bool {
+    #[cfg(feature = "psi")]
+    return crate::card_formulas::preparing();
+    #[cfg(not(feature = "psi"))]
+    false
 }
 
 /// A mount error in plain words. Without a card-detect pin a missing card
@@ -730,7 +743,9 @@ impl Screen {
         match self.scene {
             Scene::Playing => self.show_card(None, t),
             Scene::Show if self.len == ShowLength::Off => {
-                if self.no_card || self.over {
+                // (Show off: dark, unless there is something to say: no
+                // card, nothing to play, or Formulas being prepared.)
+                if self.no_card || self.over || preparing() {
                     self.show_card(None, t);
                 }
             }

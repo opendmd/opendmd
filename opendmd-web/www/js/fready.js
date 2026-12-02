@@ -22,11 +22,13 @@ export async function ready(st) {
   try {
     if (!hasCompiler()) { const [m, x] = await load('pkg-psi', ''); compiler({ ...m, mem: x.memory }); }
     const S = await import('./fstore.js');
-    await S.load();
+    await S.loaded();
     let said = false;
     const say = () => (said = true, toast(n == 1 ? 'Getting one of your Formulas ready for the panel…' : `Getting ${n} of your Formulas ready for the panel…`));
     const bad = await S.prepare(say, true);
-    if (bad) toast(`Couldn’t get ${bad} of your Formulas ready for the panel: open Formulas and save ${bad == 1 ? 'it' : 'them'} again`, 'bad', null, true);
+    // (Settings › Device says these, not "getting them ready", while the panel counts them.)
+    app.unreadyNames = bad;
+    if (bad.length) toast(`Couldn’t get ${bad.length == 1 ? '“' + bad[0] + '”' : bad.length + ' of your Formulas (' + bad.slice(0, 3).map((x) => '“' + x + '”').join(', ') + (bad.length > 3 ? ', …' : '') + ')'} ready for the panel: open ${bad.length == 1 ? 'it' : 'them'} in Formulas and save again`, 'bad', null, true);
     else if (said) toast('Your Formulas are ready for the panel', 'ok');
   } catch {
     // (Not said: the listing or a write failed, and the view that asked says

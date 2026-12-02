@@ -58,36 +58,95 @@ fn no_memory() -> Error {
 /// level that finds its frame under it stops with [`NO_MEMORY`] (and
 /// [`stack_floor_hit`] says so) instead of running off the stack. One
 /// compile at a time.
-static STACK_FLOOR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-static STACK_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static STACK_FLOOR: Cell = Cell::new();
+static STACK_HIT: Cell = Cell::new();
+
+/// A word the host sets for its compile (the floor, the hit, the guard):
+/// a relaxed atomic; in the host's tests one per thread (they compile in
+/// parallel: one test's floor must not stop another's compile).
+struct Cell(core::sync::atomic::AtomicUsize);
+impl Cell {
+    const fn new() -> Cell {
+        Cell(core::sync::atomic::AtomicUsize::new(0))
+    }
+    #[cfg(not(test))]
+    #[inline]
+    fn get(&self) -> usize {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    fn set(&self, v: usize) {
+        self.0.store(v, core::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    fn get(&self) -> usize {
+        let key = self as *const Cell as usize;
+        CELLS.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map_or(0, |&(_, v)| v))
+    }
+    #[cfg(test)]
+    fn set(&self, v: usize) {
+        let key = self as *const Cell as usize;
+        CELLS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.retain(|(k, _)| *k != key);
+            c.push((key, v));
+        })
+    }
+}
+#[cfg(test)]
+std::thread_local! {
+    static CELLS: core::cell::RefCell<alloc::vec::Vec<(usize, usize)>> = const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
 
 /// Bound the next compiles' stack at `floor` (an address; 0: none), and
 /// clear [`stack_floor_hit`]. The stack grows down: set it to the task's
 /// stack base plus a margin for the deepest calls below a parser level
 /// (the allocator's, an error's text: ~3 KB on the ESP32).
 pub fn set_stack_floor(floor: usize) {
-    use core::sync::atomic::Ordering::Relaxed;
-    STACK_FLOOR.store(floor, Relaxed);
-    STACK_HIT.store(false, Relaxed);
+    STACK_FLOOR.set(floor);
+    STACK_HIT.set(0);
 }
 
 /// Whether a compile since [`set_stack_floor`] stopped at the floor.
 pub fn stack_floor_hit() -> bool {
-    STACK_HIT.load(core::sync::atomic::Ordering::Relaxed)
+    STACK_HIT.get() != 0
+}
+
+/// The host's check before each of the compile's fallible allocations
+/// (`bytes`, the block it is about to ask for) and at each parser level
+/// (0): false stops the compile with [`NO_MEMORY`] (a panel keeps a heap
+/// reserve and a time bound this way: an infallible allocation elsewhere
+/// never meets an empty heap). One compile at a time; `None`: no check.
+static GUARD: Cell = Cell::new();
+
+/// Set [`GUARD`]'s check.
+pub fn set_guard(check: Option<fn(usize) -> bool>) {
+    GUARD.set(check.map_or(0, |f| f as usize));
+}
+
+/// [`GUARD`]'s check for `bytes`.
+#[inline]
+pub(crate) fn guard_ok(bytes: usize) -> bool {
+    let g = GUARD.get();
+    if g == 0 {
+        return true;
+    }
+    // SAFETY: only ever a `fn(usize) -> bool` stored by `set_guard`.
+    let f: fn(usize) -> bool = unsafe { core::mem::transmute(g) };
+    f(bytes)
 }
 
 /// Under the floor now (noted).
 #[inline(always)]
 fn stack_low() -> bool {
-    use core::sync::atomic::Ordering::Relaxed;
-    let floor = STACK_FLOOR.load(Relaxed);
+    let floor = STACK_FLOOR.get();
     if floor == 0 {
         return false;
     }
     let here = 0u8;
     let low = (core::ptr::addr_of!(here) as usize) < floor;
     if low {
-        STACK_HIT.store(true, Relaxed);
+        STACK_HIT.set(1);
     }
     low
 }
@@ -167,6 +226,9 @@ const HEAP_FLOOR: usize = 16 * 1024;
 fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
     if v.len() == v.capacity() {
+        if !guard_ok((v.capacity().max(4)) * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
         v.try_reserve(1).map_err(|_| no_memory())?;
     }
     v.push(x);
@@ -177,6 +239,9 @@ fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn try_extend<T: Copy>(v: &mut Vec<T>, s: &[T]) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
+    if !guard_ok((v.len() + s.len()) * core::mem::size_of::<T>()) {
+        return Err(no_memory());
+    }
     v.try_reserve(s.len()).map_err(|_| no_memory())?;
     v.extend_from_slice(s);
     Ok(())
@@ -202,6 +267,9 @@ fn try_with_capacity<T>(n: usize) -> Result<Vec<T>, Error> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut v = Vec::new();
+        if !guard_ok(n * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
         v.try_reserve_exact(n).map_err(|_| no_memory())?;
         Ok(v)
     }
@@ -1318,6 +1386,9 @@ impl Dag {
         if self.nodes.len() == self.nodes.capacity() {
             let cap = self.nodes.capacity();
             let more = (cap / 2).max(16).min(MAX_NODES - cap);
+            if !guard_ok((cap + more) * core::mem::size_of::<Node>()) {
+                return Err(no_memory());
+            }
             self.nodes
                 .try_reserve_exact(more)
                 .map_err(|_| no_memory())?;
@@ -2642,7 +2713,7 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
-        if stack_low() {
+        if stack_low() || !guard_ok(0) {
             return Err(no_memory());
         }
         let r = self.expr_inner(min_bp);
@@ -5454,7 +5525,7 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
-        if stack_low() {
+        if stack_low() || !guard_ok(0) {
             return Err(no_memory());
         }
         self.in_draw = 1;
@@ -5597,7 +5668,7 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
-        if stack_low() {
+        if stack_low() || !guard_ok(0) {
             return Err(no_memory());
         }
         let outer = self.scope;
@@ -6013,7 +6084,7 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
-        if stack_low() {
+        if stack_low() || !guard_ok(0) {
             return Err(no_memory());
         }
         Ok(outer)
@@ -6467,7 +6538,7 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
-        if stack_low() {
+        if stack_low() || !guard_ok(0) {
             return Err(no_memory());
         }
         self.draw_lines(kw)?;

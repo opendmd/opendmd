@@ -196,20 +196,27 @@ async function current(file) {
 // version than this app writes (left from before an update: the player and
 // this app agree on the version once both are updated, so each file's own
 // header says), or all of them when the player plays another version than
-// this app writes (`/api/status` `psi_abi`). `say()` before the first one is
-// compiled; the ones that failed, counted. `fresh`: every header read again
-// (the panel said some aren't ready: one read as current this session may
-// not be any more).
-export async function prepare(say, fresh) {
-  if (!card) return 0;
+// this app writes (`/api/status` `psi_abi`). `fresh` (the panel said some
+// aren't ready, `card_formulas.unprepared`, and it doesn't say which): every
+// one written again, whatever its file says (older than its source, cut
+// short, refused where it played). `say()` before the first one is
+// compiled; the names of the ones that failed. One run at a time: a second
+// call while one runs gets the same.
+let preparing = null;
+export function prepare(say, fresh) {
+  return (preparing ??= run(say, fresh).finally(() => { preparing = null; }));
+}
+async function run(say, fresh) {
+  if (!card) return [];
   if (fresh) checked.clear();
-  const stale = app.status?.psi_abi != null && app.status.psi_abi !== abi();
-  if (stale && app.status.psi_abi > abi()) return 0;
-  let n = 0, bad = 0;
+  const stale = fresh || (app.status?.psi_abi != null && app.status.psi_abi !== abi());
+  if (!fresh && stale && app.status.psi_abi > abi()) return [];
+  let n = 0;
+  const bad = [];
   for (const f of cache) {
     if (!f.file || (!stale && built.has(psb(f.file).toLowerCase()) && await current(f.file))) continue;
-    if (!n && !bad) say?.();
-    await compile(f.file, f.src).then(() => n++, () => bad++);
+    if (!n && !bad.length) say?.();
+    await compile(f.file, f.src).then(() => n++, () => bad.push(f.name));
   }
   return bad;
 }

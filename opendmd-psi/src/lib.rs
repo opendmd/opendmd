@@ -71,7 +71,7 @@ pub mod world;
 
 #[cfg(feature = "compiler")]
 pub use compile::{
-    compact, compile_declared, compile_heap_estimate, compile_heap_for_tokens, compile_into, compile_largest_block, set_stack_floor, source_tokens, stack_floor_hit,
+    compact, compile_declared, compile_heap_estimate, compile_heap_for_tokens, compile_into, compile_largest_block, set_guard, set_stack_floor, source_tokens, stack_floor_hit,
     compile_layout, compile_look, compile_look_with, compile_measured, compile_opts,
     compile_portable, compile_portable_with, compile_unfused, compile_with, squeeze, Declared,
     DeclaredControl, Info, MAX_ABOUT_TEXT, MAX_DEPTH, MAX_LABEL_TEXT, MAX_NAME_TEXT, MAX_NODES,
@@ -150,6 +150,13 @@ pub fn compile(src: &str) -> Result<Program, Error> {
 /// test panel's heap).
 fn zeroed_program() -> Result<alloc::boxed::Box<Program>, Error> {
     let layout = core::alloc::Layout::new::<Program>();
+    if !compile::guard_ok(layout.size()) {
+        return Err(Error {
+            start: 0,
+            end: 0,
+            msg: alloc::string::String::from(NO_MEMORY),
+        });
+    }
     // SAFETY: `Program` is not zero-sized; a non-null block of `layout`
     // from the global allocator is what `Box` frees, and a Program is
     // integers and arrays of integers all the way down: all-zero is valid.
@@ -158,7 +165,7 @@ fn zeroed_program() -> Result<alloc::boxed::Box<Program>, Error> {
         return Err(Error {
             start: 0,
             end: 0,
-            msg: alloc::string::String::from("not enough memory to compile this formula right now"),
+            msg: alloc::string::String::from(NO_MEMORY),
         });
     }
     Ok(unsafe { alloc::boxed::Box::from_raw(p) })
@@ -197,7 +204,11 @@ pub fn build_with(src: &str, cmp: bool) -> Result<alloc::vec::Vec<u8>, Error> {
         }
         _ => None,
     };
-    Ok(psb::encode(name, &play, look.as_deref().map(|l| -> &Prog { l })))
+    psb::try_encode(name, &play, look.as_deref().map(|l| -> &Prog { l })).ok_or_else(|| Error {
+        start: 0,
+        end: 0,
+        msg: alloc::string::String::from(NO_MEMORY),
+    })
 }
 
 #[cfg(feature = "compiler")]

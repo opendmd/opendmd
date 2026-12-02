@@ -143,6 +143,63 @@ pub enum Which {
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 pub fn encode(name: &str, play: &Prog, look: Option<&Prog>) -> Vec<u8> {
     let mut o = Vec::with_capacity(1024);
+    write(&mut o, name, play, look);
+    o
+}
+
+/// [`encode`], its one block reserved first (counted exactly): `None`
+/// when the heap can't give it (the panel's compile, short of memory,
+/// instead of an abort).
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn try_encode(name: &str, play: &Prog, look: Option<&Prog>) -> Option<Vec<u8>> {
+    let mut n = Count(0);
+    write(&mut n, name, play, look);
+    #[cfg(feature = "compiler")]
+    if !crate::compile::guard_ok(n.0) {
+        return None;
+    }
+    let mut o = Vec::new();
+    o.try_reserve_exact(n.0).ok()?;
+    write(&mut o, name, play, look);
+    Some(o)
+}
+
+/// Where [`write`] puts the bytes: a list, or a count of them.
+trait Sink {
+    fn put(&mut self, b: &[u8]);
+    fn at(&self) -> usize;
+    fn patch(&mut self, at: usize, b: [u8; 2]);
+    fn push(&mut self, b: u8) {
+        self.put(&[b]);
+    }
+    fn extend_from_slice(&mut self, b: &[u8]) {
+        self.put(b);
+    }
+}
+impl Sink for Vec<u8> {
+    fn put(&mut self, b: &[u8]) {
+        Vec::extend_from_slice(self, b);
+    }
+    fn at(&self) -> usize {
+        self.len()
+    }
+    fn patch(&mut self, at: usize, b: [u8; 2]) {
+        self[at..at + 2].copy_from_slice(&b);
+    }
+}
+struct Count(usize);
+impl Sink for Count {
+    fn put(&mut self, b: &[u8]) {
+        self.0 += b.len();
+    }
+    fn at(&self) -> usize {
+        self.0
+    }
+    fn patch(&mut self, _: usize, _: [u8; 2]) {}
+}
+
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+fn write(o: &mut impl Sink, name: &str, play: &Prog, look: Option<&Prog>) {
     o.extend_from_slice(MAGIC);
     o.push(ABI);
     let meta =
@@ -160,16 +217,15 @@ pub fn encode(name: &str, play: &Prog, look: Option<&Prog>) -> Vec<u8> {
         .min(MAX_NAME);
     o.push(cut as u8);
     o.extend_from_slice(&name.as_bytes()[..cut]);
-    put_program(&mut o, play, meta, ins);
+    put_program(o, play, meta, ins);
     if let Some(l) = look {
-        put_program(&mut o, l, meta, ins);
+        put_program(o, l, meta, ins);
     }
-    o
 }
 
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
-fn put_program(o: &mut Vec<u8>, p: &Prog, meta: bool, ins: bool) {
-    let at = o.len();
+fn put_program(o: &mut impl Sink, p: &Prog, meta: bool, ins: bool) {
+    let at = o.at();
     o.extend_from_slice(&[0, 0]);
     for v in [p.frame_end, p.draw_end, p.row_end, p.pixel_end] {
         o.extend_from_slice(&v.to_le_bytes());
@@ -223,8 +279,8 @@ fn put_program(o: &mut Vec<u8>, p: &Prog, meta: bool, ins: bool) {
         o.push(p.ins.base);
         o.extend_from_slice(&p.ins.keys[..n]);
     }
-    let len = (o.len() - at - 2) as u16;
-    o[at..at + 2].copy_from_slice(&len.to_le_bytes());
+    let len = (o.at() - at - 2) as u16;
+    o.patch(at, len.to_le_bytes());
 }
 
 struct Reader<'a> {

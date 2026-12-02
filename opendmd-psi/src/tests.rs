@@ -4200,3 +4200,16 @@ fn a_stack_floor_stops_a_compile_as_short_of_memory() {
     assert!(hit && e.msg == crate::NO_MEMORY, "{}", e.msg);
     assert!(crate::build(&deep).is_ok() && !crate::stack_floor_hit());
 }
+
+#[test]
+fn a_guard_stops_a_compile_as_short_of_memory() {
+    // A host's check that refuses blocks over 4 KB (the panel's heap reserve).
+    fn small(bytes: usize) -> bool {
+        bytes <= 4096
+    }
+    crate::set_guard(Some(small));
+    let e = crate::build("gray(x)");
+    crate::set_guard(None);
+    assert_eq!(e.unwrap_err().msg, crate::NO_MEMORY);
+    assert!(crate::build("gray(x)").is_ok());
+}

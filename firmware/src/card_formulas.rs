@@ -113,6 +113,25 @@ const RETRY_ONLINE: (Duration, u32) = (Duration::from_secs(60), 2);
 /// update that changed the compiled format, Formulas copied onto the card);
 /// the rest goes to the retries and the web app (which prepares them too).
 pub const BOOT_BUDGET: Duration = Duration::from_secs(30);
+
+/// [`BOOT_BUDGET`]; a test image (`emu-census`) takes the card's
+/// `/formulas/.test-boot-budget-ms` instead when there is one (the
+/// recompile lane's cut-short case).
+fn boot_budget() -> Duration {
+    #[cfg(feature = "emu-census")]
+    if let Some(ms) = fs::read_to_string(format!("{}/formulas/.test-boot-budget-ms", config::SD_MOUNT))
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok())
+    {
+        log::info!("formulas: the boot's budget is {ms} ms (a test image)");
+        return Duration::from_millis(ms);
+    }
+    BOOT_BUDGET
+}
+
+/// A compile stops after this long (as short of memory: tried again later
+/// or by the web app), or at the boot's budget if that comes first.
+const COMPILE_MAX: Duration = Duration::from_secs(5);
 /// After a late frame, compiles wait this long.
 const AFTER_LATE: Duration = Duration::from_secs(5);
 /// Card reads and writes go in pieces of this size, the CPU yielded
@@ -121,6 +140,8 @@ const CHUNK: usize = 2 * 1024;
 /// Compiled files the player refused (`engine::set_formula_refused`), to be
 /// prepared again: the card's list of them (hashes of their paths).
 const REDO_FILE: &str = ".psb-redo";
+/// The most keys it holds (each once).
+const REDO_MAX: usize = 64;
 /// The mark written before a compile: `PSB`, ABI 0, then the source's
 /// size and FAT date (date << 16 | time), little-endian.
 const MARK: &[u8; 4] = b"PSB\0";
@@ -512,6 +533,84 @@ fn state(psb: Option<&Entry>, psb_path: &str, psi: &Entry, check_abi: bool) -> S
     }
 }
 
+/// [`compile_guard`]'s reserve (B), deadline (ms since boot) and whether it
+/// stopped a compile for time.
+static GUARD_RESERVE: AtomicU32 = AtomicU32::new(0);
+static GUARD_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+static GUARD_TIMED_OUT: AtomicBool = AtomicBool::new(false);
+
+/// The compiler's check (`psi::set_guard`): before a block of `bytes`, the
+/// heap keeps [`GUARD_RESERVE`] free and has the block; at a parser level
+/// (0), the compile's deadline has not passed. A false stops the compile as
+/// short of memory, so nothing else meets an empty heap (an infallible
+/// allocation would abort the board, its mark then read as "does not
+/// compile").
+fn compile_guard(bytes: usize) -> bool {
+    if bytes == 0 {
+        let late = now_ms().wrapping_sub(GUARD_UNTIL_MS.load(Relaxed)) < u32::MAX / 2;
+        if late {
+            GUARD_TIMED_OUT.store(true, Relaxed);
+        }
+        return !late;
+    }
+    let free = crate::state::free_heap() as usize;
+    free >= bytes + GUARD_RESERVE.load(Relaxed) as usize && crate::state::largest_free_block() >= bytes + 64
+}
+
+/// Milliseconds from now to `t` (0 if past).
+fn ms_until(t: Instant) -> u32 {
+    t.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX / 4)) as u32
+}
+
+/// The folder a version's compiled files are kept in: `/formulas/.abi<N>`
+/// (a dot folder: no listing, count or playlist sees it).
+fn abi_dir(dir: &str, abi: u8) -> String {
+    format!("{dir}/.abi{abi}")
+}
+
+/// Before another version's `.psb` is first overwritten: moved (one
+/// rename, its date kept) to its version's folder, so a return to that
+/// version finds it ([`restore`]). A mark, this version's or none: left.
+fn keep_old(dir: &str, psb_path: &str, base: &str) {
+    let h = head(psb_path, 4);
+    if h.len() < 4 || &h[..3] != b"PSB" || h[3] == 0 || h[3] == psi::psb::ABI {
+        return;
+    }
+    let d = abi_dir(dir, h[3]);
+    let _ = fs::create_dir(&d);
+    let to = format!("{d}/{base}.psb");
+    let _ = fs::remove_file(&to);
+    match fs::rename(psb_path, &to) {
+        Ok(()) => log::info!("formulas: /formulas/{base}.psb (format {}) kept in /formulas/.abi{}/ for a return to that version", h[3], h[3]),
+        Err(e) => log::warn!("formulas: /formulas/{base}.psb (format {}) could not be kept ({e}): compiled over", h[3]),
+    }
+}
+
+/// This version's `.psb` kept from before (`/formulas/.abi<ABI>/<base>.psb`)
+/// put back, the one in its place kept aside first (its own version's
+/// folder). False: not put back (compiled instead).
+fn restore(dir: &str, base: &str, k: u32) -> bool {
+    let Some(_writing) = claim(k) else { return false };
+    let from = format!("{}/{base}.psb", abi_dir(dir, psi::psb::ABI));
+    let h = head(&from, 4);
+    if h.len() < 4 || &h[..3] != b"PSB" || h[3] != psi::psb::ABI {
+        return false;
+    }
+    let to = format!("{dir}/{base}.psb");
+    keep_old(dir, &to, base);
+    let _ = fs::remove_file(&to);
+    match fs::rename(&from, &to) {
+        Ok(()) => {
+            log::info!("formulas: /formulas/{base}.psb put back from /formulas/.abi{}/ (kept from when this version last ran; its source unchanged)", psi::psb::ABI);
+            true
+        }
+        Err(e) => {
+            log::warn!("formulas: /formulas/{base}.psb could not be put back ({e}): compiled instead");
+            false
+        }
+    }
+}
+
 /// A `.psb` just written over HTTP (`path`, filesystem): given its `.psi`'s
 /// date when that is newer, so it counts as current (a panel with no clock
 /// dates what it writes with the firmware's default date, older than a
@@ -620,6 +719,9 @@ fn fits(src: &str, stack_size: usize) -> Result<(), (u32, usize, usize)> {
     let need = stack_size + 512 + heap + look + reserve;
     let stack = stack_size + 512;
     let free = free_heap();
+    if (free as usize) < need {
+        return Err((free, need, crate::state::largest_free_block()));
+    }
     let (b1, b2) = two_largest_blocks();
     let blocks = b1 >= stack + big || (b1 >= stack.max(big) && b2 >= stack.min(big));
     if free as usize >= need && blocks {
@@ -759,26 +861,41 @@ pub fn tick() {
     // A snapshot per slot: each cleared below only if it still holds what
     // was written (one noted meanwhile stays).
     let snap: [u32; 4] = core::array::from_fn(|i| REDO[i].load(Relaxed));
-    let mut line = String::new();
-    for k in snap.iter().filter(|&&k| k != 0) {
-        line.push_str(&format!("{k:08x}\n"));
-    }
     let path = format!("{}/formulas/{REDO_FILE}", config::SD_MOUNT);
+    // Only keys not noted yet (a Formula left unprepared with its old `.psb`
+    // is refused at every play: noted once), and the file kept to
+    // [`REDO_MAX`] keys.
     let written = {
         let _g = REDO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(line.as_bytes())
-        })
+        let had = redo_keys(&path);
+        let mut line = String::new();
+        let mut n = had.len();
+        for &k in snap.iter().filter(|&&k| k != 0) {
+            if had.contains(&k) || line.contains(&format!("{k:08x}")) || n >= REDO_MAX {
+                continue;
+            }
+            line.push_str(&format!("{k:08x}\n"));
+            n += 1;
+        }
+        if line.is_empty() {
+            Ok(false)
+        } else {
+            fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(line.as_bytes()).map(|_| true)
+            })
+        }
     };
     match written {
-        Ok(()) => {
+        Ok(new) => {
             for (slot, &k) in REDO.iter().zip(snap.iter()) {
                 if k != 0 {
                     let _ = slot.compare_exchange(k, 0, Relaxed, Relaxed);
                 }
             }
-            log::info!("formulas: a compiled file the panel refused is prepared again at the next start");
+            if new {
+                log::info!("formulas: a compiled file the panel refused is prepared again at the next start");
+            }
         }
         // Kept for the next tick.
         Err(e) => log::warn!("formulas: noting a refused compiled file on the card failed ({e}); tried again"),
@@ -814,8 +931,9 @@ struct Left {
     unwritten: Vec<u32>,
 }
 
-/// Prepare the card's Formulas (the boot task once the card is handed
-/// over, CPU0): a pass; the compiles the heap could not hold, or a busy
+/// Prepare the card's Formulas at boot (the boot task, CPU0, before the
+/// card is handed over and the network starts, for [`BOOT_BUDGET`] at
+/// most): a pass; the compiles the heap could not hold, or a busy
 /// card put off, are tried again by the network worker ([`tick`], see
 /// [`RETRY_OFFLINE`]: a finite number of tries, one compile each). `settings`
 /// for a look that names one ([`crate::formula_look::file_changed`]) and the
@@ -826,7 +944,16 @@ pub fn prepare_at_boot(settings: &Arc<Mutex<crate::nvs_config::Settings>>) -> Co
     BOOTING.store(true, Relaxed);
     let c = prepare_after_handover(settings);
     BOOTING.store(false, Relaxed);
+    PREPARING.store(false, Relaxed);
     c
+}
+
+/// The boot's pass is compiling (the status card says so: `show`).
+static PREPARING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the boot's pass is compiling now.
+pub fn preparing() -> bool {
+    PREPARING.load(Relaxed)
 }
 
 /// [`prepare_at_boot`]'s pass, and a card mounted later's (the network up:
@@ -847,7 +974,7 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
         wait: true,
         compiles: u32::MAX,
         force_short: if cfg!(feature = "emu-census") && !online { 1 } else { 0 },
-        until: Some(t0 + BOOT_BUDGET),
+        until: Some(t0 + boot_budget()),
     };
     let mut shorts = Vec::new();
     let (c, left) = pass(settings, &mut shorts, opts, &[], &[]);
@@ -897,7 +1024,10 @@ fn recount() {
     let tries_left = RETRY.lock().unwrap_or_else(|p| p.into_inner()).take().map(|r| r.left);
     let t0 = Instant::now();
     let mut shorts = Vec::new();
-    let opts = Opts { wait: false, compiles: 1, force_short: 0, until: None };
+    // (Counting only: a compile here could take the source whose `.psb`
+    // the web app is about to write, or the claim a remote add needs; the
+    // retries compile.)
+    let opts = Opts { wait: false, compiles: 0, force_short: 0, until: None };
     let (mut c, left) = pass(settings, &mut shorts, opts, &[], &[]);
     // (This start's prepared stay counted as such, as far as they still are.)
     if let Some(was) = *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
@@ -1083,9 +1213,18 @@ fn put(path: &str, bytes: &[u8]) -> bool {
 /// The cache builder is not waited for: a compile holds
 /// `cache_builder::busy()` ([`claim`]), and the builder stops for it.
 fn give_way(wait: bool) -> bool {
+    give_way_until(wait, None)
+}
+
+/// [`give_way`], waiting no later than `until`. At boot a late frame is
+/// the start-up show's (nothing plays from the card yet): not waited for.
+fn give_way_until(wait: bool, until: Option<Instant>) -> bool {
     for _ in 0..if wait { 1200 } else { 1 } {
+        if until.is_some_and(|u| Instant::now() >= u) {
+            return false;
+        }
         let late = LATE_AT.load(Relaxed);
-        let recent_late = late != 0 && now_ms().wrapping_sub(late) < AFTER_LATE.as_millis() as u32;
+        let recent_late = !BOOTING.load(Relaxed) && late != 0 && now_ms().wrapping_sub(late) < AFTER_LATE.as_millis() as u32;
         if !crate::cache_builder::transfer_in_flight() && !recent_late {
             if wait {
                 std::thread::sleep(Duration::from_millis(20));
@@ -1135,13 +1274,19 @@ impl Drop for Writing {
     }
 }
 
-/// The card's list of refused compiled files, as keys.
+/// The card's list of refused compiled files, as keys (its first
+/// [`REDO_MAX`] lines at most: a file grown by an older firmware is read no
+/// further).
 fn redo_keys(path: &str) -> Vec<u32> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| u32::from_str_radix(l.trim(), 16).ok())
-        .collect()
+    let mut text = String::new();
+    let _ = fs::File::open(path).and_then(|f| f.take(REDO_MAX as u64 * 9).read_to_string(&mut text));
+    let mut keys: Vec<u32> = Vec::new();
+    for k in text.lines().filter_map(|l| u32::from_str_radix(l.trim(), 16).ok()) {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    keys
 }
 
 #[optimize(size)]
@@ -1181,6 +1326,9 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     let compiled = |base: &str| {
         entries.iter().find(|e| stem(&e.name, ".psb").is_some_and(|s| s.eq_ignore_ascii_case(base)))
     };
+    // This version's compiled files kept from before (`keep_old`): put back
+    // instead of compiled when their source has not changed since.
+    let kept = list(&format!("{card_dir}/.abi{}", psi::psb::ABI));
     let mut c = Counts::default();
     let mut left = Left::default();
     let mut budget = opts.compiles;
@@ -1222,13 +1370,24 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
             c.queued += 1;
             continue;
         }
+        // Kept from when this version last ran, and still current: back.
+        if let Some(e) = kept.iter().find(|e| stem(&e.name, ".psb").is_some_and(|s| s.eq_ignore_ascii_case(base))) {
+            if e.stamp >= psi_entry.stamp && e.size > MARK_LEN && restore(&dir, base, k) {
+                c.prepared += 1;
+                if redo.contains(&k) {
+                    redone.push(k);
+                }
+                crate::formula_look::file_changed(settings, &format!("{card_dir}/{base}.psb"), false);
+                continue;
+            }
+        }
         // Past this pass's time (the boot's: the network waits for it).
         if !stopped && opts.until.is_some_and(|u| Instant::now() >= u) {
-            log::warn!("formulas: the boot's {} s for preparing Formulas are up; the rest is prepared later", BOOT_BUDGET.as_secs());
+            log::warn!("formulas: the boot's time for preparing Formulas is up; the rest is prepared later (by the retries and the web app)");
             stopped = true;
         }
         // Past this pass's compiles, or the card busy: queued for later.
-        if stopped || budget == 0 || !give_way(opts.wait) {
+        if stopped || budget == 0 || !give_way_until(opts.wait, opts.until) {
             if opts.wait && !stopped {
                 log::warn!("formulas: the card stayed busy; the rest is prepared later");
             }
@@ -1257,7 +1416,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
             c.short += 1;
             continue;
         }
-        match compile_one(settings, psi_entry, &dir, card_dir, base, k, why, &mut c, shorts) {
+        match compile_one(settings, psi_entry, &dir, card_dir, base, k, why, opts.until, &mut c, shorts) {
             Done::Resolved => {
                 budget = budget.saturating_sub(1);
                 left.compiled = true;
@@ -1403,6 +1562,7 @@ fn compile_one(
     base: &str,
     k: u32,
     why: &str,
+    until: Option<Instant>,
     c: &mut Counts,
     shorts: &mut Vec<String>,
 ) -> Done {
@@ -1440,6 +1600,9 @@ fn compile_one(
         c.short += 1;
         return Done::Short { compiled: false };
     }
+    // Another version's compiled file: kept aside before it is first
+    // overwritten, for a return to that version.
+    keep_old(dir, &psb_path, base);
     // Marked first: a compile that crashes the board leaves it so, and the
     // next start moves on. (Meanwhile the panel finds the mark if it plays
     // this Formula: skipped as "does not compile" for the compile's few
@@ -1447,16 +1610,28 @@ fn compile_one(
     if !put(&psb_path, &mark_bytes(psi_entry)) {
         return write_failed(&psb_path, name, false, c);
     }
+    if BOOTING.load(Relaxed) {
+        PREPARING.store(true, Relaxed);
+    }
     let before = crate::state::free_heap();
     let started = Instant::now();
+    // The compile's guard: its heap reserve kept at every fallible
+    // allocation, and its time bound at every parser level.
+    let deadline = started + COMPILE_MAX;
+    let deadline = until.map_or(deadline, |u| u.min(deadline));
+    GUARD_RESERVE.store(if BOOTING.load(Relaxed) { BOOT_RESERVE } else { RESERVE } as u32, Relaxed);
+    GUARD_UNTIL_MS.store(now_ms().wrapping_add(ms_until(deadline)), Relaxed);
+    GUARD_TIMED_OUT.store(false, Relaxed);
     // On the small stack first, its floor set; past it, on the big one if
     // the heap holds that.
     let build = |stack: usize| {
         crate::psi_stack::run_with_prio(stack, Some(1), || {
             let top = 0u8;
             psi::set_stack_floor(core::ptr::addr_of!(top) as usize - (stack - FLOOR_MARGIN));
+            psi::set_guard(Some(compile_guard));
             let r = psi::build(&src);
             let deep = psi::stack_floor_hit();
+            psi::set_guard(None);
             psi::set_stack_floor(0);
             (r, deep)
         })
@@ -1486,7 +1661,11 @@ fn compile_one(
     let bytes = match built {
         Ok(b) => b,
         Err(e) if e.msg == psi::NO_MEMORY => {
-            log::warn!("formulas: /formulas/{name} not prepared: the compile ran short of memory");
+            if GUARD_TIMED_OUT.load(Relaxed) {
+                log::warn!("formulas: /formulas/{name} not prepared: its compile took too long ({took} ms), stopped");
+            } else {
+                log::warn!("formulas: /formulas/{name} not prepared: the compile ran short of memory (it keeps the heap's reserve)");
+            }
             let _ = fs::remove_file(&psb_path);
             shorts.push(format!("/formulas/{name}"));
             c.short += 1;
