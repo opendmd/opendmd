@@ -240,13 +240,15 @@ fn try_push<T>(v: &mut Vec<T>, x: T) -> Result<(), Error> {
 /// `v.extend_from_slice(s)`, or [`NO_MEMORY`] (wasm: as [`try_push`]).
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 fn try_extend<T: Copy>(v: &mut Vec<T>, s: &[T]) -> Result<(), Error> {
-    #[cfg(not(target_arch = "wasm32"))]
     // (Only a growth asks: the block it takes, double or what fits.)
-    let want = v.len() + s.len();
-    if want > v.capacity() && !guard_ok((v.capacity() * 2).max(want).max(4) * core::mem::size_of::<T>()) {
-        return Err(no_memory());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let want = v.len() + s.len();
+        if want > v.capacity() && !guard_ok((v.capacity() * 2).max(want).max(4) * core::mem::size_of::<T>()) {
+            return Err(no_memory());
+        }
+        v.try_reserve(s.len()).map_err(|_| no_memory())?;
     }
-    v.try_reserve(s.len()).map_err(|_| no_memory())?;
     v.extend_from_slice(s);
     Ok(())
 }
