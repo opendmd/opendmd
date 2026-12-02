@@ -222,8 +222,9 @@ class Lane:
         try:
             e.wait_for(CHECKED, 300, what="the boot's pass")
             self.expect(bool(e.find(CUT)), "cut short", "no 'time is up' line")
+            e.wait_for(HANDED, 120, what="the handover")
             handed = e.find(HANDED)
-            self.expect(handed and int(handed[0][1][1]) < 10_000, "cut short", f"handed over at {handed and handed[0][1][1]} ms")
+            self.expect(int(handed[0][1][1]) < 10_000, "cut short", f"handed over at {handed[0][1][1]} ms")
             st = api.wait_up(900)
             c = st.get("card_formulas") or {}
             self.expect(c.get("unprepared", 0) >= 7, "cut short", f"unprepared {c.get('unprepared')} after a 1 ms boot pass")
