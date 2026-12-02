@@ -1514,6 +1514,9 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         // Past the boot's time, no more header reads (the format check
         // reads one per file) or put-backs: the rest queued.
         if !abi_same && opts.until.is_some_and(|u| Instant::now() >= u) {
+            if !stopped {
+                log::warn!("formulas: the boot's time for preparing Formulas is up; the rest is prepared later (by the retries and the web app)");
+            }
             c.queued += 1;
             stopped = true;
             continue;
