@@ -199,7 +199,7 @@ impl Sink for Count {
 }
 
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
-fn write(o: &mut impl Sink, name: &str, play: &Prog, look: Option<&Prog>) {
+fn write(o: &mut dyn Sink, name: &str, play: &Prog, look: Option<&Prog>) {
     o.extend_from_slice(MAGIC);
     o.push(ABI);
     let meta =
@@ -224,7 +224,7 @@ fn write(o: &mut impl Sink, name: &str, play: &Prog, look: Option<&Prog>) {
 }
 
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
-fn put_program(o: &mut impl Sink, p: &Prog, meta: bool, ins: bool) {
+fn put_program(o: &mut dyn Sink, p: &Prog, meta: bool, ins: bool) {
     let at = o.at();
     o.extend_from_slice(&[0, 0]);
     for v in [p.frame_end, p.draw_end, p.row_end, p.pixel_end] {

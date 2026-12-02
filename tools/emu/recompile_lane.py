@@ -44,6 +44,30 @@ PREPARE_S = 240
 OLD_ABI = 3
 EIGHT = ["neon-city", "neon-city-2", "rift-patrol", "road-v2", "storm-front", "waterfall", "copper-sky", "big-clock-remix"]
 RED = "too-big"
+GIFS = ["/gifs/Spectrum_Slide/SPECTRUM_SLIDE_01.gif", "/gifs/Pixel_Art/PIXEL_ART_01.gif", "/gifs/Spectrum_Slide/SPECTRUM_SLIDE_02.gif", "/gifs/Pixel_Art/PIXEL_ART_02.gif"]
+MT_ENV = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
+REFUSED = re.compile(r"skipping /formulas/(\S+)\.psi: ")
+NOTED = re.compile(r"formulas: a compiled file the panel refused is prepared again at the next start")
+CUT = re.compile(r"formulas: the boot's time for preparing Formulas is up")
+PUT_BACK = re.compile(r"formulas: /formulas/(\S+)\.psb put back from \.abi(\d+)/")
+KEPT = re.compile(r"formulas: /formulas/(\S+)\.psb \(format (\d+)\) kept in \.abi(\d+)/")
+HANDED = re.compile(r"boot: card handed over (\d+) ms after the boot task started")
+
+
+def card_read(img: Path, path: str, dst: Path) -> bytes | None:
+    """`path` on the card image `img`, or None."""
+    dst.unlink(missing_ok=True)
+    r = subprocess.run(["mcopy", "-o", "-i", str(img), "::" + path, str(dst)], env=MT_ENV, capture_output=True)
+    return dst.read_bytes() if r.returncode == 0 and dst.exists() else None
+
+
+def card_with_dirs(base: Path, out: Path, files: dict[str, bytes]) -> Path:
+    """`offline_lane.make_card`, the folders of `files` made first (in order: a file copied
+    later is newer)."""
+    shutil.copyfile(base, out)
+    for d in sorted({p.rsplit("/", 1)[0] for p in files if p.count("/") > 2}):
+        subprocess.run(["mmd", "-D", "s", "-i", str(out), "::" + d], env=MT_ENV, capture_output=True)
+    return offline_lane.make_card(out, out.with_suffix(".2.img"), files)
 PREPARED = re.compile(r"formulas: /formulas/(\S+)\.psi prepared for the panel \(([^)]*)\): (\d+) B in (\d+) ms; heap (\d+) B free before, (\d+) B at the lowest; compile stack (\d+) B left")
 SHORT = re.compile(r"formulas: /formulas/(\S+)\.psi: short of memory for now \((\d+) B free, (\d+) B needed; largest block (\d+) B, needs (\d+) B and (\d+) B\)")
 PLAYED = re.compile(r"\] /formulas/(\S+)\.psi <- ")
@@ -96,21 +120,25 @@ def host_build(work: Path) -> dict[str, bytes]:
     return built
 
 
+def old(work: Path, stem: str) -> bytes:
+    """The host's build of `stem` with the old ABI's version byte: the firmware before's."""
+    b = bytearray((work / f"{stem}.psb").read_bytes())
+    b[3] = OLD_ABI
+    return bytes(b)
+
+
 def card_files(work: Path) -> Path:
-    """The card: the base card with the nine sources, the eight's old-ABI `.psb`, `.psb-abi` 3
-    and a playlist of GIFs and the eight."""
+    """The card: the base card with the nine sources, every one's old-ABI `.psb` (the red one's
+    too: it is refused at every play, and noted once), `.psb-abi` 3 and a playlist of GIFs, the
+    eight and the red one."""
     files = {}
     for stem, src in sources().items():
         files[f"/formulas/{stem}.psi"] = src
-        if stem != RED:
-            b = bytearray((work / f"{stem}.psb").read_bytes())
-            b[3] = OLD_ABI
-            files[f"/formulas/{stem}.psb"] = bytes(b)
+        files[f"/formulas/{stem}.psb"] = old(work, stem)
     files["/formulas/.psb-abi"] = bytes([OLD_ABI, 0x0A])
-    gifs = ["/gifs/Spectrum_Slide/SPECTRUM_SLIDE_01.gif", "/gifs/Pixel_Art/PIXEL_ART_01.gif", "/gifs/Spectrum_Slide/SPECTRUM_SLIDE_02.gif", "/gifs/Pixel_Art/PIXEL_ART_02.gif"]
     play = []
-    for k, stem in enumerate(EIGHT):
-        play += [gifs[k % len(gifs)], f"/formulas/{stem}.psi"]
+    for k, stem in enumerate(EIGHT + [RED, RED]):
+        play += [GIFS[k % len(GIFS)], f"/formulas/{stem}.psi"]
     files["/filelist.txt"] = ("\n".join(play) + "\n").encode()
     files["/opendmd.json"] = b'{"dwell_min":4,"dwell_max":6,"shuffle":false,"boot_show":"off"}\n'
     return files
@@ -130,23 +158,82 @@ class Lane:
         self.passes.append(line)
         print(line, flush=True)
 
+    def emu(self, label, image: Path, card: Path, seconds=SECONDS):
+        out = self.work / f"card-out-{label}.img"
+        shutil.copyfile(card, out)
+        cmd = [*machine(self.sim, "esp32", image, self.rom, ["--sd-rw", str(out)]),
+               "--max-seconds", str(seconds), "--console", "uart0",
+               "--wifi", WIFI, "--net", "nat", "--hostfwd", f"tcp:127.0.0.1:{PORT}-:80", "--no-dump", "--no-reboot"]
+        e = Emulator(cmd, {"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}, self.logs / f"recompile-{self.stamp}-{label}.log", self.fail_rx, label)
+        e.start()
+        return e, Api(e), out
+
     def run(self):
         built = {p.stem: p.read_bytes() for p in self.work.glob("*.psb")}
+        self.built = built
         card = offline_lane.make_card(self.a.card, self.work / "card.img", card_files(self.work))
-        out = self.work / "card-out.img"
-        shutil.copyfile(card, out)
-        cmd = [*machine(self.sim, "esp32", self.a.seeded, self.rom, ["--sd-rw", str(out)]),
-               "--max-seconds", str(SECONDS), "--console", "uart0",
-               "--wifi", WIFI, "--net", "nat", "--hostfwd", f"tcp:127.0.0.1:{PORT}-:80", "--no-dump", "--no-reboot"]
-        e = Emulator(cmd, {"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}, self.logs / f"recompile-{self.stamp}.log", self.fail_rx, "R")
-        e.start()
-        api = Api(e)
+        e, api, self.out = self.emu("A", self.a.seeded, card)
         try:
             self.boot(e, api, built)
         finally:
             if not e.done:
                 e.kill()
         print(f"recompile: log {e.log}", flush=True)
+        self.put_back(built)
+        if getattr(self.a, "census_seeded", None):
+            self.cut_short(built)
+
+    def put_back(self, built):
+        """Boot C: this version's files kept from before (`.abi4`, newer than their sources) and
+        another version's in their place: put back, not compiled; the others kept in `.abi3`."""
+        files = {}
+        for stem in EIGHT:
+            files[f"/formulas/{stem}.psi"] = sources()[stem]
+            files[f"/formulas/{stem}.psb"] = old(self.work, stem)
+        files["/formulas/.psb-abi"] = bytes([OLD_ABI, 0x0A])
+        for stem in EIGHT:
+            files[f"/formulas/.abi4/{stem}.psb"] = built[stem]
+        files["/filelist.txt"] = ("\n".join(GIFS) + "\n").encode()
+        files["/opendmd.json"] = b'{"dwell_min":4,"dwell_max":6,"shuffle":false,"boot_show":"off"}\n'
+        card = card_with_dirs(self.a.card, self.work / "card-c.img", files)
+        e, api, out = self.emu("C", self.a.seeded, card, seconds=240)
+        try:
+            e.wait_for(CHECKED, 300, what="the boot's pass")
+            back = {m[1] for _, m in e.find(PUT_BACK)}
+            compiled = {m[1] for _, m in e.find(PREPARED)} & set(EIGHT)
+            self.expect(back == set(EIGHT) and not compiled, "put back", f"put back {sorted(back)}, compiled {sorted(compiled)}")
+        finally:
+            e.kill()
+        time.sleep(1)
+        for stem in EIGHT:
+            got = card_read(out, f"/formulas/{stem}.psb", self.work / "x.psb")
+            kept = card_read(out, f"/formulas/.abi3/{stem}.psb", self.work / "y.psb")
+            self.expect(got == built[stem] and kept == old(self.work, stem), "put back", f"/formulas/{stem}.psb not this version's, or the old one not in .abi3")
+        self.ok("put back", "this version's eight put back from .abi4 (no compile), the old ones kept in .abi3")
+
+    def cut_short(self, built):
+        """Boot B (a test image: its boot budget from the card): the boot's pass cut at 1 ms,
+        the network up at once, the rest left to the retries and the web app, which prepares
+        them (each .psb over HTTP)."""
+        files = card_files(self.work)
+        files["/formulas/.test-boot-budget-ms"] = b"1\n"
+        card = offline_lane.make_card(self.a.card, self.work / "card-b.img", files)
+        e, api, out = self.emu("B", self.a.census_seeded, card, seconds=400)
+        try:
+            e.wait_for(CHECKED, 300, what="the boot's pass")
+            self.expect(bool(e.find(CUT)), "cut short", "no 'time is up' line")
+            handed = e.find(HANDED)
+            self.expect(handed and int(handed[0][1][1]) < 10_000, "cut short", f"handed over at {handed and handed[0][1][1]} ms")
+            st = api.wait_up(900)
+            c = st.get("card_formulas") or {}
+            self.expect(c.get("unprepared", 0) >= 7, "cut short", f"unprepared {c.get('unprepared')} after a 1 ms boot pass")
+            for stem in EIGHT + [RED]:
+                code, _, _ = api.raw("PUT", f"/api/files/formulas/{stem}.psb", built[stem])
+                self.expect(code in (200, 201, 204), "cut short", f"PUT {stem}.psb: {code}")
+            st = self.wait_status(api, lambda c: c.get("unprepared") == 0, 180, "the web app's writes did not make them ready")
+            self.ok("cut short", f"the boot's pass stopped at its budget (handed over at {handed[0][1][1]} ms, {c.get('unprepared')} left), the web app's writes made them ready: {json.dumps(st['card_formulas'])}")
+        finally:
+            e.kill()
 
     def wait_status(self, api, cond, timeout, what):
         end = time.time() + timeout
@@ -190,8 +277,12 @@ class Lane:
             self.ok(f"{stem} prepared", f"{mm[2]}: {mm[3]} B in {mm[4]} ms; heap {mm[5]} B free before, {mm[6]} B at the lowest; stack {mm[7]} B left")
         net = e.find(NET_UP)
         chk = e.find(CHECKED)
-        if net and chk:
-            self.ok("before the network", f"the boot's pass ended before the network started ({'yes' if chk[0][0] < net[0][0] else 'NO'})")
+        self.expect(net and chk and chk[0][0] < net[0][0], "boot pass", "the boot's pass did not end before the network started")
+        late = [stem for stem in EIGHT if next(i for i, x in e.find(PREPARED) if x[1] == stem) > chk[0][0]]
+        self.expect(not late, "boot pass", f"prepared after the boot's pass (by a retry): {late}")
+        self.ok("in the boot's pass", "all eight prepared in the boot's pass, before the network started")
+        kept = {m[1] for _, m in e.find(KEPT) if m[2] == str(OLD_ABI)}
+        self.expect(set(EIGHT) <= kept, "kept", f"old files kept in .abi3: {sorted(kept)}")
         self.expect(c.get("unprepared") == 1, "red", f"unprepared {c.get('unprepared')} (want 1: {RED})")
         shorts = [mm for _, mm in e.find(SHORT) if mm[1] == RED]
         self.expect(shorts, "red", f"no 'short of memory' line for {RED}")
@@ -204,6 +295,14 @@ class Lane:
                 p_i = next(j for j, x in e.find(PREPARED) if x[1] == stem)
                 self.expect(i > p_i, "stale", f"/formulas/{stem}.psi played before it was prepared")
         self.ok("nothing stale", f"{len(e.find(PLAYED))} card Formula plays, each after its prepare")
+        # The red one with its old .psb: refused at every play, noted once.
+        end = time.time() + 240
+        while len([1 for _, m in e.find(REFUSED) if m[1] == RED]) < 3 and time.time() < end:
+            time.sleep(5)
+        refused = len([1 for _, m in e.find(REFUSED) if m[1] == RED])
+        noted = len(e.find(NOTED))
+        self.expect(refused >= 2 and noted == 1, "noted once", f"{RED} refused {refused} times, noted {noted} times (want once)")
+        self.ok("noted once", f"{RED} (its old .psb beside it) refused {refused} times, noted on the card once")
         # The web app's way for the red one: its .psb PUT (the host's bytes).
         code, _, _ = api.raw("PUT", f"/api/files/formulas/{RED}.psb", built[RED])
         self.expect(code in (200, 201, 204), "web app", f"PUT {RED}.psb: {code}")
@@ -219,16 +318,18 @@ class Lane:
         self.ok("delete counted", f"sources {st['card_formulas']['sources']} after the delete, no restart")
         e.kill()
         time.sleep(1)
-        # The card written: each .psb the host's build.
+        # The card written: each .psb the host's build, the old one in .abi3, the redo list once.
         for stem in EIGHT:
             if stem == "waterfall":
                 continue
-            dst = self.work / f"out-{stem}.psb"
-            dst.unlink(missing_ok=True)
-            subprocess.run(["mcopy", "-o", "-i", str(self.work / "card-out.img"), f"::/formulas/{stem}.psb", str(dst)], check=True,
-                           env={"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"})
-            self.expect(dst.read_bytes() == built[stem], "same as host", f"/formulas/{stem}.psb is not the host's psi build")
-        self.ok("same as host", "each prepared .psb on the card is the host's psi build of its source")
+            got = card_read(self.out, f"/formulas/{stem}.psb", self.work / f"out-{stem}.psb")
+            self.expect(got == built[stem], "same as host", f"/formulas/{stem}.psb is not the host's psi build")
+            kept = card_read(self.out, f"/formulas/.abi3/{stem}.psb", self.work / f"kept-{stem}.psb")
+            self.expect(kept == old(self.work, stem), "kept", f"/formulas/.abi3/{stem}.psb is not the old file")
+        redo = card_read(self.out, "/formulas/.psb-redo", self.work / "redo.txt")
+        lines = (redo or b"").decode().split()
+        self.expect(len(lines) == len(set(lines)) <= 1, "noted once", f".psb-redo: {lines}")
+        self.ok("same as host", "each prepared .psb on the card is the host's psi build, the old one kept in .abi3, the redo list without repeats")
 
     def expect(self, cond, name, detail):
         if not cond:

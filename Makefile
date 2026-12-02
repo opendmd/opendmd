@@ -1731,11 +1731,15 @@ emu-smoke: emu-build emu-card
 # had them, two of ~22 KB, and one too big for the panel to compile), the
 # release image with WiFi and Remote control on, GIFs playing: all eight
 # prepared within minutes, none played stale, the big one said plainly (and
-# prepared the web app's way, a .psb over HTTP), a delete counted at once.
-# FW_IMAGE=<full.bin> boots that image. EMU_RECOMPILE_OK.
+# prepared the web app's way, a .psb over HTTP; with its old .psb beside it,
+# refused at every play and noted once), a delete counted at once, the old
+# files kept in /formulas/.abi3; then this version's kept files put back
+# (boot C), and the boot's pass cut short by a test budget (boot B, the leak
+# lane's emu-census image). FW_IMAGE=<full.bin> boots that image (A and C).
+# EMU_RECOMPILE_OK.
 emu-recompile: emu-build emu-card
-	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
-	uv run --quiet tools/emu/run.py recompile --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
+	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke && $(MAKE) --no-print-directory emu-image-leak &&) \
+	uv run --quiet tools/emu/run.py recompile --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start --census-image $(EMU_LEAK_IMAGE)) $(EMU_ARGS)
 
 # The offline lane (tools/emu/offline_lane.py): the emu-census image (the API
 # lane's; with WiFi off it takes one card Formula as short at first, so a

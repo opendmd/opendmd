@@ -117,6 +117,7 @@ pub const BOOT_BUDGET: Duration = Duration::from_secs(30);
 /// [`BOOT_BUDGET`]; a test image (`emu-census`) takes the card's
 /// `/formulas/.test-boot-budget-ms` instead when there is one (the
 /// recompile lane's cut-short case).
+#[optimize(size)]
 fn boot_budget() -> Duration {
     #[cfg(feature = "emu-census")]
     if let Some(ms) = fs::read_to_string(format!("{}/formulas/.test-boot-budget-ms", config::SD_MOUNT))
@@ -251,6 +252,7 @@ pub fn note_added(refill: bool) {
 }
 
 /// `,"card_formulas":{…}` for `/api/status` (null before a card mounted).
+#[optimize(size)]
 pub fn status_json() -> String {
     match *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
         None => r#","card_formulas":null"#.into(),
@@ -571,6 +573,7 @@ fn abi_dir(dir: &str, abi: u8) -> String {
 /// Before another version's `.psb` is first overwritten: moved (one
 /// rename, its date kept) to its version's folder, so a return to that
 /// version finds it ([`restore`]). A mark, this version's or none: left.
+#[optimize(size)]
 fn keep_old(dir: &str, psb_path: &str, base: &str) {
     let h = head(psb_path, 4);
     if h.len() < 4 || &h[..3] != b"PSB" || h[3] == 0 || h[3] == psi::psb::ABI {
@@ -581,14 +584,15 @@ fn keep_old(dir: &str, psb_path: &str, base: &str) {
     let to = format!("{d}/{base}.psb");
     let _ = fs::remove_file(&to);
     match fs::rename(psb_path, &to) {
-        Ok(()) => log::info!("formulas: /formulas/{base}.psb (format {}) kept in /formulas/.abi{}/ for a return to that version", h[3], h[3]),
-        Err(e) => log::warn!("formulas: /formulas/{base}.psb (format {}) could not be kept ({e}): compiled over", h[3]),
+        Ok(()) => log::info!("formulas: /formulas/{base}.psb (format {}) kept in .abi{}/", h[3], h[3]),
+        Err(e) => log::warn!("formulas: /formulas/{base}.psb not kept ({e})"),
     }
 }
 
 /// This version's `.psb` kept from before (`/formulas/.abi<ABI>/<base>.psb`)
 /// put back, the one in its place kept aside first (its own version's
 /// folder). False: not put back (compiled instead).
+#[optimize(size)]
 fn restore(dir: &str, base: &str, k: u32) -> bool {
     let Some(_writing) = claim(k) else { return false };
     let from = format!("{}/{base}.psb", abi_dir(dir, psi::psb::ABI));
@@ -601,11 +605,11 @@ fn restore(dir: &str, base: &str, k: u32) -> bool {
     let _ = fs::remove_file(&to);
     match fs::rename(&from, &to) {
         Ok(()) => {
-            log::info!("formulas: /formulas/{base}.psb put back from /formulas/.abi{}/ (kept from when this version last ran; its source unchanged)", psi::psb::ABI);
+            log::info!("formulas: /formulas/{base}.psb put back from .abi{}/", psi::psb::ABI);
             true
         }
         Err(e) => {
-            log::warn!("formulas: /formulas/{base}.psb could not be put back ({e}): compiled instead");
+            log::warn!("formulas: /formulas/{base}.psb not put back ({e})");
             false
         }
     }
@@ -615,6 +619,7 @@ fn restore(dir: &str, base: &str, k: u32) -> bool {
 /// date when that is newer, so it counts as current (a panel with no clock
 /// dates what it writes with the firmware's default date, older than a
 /// source copied from a computer). Anything else is left alone.
+#[optimize(size)]
 pub fn date_as_source(path: &str) {
     use esp_idf_sys as sys;
     let Some(base) = stem(path, ".psb") else { return };
@@ -631,6 +636,11 @@ pub fn date_as_source(path: &str) {
             (sys::f_stat(c.as_ptr(), &mut fi) == sys::FRESULT_FR_OK).then_some(fi)
         }
     };
+    // (A new `.psb` from the web app: whatever the panel noted as refused
+    // for this Formula is not this file.)
+    if let Some(k) = formula_key(path) {
+        forget_refused(k);
+    }
     let (Some(s), Some(b)) = (info(&src), info(path)) else { return };
     let when = |fi: &sys::FILINFO| (u32::from(fi.fdate) << 16) | u32::from(fi.ftime);
     if when(&s) > when(&b) {
@@ -658,6 +668,7 @@ fn stamp(path: &str, psi: &Entry) {
 }
 
 /// The source, or why not (too long, unreadable; empty: no block for it).
+#[optimize(size)]
 fn read_source(path: &str) -> Result<String, String> {
     let mut f = fs::File::open(path).map_err(|e| format!("could not be read: {e}"))?;
     // (Its size reserved at once: grown by doubling, a 17 KB source took a
@@ -689,6 +700,7 @@ fn read_source(path: &str) -> Result<String, String> {
 
 /// The heap a compile of `src` needs, and whether it is there now
 /// (`Err`: free, needed, largest block).
+#[optimize(size)]
 fn fits(src: &str, stack_size: usize) -> Result<(), (u32, usize, usize)> {
     // What the compile takes: its task's stack (one block, with the task's
     // own block), `psi::compile_heap_estimate` of the source (its whole
@@ -733,6 +745,7 @@ fn fits(src: &str, stack_size: usize) -> Result<(), (u32, usize, usize)> {
 
 /// The two largest free blocks of the heap `malloc` takes (one walk of
 /// it, its lock held for the walk: a few ms at most, once a compile).
+#[optimize(size)]
 fn two_largest_blocks() -> (usize, usize) {
     use esp_idf_sys as sys;
     unsafe extern "C" fn each(_h: sys::walker_heap_into_t, b: sys::walker_block_info_t, user: *mut core::ffi::c_void) -> bool {
@@ -852,6 +865,7 @@ pub fn refused(path: &str) {
 /// refused compiled files noted on the card, so the next start prepares
 /// them again (a cut write, another version's copy). Nothing to do almost
 /// always.
+#[optimize(size)]
 pub fn tick() {
     retry_tick();
     recount();
@@ -1218,6 +1232,7 @@ fn give_way(wait: bool) -> bool {
 
 /// [`give_way`], waiting no later than `until`. At boot a late frame is
 /// the start-up show's (nothing plays from the card yet): not waited for.
+#[optimize(size)]
 fn give_way_until(wait: bool, until: Option<Instant>) -> bool {
     for _ in 0..if wait { 1200 } else { 1 } {
         if until.is_some_and(|u| Instant::now() >= u) {
@@ -1274,9 +1289,26 @@ impl Drop for Writing {
     }
 }
 
+/// Formula `k` refused no more (its `.psb` written anew): out of [`REDO`]
+/// and the card's list.
+#[optimize(size)]
+fn forget_refused(k: u32) {
+    for slot in &REDO {
+        let _ = slot.compare_exchange(k, 0, Relaxed, Relaxed);
+    }
+    let path = format!("{}/formulas/{REDO_FILE}", config::SD_MOUNT);
+    let _g = REDO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let all = redo_keys(&path);
+    if all.contains(&k) {
+        let rest: String = all.iter().filter(|&&x| x != k).map(|x| format!("{x:08x}\n")).collect();
+        let _ = if rest.is_empty() { fs::remove_file(&path) } else { fs::write(&path, rest) };
+    }
+}
+
 /// The card's list of refused compiled files, as keys (its first
 /// [`REDO_MAX`] lines at most: a file grown by an older firmware is read no
 /// further).
+#[optimize(size)]
 fn redo_keys(path: &str) -> Vec<u32> {
     let mut text = String::new();
     let _ = fs::File::open(path).and_then(|f| f.take(REDO_MAX as u64 * 9).read_to_string(&mut text));

@@ -124,8 +124,9 @@ pub fn set_guard(check: Option<fn(usize) -> bool>) {
     GUARD.set(check.map_or(0, |f| f as usize));
 }
 
-/// [`GUARD`]'s check for `bytes`.
-#[inline]
+/// [`GUARD`]'s check for `bytes` (out of line: every list type's growth
+/// calls it).
+#[inline(never)]
 pub(crate) fn guard_ok(bytes: usize) -> bool {
     let g = GUARD.get();
     if g == 0 {
