@@ -50,9 +50,16 @@ change; a dot folder no listing, count or playlist sees). A display that
 starts a version whose format has a folder there puts the files back
 instead of compiling, for each whose source has not changed since (the same
 freshness rule: the `.psb` not older than its `.psi`). A version from before
-this (1.1.0-beta.5 and earlier) has no such step: after going back to one,
-its Formulas play again once its web app has prepared them, which it does
-when Formulas is opened (it writes every `.psb` its player can't play).
+this (1.1.0-beta.5 and earlier) has no such step, and its own start can't
+prepare them while it plays (too little memory): after going back to one,
+open Formulas in the web app the display serves (that version's own) once.
+It writes every `.psb` its player can't play, and they play at once, with no
+restart. That version's `/api/status` `card_formulas` may go on saying "short
+of memory" until its next restart (it counts only at a start); playing is
+not affected. Coming forward again needs nothing: the record of the checked
+format (`/formulas/.psb-abi`) holds a sum of the `.psb` files it was written
+over, so files another version wrote since are read and prepared again at
+the first start.
 
 **Timing**, on a 64 GB card at 20 MHz: the 2.3 MB bundle uploads in ~10-16 s; the updater
 takes ~19 s (SHA-256 on the card 2.9 s, the write 13.7 s, the image check
