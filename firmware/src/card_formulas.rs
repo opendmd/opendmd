@@ -77,11 +77,15 @@ pub const STACK: usize = 32 * 1024;
 /// of it (Neon city 5.2 KB, Rift patrol 4.7 KB: emu-recompile), a compile
 /// nested past what it holds stops at its floor ([`FLOOR_MARGIN`] above its
 /// end: `psi::set_stack_floor`) as short of memory, and is tried again on
-/// [`STACK`] when the heap holds that. 16 KB less to find than [`STACK`].
-pub const STACK_SMALL: usize = 16 * 1024;
-/// A stack floor's margin over the stack's end: the deepest calls below a
-/// parser level (the allocator's, an error's text) and the task's entry.
-const FLOOR_MARGIN: usize = 3 * 1024;
+/// [`STACK`] when the heap holds that. 12 KB less to find than [`STACK`].
+pub const STACK_SMALL: usize = 20 * 1024;
+/// A stack floor's margin over the stack's end: what the compile's phases
+/// after the parse (unchecked) and the deepest calls below a parser level
+/// (the allocator's, an error's text) take beyond its deepest level, and
+/// the task's entry. 8 KB: `emu-offline` asserts as much left for each of
+/// its Formulas nested to the cap (fncall's 11.4 KB stays under the floor
+/// and leaves 9 KB; the deeper ones stop at it and go to [`STACK`]).
+const FLOOR_MARGIN: usize = 8 * 1024;
 /// The heap a compile leaves for everyone else: what the network's
 /// transients take while the panel plays, the figure the other CPU0 work
 /// on the card leaves too (`config::FATIDX_SLICE_KEEP`), and above the

@@ -7785,7 +7785,9 @@ def formulas_playlist_checks(browser, base: str, overlay: Path, errors: list[str
     kept_psb.write_bytes(now_psb[:3] + bytes([now_psb[3] - 1]) + now_psb[4:])
     st = get_json(base + "/api/status").get("card_formulas") or {}
     check(st.get("unprepared") == 1, f"formulas on the panel: the status counts the older compiled file unprepared ({st})")
+    # (Opened anew, as after an update: the app's first status.)
     page.goto(base + "/#now")
+    page.reload()
     for _ in range(80):
         if kept_psb.read_bytes() == now_psb:
             break
