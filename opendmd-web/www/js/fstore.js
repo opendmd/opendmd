@@ -197,9 +197,12 @@ async function current(file) {
 // this app agree on the version once both are updated, so each file's own
 // header says), or all of them when the player plays another version than
 // this app writes (`/api/status` `psi_abi`). `say()` before the first one is
-// compiled; the ones that failed, counted.
-export async function prepare(say) {
+// compiled; the ones that failed, counted. `fresh`: every header read again
+// (the panel said some aren't ready: one read as current this session may
+// not be any more).
+export async function prepare(say, fresh) {
   if (!card) return 0;
+  if (fresh) checked.clear();
   const stale = app.status?.psi_abi != null && app.status.psi_abi !== abi();
   if (stale && app.status.psi_abi > abi()) return 0;
   let n = 0, bad = 0;

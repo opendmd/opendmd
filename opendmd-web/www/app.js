@@ -114,6 +114,11 @@ if (found) {
   };
   on('status', powerSafe);
   powerSafe(s);
+  // Card Formulas the panel couldn't prepare itself (`card_formulas.unprepared`: short of memory, or an
+  // update changed the compiled format): this app prepares them in the background (js/fready.js).
+  const unready = (st) => !app.noFormulas && st?.card_formulas?.unprepared > 0 && import('./js/fready.js').then((m) => m.ready(st)).catch(() => {});
+  on('status', unready);
+  unready(s);
   app.refreshConfig().catch((e) => toast('Couldn’t read the settings: ' + e.message, 'bad'));
   route();
 } else if ((app.demo = await demoCard(app.wasm.cardPath))) {

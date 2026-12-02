@@ -402,15 +402,29 @@ fn run(task: BootTask) {
             }
             crate::show::make_room_for_index(sent);
         }
+        // The card's Formulas, compiled where their compiled files are
+        // missing or stale (an update that changed the compiled format,
+        // Formulas copied onto the card): first, while the heap still holds
+        // a compile (with GIFs playing and WiFi up a running panel has
+        // ~55-67 KB free, too little for most; 2026-12-01, a test panel's
+        // eight all short of memory after an update). The start-up show
+        // plays meanwhile; the first GIF and the network wait at most
+        // `card_formulas::BOOT_BUDGET` (only when there is something to
+        // compile: else a listing, tens of ms).
+        #[cfg(feature = "psi")]
+        {
+            crate::card_formulas::prepare_at_boot(&settings);
+            log::info!("boot: card Formulas checked (stack {} B unused)", stack_unused());
+        }
         let mut handover = prepare(c, &snapshot, &status);
         crate::heapmap::cp("playlist index (prepare)");
         handover.settings = card_settings;
+        let _ = tx.send(Event::Ready(Box::new(handover)));
+        let ready = t0.elapsed().as_millis();
         if online {
             start_http(ctx);
             crate::heapmap::cp("httpd + stream task");
         }
-        let _ = tx.send(Event::Ready(Box::new(handover)));
-        let ready = t0.elapsed().as_millis();
         if online {
             crate::www::init();
             // A pack an update left on the card, when flash has none (`www.rs`).
@@ -424,14 +438,6 @@ fn run(task: BootTask) {
             t0.elapsed().as_millis(),
             stack_unused()
         );
-        // The card's Formulas, compiled where their compiled files are
-        // missing or stale: in the background, the card the player's
-        // (`card_formulas`).
-        #[cfg(feature = "psi")]
-        {
-            crate::card_formulas::prepare_after_handover(&settings);
-            log::info!("boot: card Formulas checked (stack {} B unused)", stack_unused());
-        }
         return;
     }
 

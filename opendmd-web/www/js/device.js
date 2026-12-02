@@ -159,7 +159,9 @@ export function deviceTab({ f, save, banner, sched, live }) {
       [h('dt', 'Late frames'), h('dd', { id: 'st-late', title: m?.threshold_ms === undefined ? '' : `Frames ${m.threshold_ms} ms or more late. GIF changes: the new GIF's first frame, its transition and its first ${m.window_ms / 1000} s` }, late(m, s.deadline_misses))],
       fact('Late frames, any size', `${s.deadline_misses.toLocaleString()} · worst ${s.worst_lateness_ms} ms`),
       fact('Refresh', s.refresh_us > 0 ? `${(1e6 / s.refresh_us).toFixed(1)} Hz measured (the driver works out ${s.refresh_hz})` : s.refresh_hz + ' Hz'),
-      fact('GIFs started', s.gifs_started.toLocaleString()));
+      fact('GIFs started', s.gifs_started.toLocaleString()),
+      // (Card Formulas the panel can't play until they're prepared: this app prepares them when it sees any, js/fready.js.)
+      s.card_formulas?.unprepared > 0 && fact('Formulas', `${s.card_formulas.unprepared} not ready for the panel yet: this app is getting them ready` + (s.card_formulas.retrying ? '; the panel is trying again too' : ''), true));
     const mm = s.mdns && s.mdns !== s.hostname;
     clear(about, fact('Address', [`${mm ? s.mdns : s.hostname}.local · ${s.ip}`, mm && h('div.bad', { id: 'st-mdns' }, `“${s.hostname}” is taken; this display is at ${s.mdns}.local. Give it its own name.`)]), fact('Firmware', `${s.version} (${s.variant})`), fact('Web app', s.www_version ?? '–'),
       fact('API', h('a', { id: 'st-api', href: apiDoc(s), target: '_blank', rel: 'noopener' }, 'API reference')),

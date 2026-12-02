@@ -53,6 +53,45 @@ fn no_memory() -> Error {
     Error::new(0, 0, NO_MEMORY)
 }
 
+/// The lowest stack address a compile may reach (0: no bound): a panel
+/// compiles on a small stack and sets it ([`set_stack_floor`]); a parser
+/// level that finds its frame under it stops with [`NO_MEMORY`] (and
+/// [`stack_floor_hit`] says so) instead of running off the stack. One
+/// compile at a time.
+static STACK_FLOOR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static STACK_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Bound the next compiles' stack at `floor` (an address; 0: none), and
+/// clear [`stack_floor_hit`]. The stack grows down: set it to the task's
+/// stack base plus a margin for the deepest calls below a parser level
+/// (the allocator's, an error's text: ~3 KB on the ESP32).
+pub fn set_stack_floor(floor: usize) {
+    use core::sync::atomic::Ordering::Relaxed;
+    STACK_FLOOR.store(floor, Relaxed);
+    STACK_HIT.store(false, Relaxed);
+}
+
+/// Whether a compile since [`set_stack_floor`] stopped at the floor.
+pub fn stack_floor_hit() -> bool {
+    STACK_HIT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Under the floor now (noted).
+#[inline(always)]
+fn stack_low() -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    let floor = STACK_FLOOR.load(Relaxed);
+    if floor == 0 {
+        return false;
+    }
+    let here = 0u8;
+    let low = (core::ptr::addr_of!(here) as usize) < floor;
+    if low {
+        STACK_HIT.store(true, Relaxed);
+    }
+    low
+}
+
 /// What a compile of `src` is expected to take from the heap at its peak,
 /// at most (bytes): the firmware asks for this much free, plus the
 /// compile's stack and a reserve, before it compiles. Counted by **tokens**
@@ -77,6 +116,32 @@ pub fn compile_heap_estimate(src: &str) -> usize {
         lex_into(src, &mut count).map_or(0, |()| count.n)
     };
     compile_heap_for_tokens(tokens)
+}
+
+/// The tokens `src` lexes to (0: longer than 64 KB, or it does not lex).
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn source_tokens(src: &str) -> usize {
+    let mut count = Toks {
+        v: None,
+        n: 0,
+        nl: false,
+    };
+    if src.len() > u16::MAX as usize {
+        return 0;
+    }
+    lex_into(src, &mut count).map_or(0, |()| count.n)
+}
+
+/// The largest single block a compile of a source of `tokens` tokens
+/// asks for (bytes): its token list (one block, [`lex`]), its node list
+/// (one block, up to [`MAX_NODES`]) or a program (zeroed in place). The
+/// panel's compile needs a free block this large besides its stack's.
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn compile_largest_block(tokens: usize) -> usize {
+    let toks = tokens * core::mem::size_of::<Packed>();
+    let nodes = (tokens / 2).clamp(64, MAX_NODES) * core::mem::size_of::<Node>();
+    let prog = core::mem::size_of::<Program>();
+    toks.max(nodes).max(prog)
 }
 
 /// [`compile_heap_estimate`] for a count of tokens.
@@ -2576,6 +2641,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() {
+            return Err(no_memory());
         }
         let r = self.expr_inner(min_bp);
         self.depth -= 1;
@@ -5386,6 +5454,9 @@ impl<'s> Parser<'s> {
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
         }
+        if stack_low() {
+            return Err(no_memory());
+        }
         self.in_draw = 1;
         let r = self.draw_lines(kw);
         self.in_draw = 0;
@@ -5525,6 +5596,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() {
+            return Err(no_memory());
         }
         let outer = self.scope;
         try_push(&mut self.scopes, (outer, false))?;
@@ -5938,6 +6012,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() {
+            return Err(no_memory());
         }
         Ok(outer)
     }
@@ -6389,6 +6466,9 @@ impl<'s> Parser<'s> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.too_deep());
+        }
+        if stack_low() {
+            return Err(no_memory());
         }
         self.draw_lines(kw)?;
         self.next();

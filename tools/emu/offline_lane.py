@@ -9,7 +9,8 @@ compiler's cap, one that reads the clock, a look that reads the clock), a playli
 and four GIFs, and the clock Formulas as the start-up show and the look. It must:
   - say the network is off, start no WiFi driver, no httpd, no setup network, no mDNS or
     SNTP, and never put "Join WiFi" on the panel;
-  - hand the card over first, then prepare the card's Formulas in the background (each
+  - prepare the card's Formulas at boot, before the card is handed over (within the boot's
+    30 s; one taken as short of memory, then by a retry in the background) (each
     the right reason, the broken one marked), report the counts, the heap and the compile
     task's stack; the playlist plays a Formula once it is ready, and the look is built again
     once its file is written;
@@ -229,12 +230,15 @@ class Lane:
             if int(m_sum(e)[4]) < 1:
                 raise LaneFail("the summary counts no Formula that does not compile")
             self.ok("broken", "does not compile: marked, skipped where it plays")
-            # The card is handed over before its Formulas are prepared.
+            # The boot's pass comes first, within its time (card_formulas::BOOT_BUDGET,
+            # 30 s), then the card is handed over; the retries after it.
             handed = e.find(re.compile(r"boot: card handed over (\d+) ms after the boot task started"))
-            first_prep = min(i for i, _ in e.find(PREPARED))
-            if not handed or handed[0][0] > first_prep:
-                raise LaneFail("a card Formula was compiled before the card was handed over")
-            self.ok("in the background", f"handed over in {handed[0][1][1]} ms, the compiles after it")
+            checked = e.find(re.compile(r"boot: card Formulas checked"))
+            if not handed or not checked or checked[0][0] > handed[0][0]:
+                raise LaneFail("the card was handed over before the boot's pass of its Formulas ended")
+            if int(handed[0][1][1]) > 31_000:
+                raise LaneFail(f"the card was handed over {handed[0][1][1]} ms after the boot task started: past the boot's 30 s")
+            self.ok("boot's pass first", f"the card Formulas checked, then handed over in {handed[0][1][1]} ms")
             # The look is built again once its file is written, and
             # refused for the clock.
             _, m = e.wait_for(re.compile(r"formula look: the saved look does not build, none drawn \(this Formula shows the time.*"), 300,

@@ -243,7 +243,7 @@ PROBE_KEYS = re.compile(r"psi-probe: (paint: |settings file|raw reads|names file
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["smoke", "probe", "nocard", "rig", "leak", "heapmap", "api", "offline", "power-safe", "oom", "wifi-soak", "outage", "resume"])
+    ap.add_argument("mode", choices=["smoke", "probe", "nocard", "rig", "leak", "heapmap", "api", "offline", "power-safe", "oom", "wifi-soak", "outage", "resume", "recompile"])
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--card", type=Path, default=EMU_DIR / "card" / "sd.img")
     ap.add_argument("--log", type=Path)
@@ -313,6 +313,8 @@ def main():
         return api(a, sim, rom, want_sha)
     if a.mode == "offline":
         return offline(a, sim, rom, want_sha)
+    if a.mode == "recompile":
+        return recompile(a, sim, rom, want_sha)
     if a.mode in ("oom", "wifi-soak", "outage", "resume"):
         return oom(a, sim, rom, want_sha)
     if a.mode == "power-safe":
@@ -802,6 +804,29 @@ def offline(a, sim, rom, want_sha):
         sys.exit("EMU_OFFLINE_FAIL: cannot bring up the loopback in the lane's network namespace")
     a.emu_dir, a.want_sha = EMU_DIR, want_sha
     sys.exit(offline_lane.run(a, sim, rom, FAIL, ANSI, BOOT_SHA))
+
+
+def recompile(a, sim, rom, want_sha):
+    """The recompile lane (recompile_lane.py): an ABI change over a card of old compiled
+    Formulas, WiFi and Remote control on, in its own network namespace like the API lane's.
+    The host's builds and the seeded image are made first (outside the namespace)."""
+    import recompile_lane
+    try:
+        if os.environ.get("EMU_API_NETNS") != "1":
+            recompile_lane.host_build(EMU_DIR / "recompile")
+        a.seeded = api_lane.seeded_image(a.image, EMU_DIR / "recompile", u8s={"cx_on": 1})
+    except (api_lane.LaneFail, subprocess.CalledProcessError) as e:
+        sys.exit(f"EMU_RECOMPILE_FAIL: {e}")
+    if os.environ.get("EMU_API_NETNS") != "1":
+        if not shutil.which("unshare"):
+            sys.exit("EMU_RECOMPILE_FAIL: no `unshare` (util-linux)")
+        env = {**os.environ, "EMU_API_NETNS": "1"}
+        os.execvpe("unshare", ["unshare", "--user", "--map-root-user", "--net", "--", sys.executable, __file__, *sys.argv[1:]], env)
+    ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip") if os.path.exists(p)), None)
+    if not ip or subprocess.run([ip, "link", "set", "lo", "up"]).returncode != 0:
+        sys.exit("EMU_RECOMPILE_FAIL: cannot bring up the loopback in the lane's network namespace")
+    a.emu_dir, a.want_sha = EMU_DIR, want_sha
+    sys.exit(recompile_lane.run(a, sim, rom, FAIL, ANSI))
 
 
 def oom(a, sim, rom, want_sha):

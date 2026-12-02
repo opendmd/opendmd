@@ -2561,6 +2561,12 @@ fn put_file(up: &mut Upload, c: &Ctx, rel: &str, create_new: bool) -> Result<()>
     };
     // Its entry, for the index's lookups (`fatidx` delta).
     crate::fatidx::note_written(&dest);
+    // A Formula's compiled file (the web app's, after its source): dated as
+    // its source, as the display's own are, so a panel with no clock (its
+    // dates the firmware's default) never takes it for older than a source
+    // a computer copied.
+    #[cfg(feature = "psi")]
+    crate::card_formulas::date_as_source(&dest);
     info!(
         "PUT /{rel}: {written} B in {:.1} s",
         up.elapsed().as_secs_f32()

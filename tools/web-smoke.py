@@ -7779,6 +7779,24 @@ def formulas_playlist_checks(browser, base: str, overlay: Path, errors: list[str
         page.wait_for_timeout(250)
     check(kept_psb.read_bytes() == now_psb,
           f"formulas on the panel: a compiled file of an older version is compiled again (header byte {kept_psb.read_bytes()[3]}, want {now_psb[3]})")
+    # The same without opening Formulas: the panel's status counts it unprepared
+    # (`card_formulas.unprepared`, as after an update the panel couldn't prepare
+    # it in); the app prepares it in the background on any view, saying so.
+    kept_psb.write_bytes(now_psb[:3] + bytes([now_psb[3] - 1]) + now_psb[4:])
+    st = get_json(base + "/api/status").get("card_formulas") or {}
+    check(st.get("unprepared") == 1, f"formulas on the panel: the status counts the older compiled file unprepared ({st})")
+    page.goto(base + "/#now")
+    for _ in range(80):
+        if kept_psb.read_bytes() == now_psb:
+            break
+        page.wait_for_timeout(250)
+    page.wait_for_function("[...document.querySelectorAll('#toasts .toast')].some(t => t.textContent == 'Your Formulas are ready for the panel')", timeout=10000)
+    st = get_json(base + "/api/status").get("card_formulas") or {}
+    check(kept_psb.read_bytes() == now_psb and st.get("unprepared") == 0,
+          f"formulas on the panel: prepared in the background on Now, said in a toast ({st})")
+    page.goto(base + "/#formulas")
+    open_formulas(page)
+    page.wait_for_selector("#psi-mine .psi-tile[data-name='Kept here']", timeout=10000)
     # A bundled one's details: Add to playlist names it.
     page.click("#psi-ex .psi-tile[data-name='Starfield']")
     page.wait_for_function("document.querySelector('#psi-side.open #psi-d-title')?.textContent == 'Starfield'", timeout=20000)

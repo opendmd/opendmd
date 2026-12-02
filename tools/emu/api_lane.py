@@ -236,13 +236,14 @@ def nvs_gen_python() -> Path:
     return found[-1]
 
 
-def seeded_image(image: Path, out_dir: Path, ssid="demo", password="demo-password", extra: dict | None = None) -> Path:
+def seeded_image(image: Path, out_dir: Path, ssid="demo", password="demo-password", extra: dict | None = None, u8s: dict | None = None) -> Path:
     """A copy of `image` whose NVS holds WiFi credentials (namespace `opendmd`, `wifi_ssid`/
     `wifi_pass`) and the `extra` string keys, written with IDF v5.3's nvs_partition_gen.
     Cached by the image's bytes and the keys."""
     data = image.read_bytes()
     extra = extra or {}
-    digest = hashlib.sha256(data + repr((ssid, sorted(extra.items()))).encode()).hexdigest()[:16]
+    u8s = u8s or {}
+    digest = hashlib.sha256(data + repr((ssid, sorted(extra.items())) + ((sorted(u8s.items()),) if u8s else ())).encode()).hexdigest()[:16]
     out = out_dir / f"{image.stem}-wifi-{digest}.bin"
     if out.exists():
         return out
@@ -253,7 +254,7 @@ def seeded_image(image: Path, out_dir: Path, ssid="demo", password="demo-passwor
             old.unlink(missing_ok=True)
     start, size = nvs_partition(data)
     csv, binf = out_dir / f"nvs-{digest}.csv", out_dir / f"nvs-{digest}.bin"
-    rows = "".join(f"{k},data,string,{v}\n" for k, v in extra.items())
+    rows = "".join(f"{k},data,string,{v}\n" for k, v in extra.items()) + "".join(f"{k},data,u8,{v}\n" for k, v in u8s.items())
     wifi = f"wifi_ssid,data,string,{ssid}\nwifi_pass,data,string,{password}\n" if ssid else ""
     csv.write_text(f"key,type,encoding,value\nopendmd,namespace,,\n{wifi}{rows}")
     subprocess.run([str(nvs_gen_python()), "-m", "esp_idf_nvs_partition_gen", "generate", str(csv), str(binf), hex(size)],

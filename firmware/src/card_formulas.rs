@@ -1,7 +1,13 @@
 //! The card's Formulas prepared on the display: every `/formulas/<stem>.psi`
 //! whose compiled `<stem>.psb` beside it is missing or stale is compiled
-//! here, in the background once the card is the player's (the boot task,
-//! CPU0, after the handover), so a card filled on a computer plays its
+//! here: at boot, before the card is handed over to the player and before
+//! the network starts (the boot task, CPU0, [`prepare_at_boot`], for
+//! [`BOOT_BUDGET`] at most), when the heap has the most it will have (a
+//! running panel with GIFs playing and WiFi up has ~55-67 KB free, too
+//! little for most compiles: after an update to ABI 4 a test panel's eight
+//! all stayed short of memory, 2026-12-01); what is left, by retries and
+//! the web app (`card_formulas.unprepared` in the status: it prepares
+//! them). So a card filled on a computer plays its
 //! Formulas with no web app, and a firmware update that changed the
 //! compiled format (`psi::psb::ABI`) does not leave them unplayable. Until
 //! one is ready the playlist skips it, and a look or start-up show of it
@@ -35,11 +41,13 @@
 //! A compile's writes: the mark, the result over it, one `f_utime`.
 //!
 //! **One at a time, within the heap, giving way.** Each compile runs on a
-//! task of its own ([`STACK`], `psi_stack::run_with_prio`, CPU0 at priority 1,
+//! task of its own ([`STACK_SMALL`], again on [`STACK`] when nested deeper, `psi_stack::run_with_prio`, CPU0 at priority 1,
 //! under the network, the httpd and the read-ahead, whoever calls it) and
-//! starts only if the heap has its stack, two programs,
-//! `psi::compile_heap_estimate` of the source and [`RESERVE`] free, with a
-//! block for the stack; otherwise the network worker tries it again later
+//! starts only if the heap has its stack, `psi::compile_heap_estimate` of
+//! the source (its whole peak), a look program if it has a `look` line, and
+//! [`RESERVE`] free ([`BOOT_RESERVE`] at boot), with two free blocks, the
+//! stack's and the compile's largest list's (`psi::compile_largest_block`:
+//! its tokens, 12 B each; a 22 KB Formula's ~33 KB); otherwise the network worker tries it again later
 //! ([`tick`]: one compile a tick, only once the heap has room,
 //! [`RETRY_OFFLINE`]/[`RETRY_ONLINE`]), then it is left for the next start.
 //! Each compile holds `cache_builder::busy()`, as a transfer does: the cache
@@ -55,7 +63,7 @@ use std::fs;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::config;
@@ -65,6 +73,15 @@ use crate::config;
 /// brackets, `?:`, `if` in `draw`, user functions, sprite reads) used
 /// ~20 KB of it; `emu-offline` asserts 8 KB left for each.
 pub const STACK: usize = 32 * 1024;
+/// The stack a compile is tried on first: the gallery's Formulas use ~5 KB
+/// of it (Neon city 5.2 KB, Rift patrol 4.7 KB: emu-recompile), a compile
+/// nested past what it holds stops at its floor ([`FLOOR_MARGIN`] above its
+/// end: `psi::set_stack_floor`) as short of memory, and is tried again on
+/// [`STACK`] when the heap holds that. 16 KB less to find than [`STACK`].
+pub const STACK_SMALL: usize = 16 * 1024;
+/// A stack floor's margin over the stack's end: the deepest calls below a
+/// parser level (the allocator's, an error's text) and the task's entry.
+const FLOOR_MARGIN: usize = 3 * 1024;
 /// The heap a compile leaves for everyone else: what the network's
 /// transients take while the panel plays, the figure the other CPU0 work
 /// on the card leaves too (`config::FATIDX_SLICE_KEEP`), and above the
@@ -72,6 +89,11 @@ pub const STACK: usize = 32 * 1024;
 /// `config::GLOW_YIELD_HEAP`), so a compile never makes the panel shed its
 /// read-ahead or glow.
 const RESERVE: usize = 20 * 1024;
+/// The boot's pass leaves this (before the card is handed over and the
+/// network starts: only the start-up show runs beside it).
+const BOOT_RESERVE: usize = 12 * 1024;
+/// The boot's pass is under way ([`prepare_at_boot`]).
+static BOOTING: AtomicBool = AtomicBool::new(false);
 /// At most this many `.psi` files are looked at in one pass.
 const MAX_FILES: usize = 256;
 /// A compile the heap could not hold is tried again after this long, this
@@ -80,6 +102,13 @@ const MAX_FILES: usize = 256;
 /// the network's as well) fewer, further apart.
 const RETRY_OFFLINE: (Duration, u32) = (Duration::from_secs(30), 20);
 const RETRY_ONLINE: (Duration, u32) = (Duration::from_secs(60), 2);
+/// The boot's pass compiles for this long at most: it runs before the
+/// network starts (the heap is the most it will be: a running panel with
+/// WiFi up has ~55-67 KB free, too little for most compiles), so the
+/// network waits for it. Only when there is something to prepare (an
+/// update that changed the compiled format, Formulas copied onto the card);
+/// the rest goes to the retries and the web app (which prepares them too).
+pub const BOOT_BUDGET: Duration = Duration::from_secs(30);
 /// After a late frame, compiles wait this long.
 const AFTER_LATE: Duration = Duration::from_secs(5);
 /// Card reads and writes go in pieces of this size, the CPU yielded
@@ -124,6 +153,16 @@ pub struct Counts {
 }
 
 static LAST: Mutex<Option<Counts>> = Mutex::new(None);
+/// When a file in `/formulas` was last written, moved or deleted over HTTP
+/// (ms since boot, 0: not since the last count): the network worker counts
+/// again a moment after ([`tick`]), so the status never keeps a deleted
+/// Formula, or one the web app prepared meanwhile, until the next start.
+static CHANGED_AT: AtomicU32 = AtomicU32::new(0);
+/// The settings the boot's pass had (for a count again, [`recount`]).
+static SETTINGS: OnceLock<Arc<Mutex<crate::nvs_config::Settings>>> = OnceLock::new();
+/// A count again waits this long after the last change (a save writes two
+/// files; a delete of several, many).
+const RECOUNT_AFTER: u32 = 2_000;
 
 /// The mount compile in flight (`GUARD_MAGIC` in the first word) and the
 /// boots in a row it was in flight at a crash (the second, with its
@@ -190,9 +229,20 @@ pub fn note_added(refill: bool) {
 pub fn status_json() -> String {
     match *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
         None => r#","card_formulas":null"#.into(),
+        // `unprepared`: Formulas on the card the panel can't play until they
+        // are prepared (the web app does it when it sees any); `retrying`:
+        // the panel tries again by itself.
         Some(c) => format!(
-            r#","card_formulas":{{"sources":{},"current":{},"prepared":{},"failed":{},"short_of_memory":{},"queued":{},"write_failed":{}}}"#,
-            c.sources, c.current, c.prepared, c.failed, c.short, c.queued, c.write_failed
+            r#","card_formulas":{{"sources":{},"current":{},"prepared":{},"failed":{},"short_of_memory":{},"queued":{},"write_failed":{},"unprepared":{},"retrying":{}}}"#,
+            c.sources,
+            c.current,
+            c.prepared,
+            c.failed,
+            c.short,
+            c.queued,
+            c.write_failed,
+            c.short + c.queued + c.write_failed,
+            RETRY.try_lock().map_or(true, |r| r.is_some())
         ),
     }
 }
@@ -458,6 +508,33 @@ fn state(psb: Option<&Entry>, psb_path: &str, psi: &Entry, check_abi: bool) -> S
     }
 }
 
+/// A `.psb` just written over HTTP (`path`, filesystem): given its `.psi`'s
+/// date when that is newer, so it counts as current (a panel with no clock
+/// dates what it writes with the firmware's default date, older than a
+/// source copied from a computer). Anything else is left alone.
+pub fn date_as_source(path: &str) {
+    use esp_idf_sys as sys;
+    let Some(base) = stem(path, ".psb") else { return };
+    if formula_key(path).is_none() {
+        return;
+    }
+    let src = format!("{base}.psi");
+    let info = |p: &str| -> Option<sys::FILINFO> {
+        let card = p.strip_prefix(config::SD_MOUNT).unwrap_or(p);
+        let c = std::ffi::CString::new(format!("0:{card}")).ok()?;
+        // SAFETY: a zeroed FILINFO FatFs fills; a NUL-terminated path.
+        unsafe {
+            let mut fi: sys::FILINFO = std::mem::zeroed();
+            (sys::f_stat(c.as_ptr(), &mut fi) == sys::FRESULT_FR_OK).then_some(fi)
+        }
+    };
+    let (Some(s), Some(b)) = (info(&src), info(path)) else { return };
+    let when = |fi: &sys::FILINFO| (u32::from(fi.fdate) << 16) | u32::from(fi.ftime);
+    if when(&s) > when(&b) {
+        stamp(path, &Entry { name: String::new(), size: 0, stamp: when(&s), fdate: s.fdate, ftime: s.ftime });
+    }
+}
+
 /// Give `path` (filesystem) `psi`'s FAT date: the `.psb` as new as its source.
 fn stamp(path: &str, psi: &Entry) {
     use esp_idf_sys as sys;
@@ -477,10 +554,16 @@ fn stamp(path: &str, psi: &Entry) {
     }
 }
 
-/// The source, or why not (too long, unreadable).
+/// The source, or why not (too long, unreadable; empty: no block for it).
 fn read_source(path: &str) -> Result<String, String> {
     let mut f = fs::File::open(path).map_err(|e| format!("could not be read: {e}"))?;
+    // (Its size reserved at once: grown by doubling, a 17 KB source took a
+    // 32 KB block, the old and the new at once on the way.)
+    let size = f.metadata().map_or(0, |m| m.len() as usize).min(psi::MAX_SOURCE + 1);
     let mut b = Vec::new();
+    if b.try_reserve_exact(size).is_err() {
+        return Err(String::new());
+    }
     let mut chunk = [0u8; 256];
     let mut since_yield = 0;
     loop {
@@ -503,17 +586,69 @@ fn read_source(path: &str) -> Result<String, String> {
 
 /// The heap a compile of `src` needs, and whether it is there now
 /// (`Err`: free, needed, largest block).
-fn fits(src: &str) -> Result<(), (u32, usize, usize)> {
-    // (`need` with `RESERVE`, the network's transients and the player's
-    // yield lines; see there.)
-    use crate::state::{free_heap, largest_free_block};
-    let need = STACK + 512 + 2 * std::mem::size_of::<psi::Program>() + psi::compile_heap_estimate(src) + RESERVE;
-    let (free, block) = (free_heap(), largest_free_block());
-    if free as usize >= need && block >= STACK.max(config::PSI_COMPILE_BLOCK) {
+fn fits(src: &str, stack_size: usize) -> Result<(), (u32, usize, usize)> {
+    // What the compile takes: its task's stack (one block, with the task's
+    // own block), `psi::compile_heap_estimate` of the source (its whole
+    // peak, the player's program included), a look program when the
+    // Formula has a `look` line, and its largest single block (the token
+    // list, the node list or a program: `psi::compile_largest_block`) in a
+    // free block of its own beside the stack's, or in the same one if that
+    // holds both; then `RESERVE` left for everyone else (the network's
+    // transients and the player's yield lines; see there).
+    use crate::state::free_heap;
+    let tokens = psi::source_tokens(src);
+    let look_line = src.lines().any(|l| {
+        let l = l.trim_start();
+        l == "look" || l.starts_with("look ") || l.starts_with("look\t")
+    });
+    let look = if look_line { std::mem::size_of::<psi::Program>() } else { 0 };
+    // (At boot, before the card is handed over and the network starts,
+    // nothing else is running to need the full reserve.)
+    let booting = BOOTING.load(Relaxed);
+    let reserve = if booting { BOOT_RESERVE } else { RESERVE };
+    let big = psi::compile_largest_block(tokens) + 64;
+    // (At boot the estimate is taken at most twice the largest block: it is
+    // a ceiling, ~15-30% over for the long Formulas (Road v2: 132 KB
+    // estimated, ~103 KB at its peak), and the compile's lists grow
+    // fallibly, so a peak past what is free stops it as short of memory.)
+    let heap = psi::compile_heap_for_tokens(tokens);
+    let heap = if booting { heap.min(2 * big) } else { heap };
+    let need = stack_size + 512 + heap + look + reserve;
+    let stack = stack_size + 512;
+    let free = free_heap();
+    let (b1, b2) = two_largest_blocks();
+    let blocks = b1 >= stack + big || (b1 >= stack.max(big) && b2 >= stack.min(big));
+    if free as usize >= need && blocks {
         Ok(())
     } else {
-        Err((free, need, block))
+        Err((free, need, b1))
     }
+}
+
+/// The two largest free blocks of the heap `malloc` takes (one walk of
+/// it, its lock held for the walk: a few ms at most, once a compile).
+fn two_largest_blocks() -> (usize, usize) {
+    use esp_idf_sys as sys;
+    unsafe extern "C" fn each(_h: sys::walker_heap_into_t, b: sys::walker_block_info_t, user: *mut core::ffi::c_void) -> bool {
+        // SAFETY: `user` is the caller's pair, alive for the walk.
+        let top = unsafe { &mut *(user as *mut (usize, usize)) };
+        if !b.used {
+            if b.size > top.0 {
+                *top = (b.size, top.0);
+            } else if b.size > top.1 {
+                top.1 = b.size;
+            }
+        }
+        true
+    }
+    let mut top = (0usize, 0usize);
+    #[cfg(not(esp32s3))]
+    let caps = sys::MALLOC_CAP_8BIT;
+    #[cfg(esp32s3)]
+    let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+    // SAFETY: the callback only reads its arguments and writes `top`.
+    unsafe { sys::heap_caps_walk(caps, Some(each), &mut top as *mut (usize, usize) as *mut core::ffi::c_void) };
+    top
 }
 
 /// The `.psb` being written now (an FNV-1a hash of its stem's card path,
@@ -575,6 +710,8 @@ pub fn wait_not_writing(fs_path: &str) -> bool {
     if !any && mine.is_none() {
         return true;
     }
+    // (Counted again soon: `recount`.)
+    CHANGED_AT.store(now_ms(), Relaxed);
     for _ in 0..50 {
         let w = WRITING.load(SeqCst);
         if w == 0 || mine.is_some_and(|k| k != w) {
@@ -611,6 +748,7 @@ pub fn refused(path: &str) {
 /// always.
 pub fn tick() {
     retry_tick();
+    recount();
     if REDO.iter().all(|s| s.load(Relaxed) == 0) || !crate::CARD_READY.load(Relaxed) {
         return;
     }
@@ -655,6 +793,9 @@ struct Opts {
     /// short of memory at the first pass, so the lane sees a retry.
     #[cfg_attr(not(feature = "emu-census"), allow(dead_code))]
     force_short: u32,
+    /// No compile starts after this (the boot's pass, before the network
+    /// starts: the rest is queued for the retries and the web app).
+    until: Option<Instant>,
 }
 
 /// Whether a pass ran a compile (prepared, or not after all), and the
@@ -677,6 +818,17 @@ struct Left {
 /// network setting.
 #[optimize(size)] // (CPU0, after the handover: no frame runs it)
 #[inline(never)]
+pub fn prepare_at_boot(settings: &Arc<Mutex<crate::nvs_config::Settings>>) -> Counts {
+    BOOTING.store(true, Relaxed);
+    let c = prepare_after_handover(settings);
+    BOOTING.store(false, Relaxed);
+    c
+}
+
+/// [`prepare_at_boot`]'s pass, and a card mounted later's (the network up:
+/// the full reserve).
+#[optimize(size)]
+#[inline(never)]
 pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>) -> Counts {
     let t0 = Instant::now();
     let n = CRASHES.load(Relaxed);
@@ -684,12 +836,14 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
         log::warn!("formulas: {n} starts in a row crashed while the card's Formulas were prepared: not prepared this start (until a power-on or an update)");
         return Counts::default();
     }
+    let _ = SETTINGS.set(settings.clone());
     let online = settings.lock().map(|s| s.network).unwrap_or(true);
     let (wait, tries) = if online { RETRY_ONLINE } else { RETRY_OFFLINE };
     let opts = Opts {
         wait: true,
         compiles: u32::MAX,
         force_short: if cfg!(feature = "emu-census") && !online { 1 } else { 0 },
+        until: Some(t0 + BOOT_BUDGET),
     };
     let mut shorts = Vec::new();
     let (c, left) = pass(settings, &mut shorts, opts, &[], &[]);
@@ -712,6 +866,67 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
     }
     finish(c, &shorts, t0);
     c
+}
+
+/// The card's Formulas counted again after a change over HTTP (the network
+/// worker's [`tick`], [`RECOUNT_AFTER`] after the last one; a retry under
+/// way gives way, and goes on after with its tries left): a pass that compiles at most one
+/// (when the heap holds it), its counts published, and retries for what is
+/// left, as after the boot's pass.
+#[optimize(size)]
+#[inline(never)]
+fn recount() {
+    let at = CHANGED_AT.load(Relaxed);
+    if at == 0 || now_ms().wrapping_sub(at) < RECOUNT_AFTER || !crate::CARD_READY.load(Relaxed) {
+        return;
+    }
+    let Some(settings) = SETTINGS.get() else { return };
+    if !give_way(false) {
+        return;
+    }
+    // (Cleared first: a change during the pass counts again after it.)
+    if CHANGED_AT.compare_exchange(at, 0, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    // A retry under way gives way to this count (the web app may have
+    // prepared what it waits for), which starts one again for what is left.
+    let tries_left = RETRY.lock().unwrap_or_else(|p| p.into_inner()).take().map(|r| r.left);
+    let t0 = Instant::now();
+    let mut shorts = Vec::new();
+    let opts = Opts { wait: false, compiles: 1, force_short: 0, until: None };
+    let (mut c, left) = pass(settings, &mut shorts, opts, &[], &[]);
+    // (This start's prepared stay counted as such, as far as they still are.)
+    if let Some(was) = *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
+        let kept = was.prepared.min(c.current);
+        c.prepared += kept;
+        c.current -= kept;
+        c.heap_low = low(c.heap_low, was.heap_low);
+        c.stack_left = low(c.stack_left, was.stack_left);
+    }
+    publish(c);
+    log::info!(
+        "formulas: counted again after a change on the card: {} on the card, {} ready, {} need preparing",
+        c.sources,
+        c.current + c.prepared,
+        c.short + c.queued + c.write_failed
+    );
+    let online = settings.lock().map(|s| s.network).unwrap_or(true);
+    let (wait, tries) = if online { RETRY_ONLINE } else { RETRY_OFFLINE };
+    // (A retry that was under way goes on with the tries it had left.)
+    let tries = tries_left.unwrap_or(tries);
+    if c.short as usize + c.queued as usize > left.heavy.len() && tries > 0 && !WRITES_STOPPED.load(Relaxed) {
+        *RETRY.lock().unwrap_or_else(|p| p.into_inner()) = Some(Retry {
+            settings: settings.clone(),
+            counts: c,
+            shorts,
+            wait,
+            left: tries,
+            next: Instant::now() + wait,
+            t0,
+            heavy: left.heavy,
+            unwritten: left.unwritten,
+        });
+    }
 }
 
 /// Right after a retry compiled one, the next comes this soon (it still
@@ -757,7 +972,7 @@ fn retry_tick() {
     let room = r.counts.queued > 0 || r.counts.min_need == 0 || crate::state::free_heap() >= r.counts.min_need;
     if room && give_way(false) {
         let mut shorts = Vec::new();
-        let opts = Opts { wait: false, compiles: 1, force_short: 0 };
+        let opts = Opts { wait: false, compiles: 1, force_short: 0, until: None };
         let (again, left) = pass(&r.settings, &mut shorts, opts, &r.heavy, &r.unwritten);
         r.heavy.extend(left.heavy.iter().copied());
         r.unwritten.extend(left.unwritten.iter().copied());
@@ -1003,6 +1218,11 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
             c.queued += 1;
             continue;
         }
+        // Past this pass's time (the boot's: the network waits for it).
+        if !stopped && opts.until.is_some_and(|u| Instant::now() >= u) {
+            log::warn!("formulas: the boot's {} s for preparing Formulas are up; the rest is prepared later", BOOT_BUDGET.as_secs());
+            stopped = true;
+        }
         // Past this pass's compiles, or the card busy: queued for later.
         if stopped || budget == 0 || !give_way(opts.wait) {
             if opts.wait && !stopped {
@@ -1190,6 +1410,13 @@ fn compile_one(
     };
     let src = match read_source(&psi_path) {
         Ok(s) => s,
+        // (No block for the text itself: short of memory, as the compile's.)
+        Err(e) if e.is_empty() => {
+            c.min_need = low(c.min_need, (psi_entry.size as usize + STACK_SMALL + RESERVE) as u32);
+            shorts.push(format!("/formulas/{name}"));
+            c.short += 1;
+            return Done::Short { compiled: false };
+        }
         Err(e) => {
             // Marked, so it is not read again every start.
             log::warn!("formulas: /formulas/{name} {e}: not prepared");
@@ -1198,7 +1425,12 @@ fn compile_one(
             return Done::Resolved;
         }
     };
-    if let Err((_free, need, _block)) = fits(&src) {
+    if let Err((free, need, block)) = fits(&src, STACK_SMALL) {
+        log::info!(
+            "formulas: /formulas/{name}: short of memory for now ({free} B free, {need} B needed; largest block {block} B, needs {} B and {} B)",
+            STACK_SMALL + 512,
+            psi::compile_largest_block(psi::source_tokens(&src)) + 64
+        );
         c.min_need = if c.min_need == 0 { need as u32 } else { c.min_need.min(need as u32) };
         shorts.push(format!("/formulas/{name}"));
         c.short += 1;
@@ -1213,7 +1445,28 @@ fn compile_one(
     }
     let before = crate::state::free_heap();
     let started = Instant::now();
-    let built = crate::psi_stack::run_with_prio(STACK, Some(1), || psi::build(&src));
+    // On the small stack first, its floor set; past it, on the big one if
+    // the heap holds that.
+    let build = |stack: usize| {
+        crate::psi_stack::run_with_prio(stack, Some(1), || {
+            let top = 0u8;
+            psi::set_stack_floor(core::ptr::addr_of!(top) as usize - (stack - FLOOR_MARGIN));
+            let r = psi::build(&src);
+            let deep = psi::stack_floor_hit();
+            psi::set_stack_floor(0);
+            (r, deep)
+        })
+    };
+    let mut built = build(STACK_SMALL);
+    if matches!(built, Some(((Err(_), true), _))) {
+        if fits(&src, STACK).is_ok() {
+            log::info!("formulas: /formulas/{name} is nested past the small compile stack: compiled again on {} KB", STACK / 1024);
+            built = build(STACK);
+        } else {
+            log::info!("formulas: /formulas/{name} is nested past the small compile stack, and the heap can't hold the big one now");
+        }
+    }
+    let built = built.map(|((r, _), left)| (r, left));
     let took = started.elapsed().as_millis();
     drop(src);
     let Some((built, left)) = built else {

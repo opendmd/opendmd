@@ -71,7 +71,7 @@ pub mod world;
 
 #[cfg(feature = "compiler")]
 pub use compile::{
-    compact, compile_declared, compile_heap_estimate, compile_heap_for_tokens, compile_into,
+    compact, compile_declared, compile_heap_estimate, compile_heap_for_tokens, compile_into, compile_largest_block, set_stack_floor, source_tokens, stack_floor_hit,
     compile_layout, compile_look, compile_look_with, compile_measured, compile_opts,
     compile_portable, compile_portable_with, compile_unfused, compile_with, squeeze, Declared,
     DeclaredControl, Info, MAX_ABOUT_TEXT, MAX_DEPTH, MAX_LABEL_TEXT, MAX_NAME_TEXT, MAX_NODES,
