@@ -41,6 +41,19 @@ pre-release before its release; `older()` in `js/firmware.js`), asks
 "This is older than the firmware on the panel (X). Install it anyway?"
 first. `make fw-ota` does not ask.
 
+**Card Formulas across a version change.** When an update changes the
+compiled format (`psi_abi`), the display compiles each card Formula's `.psb`
+again at its next start, before WiFi (`docs/api.md`, "Formulas compiled on
+the display"). Before it first compiles over another version's `.psb` it
+moves that file to `/formulas/.abi<N>/` (one rename per Formula per format
+change; a dot folder no listing, count or playlist sees). A display that
+starts a version whose format has a folder there puts the files back
+instead of compiling, for each whose source has not changed since (the same
+freshness rule: the `.psb` not older than its `.psi`). A version from before
+this (1.1.0-beta.5 and earlier) has no such step: after going back to one,
+its Formulas play again once its web app has prepared them, which it does
+when Formulas is opened (it writes every `.psb` its player can't play).
+
 **Timing**, on a 64 GB card at 20 MHz: the 2.3 MB bundle uploads in ~10-16 s; the updater
 takes ~19 s (SHA-256 on the card 2.9 s, the write 13.7 s, the image check
 1.4 s); `GET /api/firmware` answers with the new version ~33 s after the

@@ -643,6 +643,11 @@ free blocks besides the memory it uses; one that can't have them is "short of
 memory" (the log says what it needs). `card_formulas.unprepared` counts the
 Formulas the display can't play until they are prepared: the web app, which has
 the same compiler, prepares them (writes each `.psb`) whenever it sees any.
+Another version's `.psb` is moved to `/formulas/.abi<N>/` before it is first
+compiled over, and a start of a version whose folder is there puts its
+unchanged files back instead of compiling (`docs/ota.md`). A compile keeps a
+heap reserve and stops after 5 s (or at the boot's 30 s), as short of memory;
+while the boot's pass compiles, the status card says "Preparing Formulas".
 
 ### GET /api/files
 
