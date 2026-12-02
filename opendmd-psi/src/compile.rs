@@ -9198,10 +9198,10 @@ fn emit(
     // them, the fast part without the slow steps).
     // (Lists of their own only for a `rate` formula: this is where the
     // compile's heap peaks.)
-    // The lowering's scratch lists below are plain (each at most
-    // `MAX_NODES` entries): their room asked of the host once, about 24 B a
-    // node held at once at most.
-    if !guard_ok(n.max(64) * 24) {
+    // The lowering's scratch lists below are plain, separate allocations
+    // (each at most `MAX_NODES` entries of 1-8 B): the host asked for the
+    // largest of them (a block of 8 B a node), its reserve holding the rest.
+    if !guard_ok(n.max(64) * core::mem::size_of::<usize>().max(8)) {
         return Err(no_memory());
     }
     let none = alloc::vec![false; n];

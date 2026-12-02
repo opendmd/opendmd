@@ -662,6 +662,16 @@ pub fn before_http_change(fs_path: &str, write: bool) {
         return;
     }
     let Some(base) = stem(name, ".psi").or_else(|| stem(name, ".psb")) else { return };
+    // A source written anew: a live `.psb` of another format is for the
+    // text that was (the editor writes the source, then its `.psb`): gone,
+    // not kept (its kept copy would be bound to the new text).
+    if write && stem(name, ".psi").is_some() {
+        let psb = format!("{dir}/{base}.psb");
+        let h = head(&psb, 4);
+        if h.len() == 4 && &h[..3] == b"PSB" && h[3] != 0 && h[3] != psi::psb::ABI {
+            let _ = fs::remove_file(&psb);
+        }
+    }
     let card_dir = dir.strip_prefix(config::SD_MOUNT).unwrap_or(dir);
     for n in abi_dirs(card_dir) {
         drop_kept_in(&abi_dir(dir, n), base);
@@ -1485,7 +1495,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     // (the boot's pass; older ones go).
     if opts.wait {
         for n in abi_dirs(card_dir) {
-            if n != psi::psb::ABI && n.wrapping_add(1) != psi::psb::ABI {
+            if n != psi::psb::ABI && n.wrapping_add(1) != psi::psb::ABI && n != psi::psb::ABI.wrapping_add(1) {
                 let d = abi_dir(&dir, n);
                 for e in list(&format!("{card_dir}/.abi{n}")) {
                     let _ = fs::remove_file(format!("{d}/{}", e.name));
@@ -1503,6 +1513,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     let mut left = Left::default();
     let mut budget = opts.compiles;
     let mut stopped = false;
+    let mut slow = 0u32;
     #[cfg(feature = "emu-census")] // (a test image's only: compiled out of releases)
     let mut force_short = opts.force_short;
     for psi_entry in sources {
@@ -1537,6 +1548,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
             }
             State::Slow => {
                 c.short += 1;
+                slow += 1;
                 left.heavy.push(k);
                 continue;
             }
@@ -1634,7 +1646,8 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     }
     // Every header checked under this ABI (and every source looked at):
     // record it, so the next start reads none.
-    if !abi_same && c.short + c.queued == 0 && n_sources < MAX_FILES {
+    // (A Formula noted too slow is not a header left unread.)
+    if !abi_same && c.short - slow + c.queued == 0 && n_sources < MAX_FILES {
         // (Over the files as they are now: this pass's compiles included.)
         let _ = fs::write(&abi_path, abi_record(&list(card_dir)));
     }
@@ -1850,7 +1863,14 @@ fn compile_one(
     let bytes = match built {
         Ok(b) => b,
         Err(e) if e.msg == psi::NO_MEMORY => {
-            if GUARD_TIMED_OUT.load(Relaxed) {
+            // Too slow for good only when it had its whole time in the
+            // boot's pass (nothing else running beside it): a compile the
+            // boot's budget cut, or one on the network worker beside other
+            // work, is tried again.
+            let slow = GUARD_TIMED_OUT.load(Relaxed) && took >= COMPILE_MAX.as_millis() && BOOTING.load(Relaxed);
+            if GUARD_TIMED_OUT.load(Relaxed) && !slow {
+                log::warn!("formulas: /formulas/{name} not prepared: its compile was stopped at its time ({took} ms); tried again later");
+            } else if slow {
                 // (Noted beside its source, so the next starts don't spend
                 // the time again: until the source changes.)
                 log::warn!("formulas: /formulas/{name} not prepared: its compile took too long ({took} ms), stopped; not tried again until it changes");

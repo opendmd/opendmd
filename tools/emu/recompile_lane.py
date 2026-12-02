@@ -198,6 +198,7 @@ class Lane:
         self.written_behind(built)
         if getattr(self.a, "census_seeded", None):
             self.cut_short(built)
+            self.cut_mid(built)
 
     def put_back(self, built):
         """Boot C, from boot A's own card: as if the previous version had run since (its files
@@ -296,6 +297,28 @@ class Lane:
         finally:
             e.kill()
         self.ok("headers' cost", f"{n} Formulas, every header read (no record), nothing compiled: the pass took {ms} ms")
+
+    def cut_mid(self, built):
+        """Boot F (the test image, a 60 ms budget): Road v2 (~100 ms to compile) alone and
+        stale, its compile stopped by the boot's budget mid-way: tried again later, never noted
+        as too slow for good (no 13-byte note beside it)."""
+        files = {"/formulas/road-v2.psi": sources()["road-v2"], "/formulas/road-v2.psb": old(self.work, "road-v2"),
+                 "/formulas/.psb-abi": bytes([OLD_ABI, 0x0A]), "/formulas/.test-boot-budget-ms": b"60\n",
+                 "/filelist.txt": ("\n".join(GIFS) + "\n").encode()}
+        card = offline_lane.make_card(self.a.card, self.work / "card-f.img", files)
+        e, api, out = self.emu("F", self.a.census_seeded, card, seconds=120)
+        try:
+            e.wait_for(CHECKED, 300, what="the boot's pass")
+            stopped = e.find(re.compile(r"formulas: /formulas/road-v2\.psi not prepared: its compile was stopped at its time"))
+            slow = e.find(re.compile(r"formulas: /formulas/road-v2\.psi not prepared: its compile took too long"))
+            queued = e.find(re.compile(r"formulas: the boot's time for preparing Formulas is up"))
+        finally:
+            e.kill()
+        time.sleep(1)
+        psb = card_read(out, "/formulas/road-v2.psb", self.work / "f.psb")
+        self.expect(not slow and stopped and (psb is None or len(psb) != 13), "cut mid-way",
+                    f"stopped {bool(stopped)}, queued {bool(queued)}, noted slow {bool(slow)}, .psb {None if psb is None else len(psb)} B")
+        self.ok("cut mid-way", f"the boot's budget stopped Road v2 mid-compile ({stopped[0][1][0][-60:]}): tried again later, not noted too slow")
 
     def cut_short(self, built):
         """Boot B (a test image: its boot budget from the card): the boot's pass cut at 1 ms,

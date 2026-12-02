@@ -6,7 +6,7 @@
 firmware against tools/connect/mock_server.py, over TLS. Correctness only,
 never timing (every figure is the emulator's).
 
-The image (`make emu-image-connect`: `emu-census` + `connect`) is built
+The image (`make emu-image-connect`: `connect`, `connect-test`; no `emu-census` since 2026-12-02) is built
 for the host `connect.test` at 10.0.2.2:8443, a local test root pinned
 beside the real ones, a 30 s hold after boot, and one test controller key
 (made from a fixed string here: `pubkey` prints it) it starts with. It

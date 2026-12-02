@@ -13,7 +13,7 @@
 
 import { app } from './state.js';
 import { store } from './util.js';
-import { vals, program, abi } from './psikit.js';
+import { vals, program, abi, hasCompiler } from './psikit.js';
 
 export const DIR = '/formulas';
 // `known`: where they live is known (on a device, from a status that
@@ -88,8 +88,15 @@ const sure = () => (!known || (card && !read) ? load().catch(() => { throw new E
 
 // Save `f` ({id?, name, src, a, b, c, file?}): on the panel a file (a new
 // one named from its name, unique), else this browser's list. The record kept.
+// A page of another version than the panel's player (a tab left open across
+// an update, an old pack): it writes no Formula on the panel (its compiled
+// file would be one the player can't play).
+const otherVersion = () => card && hasCompiler() && app.status?.psi_abi != null && app.status.psi_abi !== abi();
+export const OTHER = 'this page is a different version from the panel: reload it, then save again';
+
 export async function put(f) {
   await sure();
+  if (otherVersion()) throw new Error(OTHER);
   if (!card) {
     const l = local(), rec = { id: f.id ?? Date.now(), name: f.name, src: f.src, a: f.a, b: f.b, c: f.c }, k = l.findIndex((x) => x.id === rec.id);
     if (k < 0) l.unshift(rec); else l[k] = rec;
@@ -173,6 +180,7 @@ export const psb = (file) => file.replace(/\.psi$/i, '.psb');
 // Write `file`'s compiled Formula (empty when it does not compile: the
 // player then says it can't play it).
 async function compile(file, src) {
+  if (otherVersion()) throw new Error(OTHER);
   await app.src.writeFile(psb(file), new Blob([program(src)]));
   built.add(psb(file).toLowerCase());
   checked.add(psb(file).toLowerCase());
@@ -221,7 +229,7 @@ async function run(say, fresh) {
   // A page of another version than the panel's player (a tab left open
   // across an update, an old pack) writes nothing: its files would be ones
   // the player can't play.
-  if (app.status?.psi_abi != null && app.status.psi_abi !== abi()) return Object.assign([], { other: true });
+  if (otherVersion()) return Object.assign([], { other: true });
   if (fresh) checked.clear();
   let n = 0, busy = 0;
   const bad = [];
