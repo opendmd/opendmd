@@ -28,9 +28,11 @@ export async function ready(st) {
     const bad = await S.prepare(say, true);
     if (bad) toast(`Couldn’t get ${bad} of your Formulas ready for the panel: open Formulas and save ${bad == 1 ? 'it' : 'them'} again`, 'bad', null, true);
     else if (said) toast('Your Formulas are ready for the panel', 'ok');
-  } catch (e) {
+  } catch {
+    // (Not said: the listing or a write failed, and the view that asked says
+    // that; Settings › Device keeps saying they aren't ready. Tried again at
+    // the next status.)
     last = '';
-    toast(`Your Formulas aren’t ready for the panel (${e.message || e}): open Formulas to try again`, 'bad');
   } finally {
     busy = false;
   }
