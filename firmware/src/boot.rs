@@ -388,11 +388,13 @@ fn run(task: BootTask) {
         network_decided(&status, &snapshot);
         // The start-up show's Formula as the card's settings name it: one
         // of the card's read here, where the card is this task's, while the
-        // show runs; any other told when it is not NVS's. Then room for the
-        // index beside it (`show::make_room_for_index`).
+        // show runs; any other told when it is not NVS's. Then (after the
+        // card's Formulas, below) room for the index beside it
+        // (`show::make_room_for_index`).
+        #[cfg(feature = "psi")]
+        let mut sent = false;
         #[cfg(feature = "psi")]
         {
-            let mut sent = false;
             if snapshot.boot_show != opendmd_core::boot::ShowLength::Off {
                 let file = opendmd_core::synth::formula_file(&snapshot.boot_formula);
                 if file.is_some() || snapshot.boot_formula != nvs_boot {
@@ -400,6 +402,20 @@ fn run(task: BootTask) {
                     sent = tx.send(Event::Formula(Box::new((snapshot.boot_formula.clone(), read)))).is_ok();
                 }
             }
+        }
+        // The card's Formulas, compiled where their compiled files are
+        // missing or stale (an update that changed the compiled format,
+        // Formulas copied onto the card): first, while the heap still holds
+        // a compile (with GIFs playing and WiFi up a running panel has
+        // ~55-67 KB free, too little for most; 2026-12-01, a test panel's
+        // eight all short of memory after an update). The start-up show
+        // plays meanwhile; the first GIF and the network wait at most
+        // `card_formulas::BOOT_BUDGET` (only when there is something to
+        // compile: else a listing, tens of ms).
+        #[cfg(feature = "psi")]
+        {
+            crate::card_formulas::prepare_at_boot(&settings);
+            log::info!("boot: card Formulas checked (stack {} B unused)", stack_unused());
             crate::show::make_room_for_index(sent);
         }
         let mut handover = prepare(c, &snapshot, &status);
@@ -424,14 +440,6 @@ fn run(task: BootTask) {
             t0.elapsed().as_millis(),
             stack_unused()
         );
-        // The card's Formulas, compiled where their compiled files are
-        // missing or stale: in the background, the card the player's
-        // (`card_formulas`).
-        #[cfg(feature = "psi")]
-        {
-            crate::card_formulas::prepare_after_handover(&settings);
-            log::info!("boot: card Formulas checked (stack {} B unused)", stack_unused());
-        }
         return;
     }
 

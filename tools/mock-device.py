@@ -1383,6 +1383,33 @@ def connect_json(cx: dict) -> dict:
             "pairing": {"expires_s": max(0, int(p["until"] - time.monotonic())), "qr": p["qr"]} if p else None, **s}
 
 
+def card_formulas(ctx) -> dict | None:
+    """`/api/status` `card_formulas` as the firmware counts it, from the card's /formulas
+    (a mock never compiles: a `.psi` whose `.psb` is missing or another ABI's is unprepared,
+    as one the panel was short of memory for; an empty `.psb` failed)."""
+    rows = ctx.fs.listdir("formulas")
+    if rows is None:
+        return None
+    names = {n.lower(): n for n, d, _ in rows if not d}
+    c = {"sources": 0, "current": 0, "prepared": 0, "failed": 0, "short_of_memory": 0, "queued": 0, "write_failed": 0}
+    for low, n in names.items():
+        if not low.endswith(".psi"):
+            continue
+        c["sources"] += 1
+        psb = names.get(low[:-4] + ".psb")
+        p = ctx.fs.read_path(f"formulas/{psb}") if psb else None
+        head = p.read_bytes()[:4] if p else b""
+        if p and p.stat().st_size == 0:
+            c["failed"] += 1
+        elif head[:3] == b"PSB" and len(head) == 4 and head[3] == PSI_ABI:
+            c["current"] += 1
+        else:
+            c["short_of_memory"] += 1
+    c["unprepared"] = c["short_of_memory"]
+    c["retrying"] = False
+    return c
+
+
 def psb_info(b64: str) -> tuple[str, int] | None:
     """A compiled Formula's (opendmd_psi::psb) name and loop (ms; 0: it
     never repeats) from its base64url header, or None when it is not one
@@ -3858,6 +3885,7 @@ def make_handler(ctx: Context, quiet: bool):
                     "features": features(ctx),
                     **({"connect": connect_summary(ctx.connect)} if getattr(ctx, "connect", None) is not None else {}),
                     "psi_abi": PSI_ABI if ctx.formulas else None,
+                    **({"card_formulas": card_formulas(ctx)} if ctx.formulas else {}),
                     "uptime_secs": int(time.monotonic() - player.boot_time),
                     "t_ms": int((time.monotonic() - player.boot_time) * 1000),
                     "ip": "127.0.0.1",
@@ -5848,6 +5876,7 @@ def parse_args():
                     help="seconds a name check listens when no one answers (the firmware's 1.2)")
     ap.add_argument("--variant", choices=sorted(OTA_CURRENT), default="4mb",
                     help="the flash layout the mock's firmware is built for (GET /api/firmware, /api/status)")
+    ap.add_argument("--psi-abi", type=int, help="the compiled format the (mock) player plays, as /api/status psi_abi (default the web app's: a newer panel than its page, for one)")
     ap.add_argument("--no-formulas", action="store_true",
                     help="a firmware build without Formulas (features [], psi_abi null: /api/play of one a 501, "
                          "look_formula a 400, a playlist's Formula lines skipped)")
@@ -5940,6 +5969,9 @@ def main():
         ctx.panel_id = panel_id(mac)
         ctx.variant = args.variant
         ctx.formulas = not args.no_formulas
+        if args.psi_abi is not None:
+            global PSI_ABI
+            PSI_ABI = args.psi_abi
         ctx.connect = connect_state() if args.connect else None
         ctx.power_safe = args.power_safe
         if args.no_formulas:

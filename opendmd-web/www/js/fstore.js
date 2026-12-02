@@ -13,7 +13,7 @@
 
 import { app } from './state.js';
 import { store } from './util.js';
-import { vals, program, abi } from './psikit.js';
+import { vals, program, abi, hasCompiler } from './psikit.js';
 
 export const DIR = '/formulas';
 // `known`: where they live is known (on a device, from a status that
@@ -88,8 +88,15 @@ const sure = () => (!known || (card && !read) ? load().catch(() => { throw new E
 
 // Save `f` ({id?, name, src, a, b, c, file?}): on the panel a file (a new
 // one named from its name, unique), else this browser's list. The record kept.
+// A page of another version than the panel's player (a tab left open across
+// an update, an old pack): it writes no Formula on the panel (its compiled
+// file would be one the player can't play).
+const otherVersion = () => card && hasCompiler() && app.status?.psi_abi != null && app.status.psi_abi !== abi();
+export const OTHER = 'this page is a different version from the panel: reload it, then save again';
+
 export async function put(f) {
   await sure();
+  if (otherVersion()) throw new Error(OTHER);
   if (!card) {
     const l = local(), rec = { id: f.id ?? Date.now(), name: f.name, src: f.src, a: f.a, b: f.b, c: f.c }, k = l.findIndex((x) => x.id === rec.id);
     if (k < 0) l.unshift(rec); else l[k] = rec;
@@ -173,6 +180,7 @@ export const psb = (file) => file.replace(/\.psi$/i, '.psb');
 // Write `file`'s compiled Formula (empty when it does not compile: the
 // player then says it can't play it).
 async function compile(file, src) {
+  if (otherVersion()) throw new Error(OTHER);
   await app.src.writeFile(psb(file), new Blob([program(src)]));
   built.add(psb(file).toLowerCase());
   checked.add(psb(file).toLowerCase());
@@ -196,17 +204,39 @@ async function current(file) {
 // version than this app writes (left from before an update: the player and
 // this app agree on the version once both are updated, so each file's own
 // header says), or all of them when the player plays another version than
-// this app writes (`/api/status` `psi_abi`). `say()` before the first one is
-// compiled; the ones that failed, counted.
-export async function prepare(say) {
-  if (!card) return 0;
-  const stale = app.status?.psi_abi != null && app.status.psi_abi !== abi();
-  if (stale && app.status.psi_abi > abi()) return 0;
-  let n = 0, bad = 0;
+// this app writes (`/api/status` `psi_abi`). `fresh` (the panel said some
+// aren't ready, `card_formulas.unprepared`, and it doesn't say which): every
+// one written again, whatever its file says (older than its source, cut
+// short, refused where it played). `say()` before the first one is
+// compiled; the names of the ones that failed. One run at a time: a second
+// call while one runs gets the same.
+let preparing = null, freshRun = false;
+export function prepare(say, fresh) {
+  // (A fresh request never takes a plain run's result: it runs after it.)
+  if (preparing && (freshRun || !fresh)) return preparing;
+  const after = preparing ? preparing.catch(() => {}) : Promise.resolve();
+  freshRun = !!fresh;
+  const p = after.then(() => run(say, fresh));
+  preparing = p;
+  p.catch(() => {}).finally(() => { if (preparing === p) { preparing = null; freshRun = false; } });
+  return p;
+}
+// The names that failed; `.busy`: how many the panel said wait for (a 503:
+// it was writing that Formula itself), `.other`: this page and the panel
+// are of different versions, nothing written.
+async function run(say, fresh) {
+  if (!card) return [];
+  // A page of another version than the panel's player (a tab left open
+  // across an update, an old pack) writes nothing: its files would be ones
+  // the player can't play.
+  if (otherVersion()) return Object.assign([], { other: true });
+  if (fresh) checked.clear();
+  let n = 0, busy = 0;
+  const bad = [];
   for (const f of cache) {
-    if (!f.file || (!stale && built.has(psb(f.file).toLowerCase()) && await current(f.file))) continue;
-    if (!n && !bad) say?.();
-    await compile(f.file, f.src).then(() => n++, () => bad++);
+    if (!f.file || (!fresh && built.has(psb(f.file).toLowerCase()) && await current(f.file))) continue;
+    if (!n && !bad.length && !busy) say?.();
+    await compile(f.file, f.src).then(() => n++, (e) => (e?.status == 503 ? busy++ : bad.push(f.name)));
   }
-  return bad;
+  return Object.assign(bad, { busy });
 }

@@ -1988,6 +1988,8 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
             Err(why) => return req.error(503, "503 Service Unavailable", why),
         };
         crate::fatidx::touched(&path);
+        #[cfg(feature = "psi")]
+        crate::card_formulas::before_http_change(&path, false);
         // A directory is told apart before anything is removed: FatFs's
         // `f_unlink`, behind `remove_file`, removes an empty directory as
         // readily as a file, so an emptied category deleted through
@@ -2549,6 +2551,10 @@ fn put_file(up: &mut Upload, c: &Ctx, rel: &str, create_new: bool) -> Result<()>
             Err(e) => return up.error(500, "500 Internal Server Error", &format!("{e}")),
         }
     }
+    // (A Formula's other-version .psb kept aside first; a source's kept
+    // copies go with it: `card_formulas`.)
+    #[cfg(feature = "psi")]
+    crate::card_formulas::before_http_change(&dest, true);
     let written = match files::receive_upload(up, &dest) {
         Ok(w) => w,
         Err(e) => {
@@ -2561,6 +2567,12 @@ fn put_file(up: &mut Upload, c: &Ctx, rel: &str, create_new: bool) -> Result<()>
     };
     // Its entry, for the index's lookups (`fatidx` delta).
     crate::fatidx::note_written(&dest);
+    // A Formula's compiled file (the web app's, after its source): dated as
+    // its source, as the display's own are, so a panel with no clock (its
+    // dates the firmware's default) never takes it for older than a source
+    // a computer copied.
+    #[cfg(feature = "psi")]
+    crate::card_formulas::date_as_source(&dest);
     info!(
         "PUT /{rel}: {written} B in {:.1} s",
         up.elapsed().as_secs_f32()
@@ -2658,6 +2670,11 @@ fn move_file(up: &mut Upload, c: &Ctx) -> Result<()> {
     }
     crate::fatidx::touched(&from);
     crate::fatidx::touched(&to);
+    #[cfg(feature = "psi")]
+    {
+        crate::card_formulas::before_http_change(&from, false);
+        crate::card_formulas::before_http_change(&to, false);
+    }
     if let Err(e) = std::fs::rename(&from, &to) {
         return up.error(
             500,

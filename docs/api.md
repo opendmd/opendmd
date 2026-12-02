@@ -270,7 +270,7 @@ Sent chunked (`Transfer-Encoding: chunked`), written out as it is made; a client
 | `uptime_secs` | seconds since boot |
 | `t_ms` | the display's clock, ms, as the reply was built |
 | `ip`, `wifi`, `hostname` | address; `"sta"`, `"ap"` (setup mode) or `"disconnected"` (before WiFi is up); name. (`"off"` with `network` off: the display's own log and heartbeat say so; nothing answers HTTP then) |
-| `card_formulas` | the card's Formulas as the display prepares them in the background after it mounts the card (see "Formulas compiled on the display" under Files and GIFs): `{sources, current, prepared, failed, short_of_memory, queued, write_failed}`, the `.psi` files in `/formulas`, those whose `.psb` was current, compiled since the card was mounted, that do not compile, not compiled yet for want of memory, not tried yet (the card was busy, or one compile a retry), and compiled but not written (the card refused the `.psb`); short of memory and not tried yet are tried again later and at the next start, a failed write at the next start only; set after the first pass and again after each retry; `null` until the first pass ends, or in a build without Formulas |
+| `card_formulas` | the card's Formulas as the display prepares them in the background after it mounts the card (see "Formulas compiled on the display" under Files and GIFs): `{sources, current, prepared, failed, short_of_memory, queued, write_failed, unprepared, retrying}`, the `.psi` files in `/formulas`, those whose `.psb` was current, compiled since the card was mounted, that do not compile, not compiled yet for want of memory, not tried yet (the card was busy, or one compile a retry), and compiled but not written (the card refused the `.psb`); short of memory and not tried yet are tried again later and at the next start, a failed write at the next start only; `unprepared` the three of them together (the web app prepares those when it sees any), `retrying` whether the display tries again by itself this start; set after the first pass, again after each retry and ~2 s after a change in `/formulas`; `null` until the first pass ends, or in a build without Formulas |
 | `mdns` | the name mDNS answers to (`<mdns>.local`): `hostname`, or `<hostname>-2` when another device has it; `""` without mDNS |
 | `id` | the panel's stable ID: 12 characters of lowercase Crockford base32 (`0-9`, `a-z` without `i l o u`), the same through renames, updates, reboots and erases; `null` when the chip's MAC is unavailable. Hashed from the chip's factory MAC; a lookup key, never a credential (see "Network"). Also the `_opendmd._tcp` record's `id` |
 | `now_playing` | `{ordinal, path, title, elapsed_ms, frame}`: `elapsed_ms` the position in the file at `t_ms` (loops included); `frame` 1-based; `kept_s` `0` while a GIF or Formula played by hand (`/api/play`, `/api/play/formula`, Remote control) is kept on the panel until something else plays; `seed` while a Formula plays: the seed it was started with (Q16.16, 0 to 65,535 for 0 to 1; a `loop forever` Formula's `seed`, new at each start, kept through a live edit), so a preview draws the panel's picture; `sent` while the Formula sent with `POST /api/play/formula` plays (`@formula:~sent`): the CRC-32 (zlib's) of its compiled bytes, the send's identity (a live edit: the edit's bytes); `next` the path of what plays after it once the display has picked it, else `null` (in shuffle until the pick, while a Formula plays) |
@@ -611,8 +611,10 @@ curl -s -O $DMD/gifs/Consoles/SNES_Super_Metroid_01.gif
 
 Each card Formula, `/formulas/<stem>.psi`, plays from its compiled file beside
 it, `/formulas/<stem>.psb` (what the web app writes when it saves one, or `psi
-build`). Once the display has mounted a card and started playing, it checks
-the folder in one pass and compiles, one at a time in the background, every
+build`). Once the display has mounted a card and started playing (GIFs play
+meanwhile), it checks the folder in one pass, before WiFi starts (the most
+memory a compile will have: a running display with WiFi up has too little
+for most), and compiles, one at a time, for 30 s at most, every
 `.psi` whose `.psb` is missing, older than its `.psi` (FAT's 2 s stamps) or for
 another version of the compiled format (`psi_abi`: the headers are read only
 when the version may have changed since the last check, which
@@ -634,7 +636,18 @@ While a `.psb` is being written, a `PUT`, `DELETE` or move of that Formula
 is preparing this Formula; try again in a moment" (nothing done: ask again). It happens whether or not the network
 is on. The log has a line for each and a summary; the counts are
 `/api/status` `card_formulas`, set after the first pass and after each
-retry.
+retry, and counted again ~2 s after any `PUT`, `DELETE` or move in
+`/formulas` (so a Formula deleted, or one the web app prepared, shows at once).
+A compile needs its stack and the source's largest list (its tokens) as two
+free blocks besides the memory it uses; one that can't have them is "short of
+memory" (the log says what it needs). `card_formulas.unprepared` counts the
+Formulas the display can't play until they are prepared: the web app, which has
+the same compiler, prepares them (writes each `.psb`) whenever it sees any.
+Another version's `.psb` is moved to `/formulas/.abi<N>/` before it is first
+compiled over, and a start of a version whose folder is there puts its
+unchanged files back instead of compiling (`docs/ota.md`). A compile keeps a
+heap reserve and stops after 5 s (or at the boot's 30 s), as short of memory;
+while the boot's pass compiles, the status card says "Preparing Formulas".
 
 ### GET /api/files
 

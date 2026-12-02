@@ -4176,3 +4176,40 @@ fn a_fast_formula_too_heavy_for_its_rate_opens_at_the_default() {
     assert_eq!((p.opens_ms(), p.panel_refusal(false)), (20, None));
     assert_eq!(compile("smooth\ngray(x)").unwrap().opens_ms(), 10);
 }
+
+#[test]
+fn the_largest_block_a_compile_asks_for_follows_its_tokens() {
+    // (The panel's gate, `card_formulas::fits`: a free block this large besides the stack's.)
+    let small = crate::source_tokens("gray(x)");
+    let rift = crate::source_tokens(include_str!("../../opendmd-web/formulas/rift-patrol.psi"));
+    assert!(small > 0 && rift > 2000, "{small} {rift}");
+    assert_eq!(crate::compile_largest_block(small), core::mem::size_of::<crate::Program>());
+    // Rift patrol's token list (12 B a token) is its largest block.
+    assert_eq!(crate::compile_largest_block(rift), rift * 12);
+    assert_eq!(crate::source_tokens(&"x".repeat(70_000)), 0);
+}
+
+#[test]
+fn a_stack_floor_stops_a_compile_as_short_of_memory() {
+    // A floor above the stack's top: the first parser level is under it.
+    let deep = format!("gray({}x{})", "sin(".repeat(20), ")".repeat(20));
+    crate::set_stack_floor(usize::MAX);
+    let e = crate::build(&deep).unwrap_err();
+    let hit = crate::stack_floor_hit();
+    crate::set_stack_floor(0);
+    assert!(hit && e.msg == crate::NO_MEMORY, "{}", e.msg);
+    assert!(crate::build(&deep).is_ok() && !crate::stack_floor_hit());
+}
+
+#[test]
+fn a_guard_stops_a_compile_as_short_of_memory() {
+    // A host's check that refuses blocks over 4 KB (the panel's heap reserve).
+    fn small(bytes: usize) -> bool {
+        bytes <= 4096
+    }
+    crate::set_guard(Some(small));
+    let e = crate::build("gray(x)");
+    crate::set_guard(None);
+    assert_eq!(e.unwrap_err().msg, crate::NO_MEMORY);
+    assert!(crate::build("gray(x)").is_ok());
+}

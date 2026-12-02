@@ -188,7 +188,7 @@ ARGS ?= --root $(CARD_ROOT)
 PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 
 .PHONY: blocklist-check test test-card test-wasm sim sim-build psi-bench psi-check psi check check-wasm web webmin font logo web-serve web-mock web-smoke fmt clippy clean pack connect-mock connect-roots-check \
-	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
+	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-recompile emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
 	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
@@ -1612,7 +1612,7 @@ emu-leak: emu-build emu-card
 # command set, the LAN routes, reconnects and the server's closes, forget,
 # a restart; and the red list put straight onto the panel's socket (every
 # frame refused by the panel itself, none reaching the player). The image:
-# emu-census + connect, the host connect.test at 10.0.2.2:8443, a 30 s
+# connect (not emu-census: its ~7.7 KB left the image under its spare gate, and the lane reads no census), the host connect.test at 10.0.2.2:8443, a 30 s
 # hold, a local test root ($(EMU_CONNECT_DIR)/certs-p1, made once and again
 # after 20 days) pinned beside the real ones and the lane's test controller
 # key; never a device's. EMU_CONNECT_OK.
@@ -1626,7 +1626,7 @@ emu-image-connect: emu-connect-certs
 	@test -f $(WWW_PACK) || $(MAKE) --no-print-directory web
 	OPENDMD_CONNECT_HOST=connect.test OPENDMD_CONNECT_ADDR=10.0.2.2:8443 OPENDMD_CONNECT_HOLD_S=30 OPENDMD_CONNECT_PAIR_TTL_S=$(EMU_CONNECT_PAIR_TTL_S) \
 	OPENDMD_CONNECT_TEST_ROOT=$(EMU_CONNECT_DIR)/certs-p1/root.der OPENDMD_CONNECT_TEST_KEY=$$(uv run --quiet tools/connect/emu_lane.py pubkey) \
-	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=emu-census,connect,connect-test,connect-send-classic,connect-formula-add FW_APP_SPARE=32768 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_DIR)/target DIST=$(EMU_CONNECT_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
+	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic,connect-formula-add FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_DIR)/target DIST=$(EMU_CONNECT_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
 # Card Formulas for `formulas` and `formula-add` (the host's psi build: the lane puts
 # ramp on the card over the LAN; the Formulas it adds by remote are the gallery's own,
 # their bytes from gallery-out and their signatures from signatures.json).
@@ -1642,7 +1642,7 @@ emu-image-connect-noadd: emu-connect-certs
 	@test -f $(WWW_PACK) || $(MAKE) --no-print-directory web
 	OPENDMD_CONNECT_HOST=connect.test OPENDMD_CONNECT_ADDR=10.0.2.2:8443 OPENDMD_CONNECT_HOLD_S=30 OPENDMD_CONNECT_PAIR_TTL_S=$(EMU_CONNECT_PAIR_TTL_S) \
 	OPENDMD_CONNECT_TEST_ROOT=$(EMU_CONNECT_DIR)/certs-p1/root.der OPENDMD_CONNECT_TEST_KEY=$$(uv run --quiet tools/connect/emu_lane.py pubkey) \
-	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=emu-census,connect,connect-test,connect-send-classic FW_APP_SPARE=32768 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_NOADD_DIR)/target DIST=$(EMU_CONNECT_NOADD_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
+	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_NOADD_DIR)/target DIST=$(EMU_CONNECT_NOADD_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
 emu-connect-noadd: emu-build emu-card emu-connect-psb gallery-out
 	$(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-connect-noadd &&) \
 	uv run --quiet tools/connect/emu_lane.py --image $(or $(FW_IMAGE),$(EMU_CONNECT_NOADD_IMAGE)) --certs $(EMU_CONNECT_DIR)/certs-p1 --psb $(EMU_CONNECT_DIR)/psb --gallery $(GALLERY_OUT) --no-adds $(EMU_ARGS)
@@ -1725,6 +1725,21 @@ emu-image-smoke:
 emu-smoke: emu-build emu-card
 	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
 	uv run --quiet tools/emu/run.py smoke --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
+
+# The recompile lane (tools/emu/recompile_lane.py): an update that changes the
+# compiled format over a card of old compiled Formulas (eight as a test panel
+# had them, two of ~22 KB, and one too big for the panel to compile), the
+# release image with WiFi and Remote control on, GIFs playing: all eight
+# prepared within minutes, none played stale, the big one said plainly (and
+# prepared the web app's way, a .psb over HTTP; with its old .psb beside it,
+# refused at every play and noted once), a delete counted at once, the old
+# files kept in /formulas/.abi3; then this version's kept files put back
+# (boot C), and the boot's pass cut short by a test budget (boot B, the leak
+# lane's emu-census image). FW_IMAGE=<full.bin> boots that image (A and C).
+# EMU_RECOMPILE_OK.
+emu-recompile: emu-build emu-card
+	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke && $(MAKE) --no-print-directory emu-image-leak &&) \
+	uv run --quiet tools/emu/run.py recompile --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start --census-image $(EMU_LEAK_IMAGE)) $(EMU_ARGS)
 
 # The offline lane (tools/emu/offline_lane.py): the emu-census image (the API
 # lane's; with WiFi off it takes one card Formula as short at first, so a
