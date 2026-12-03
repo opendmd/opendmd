@@ -649,8 +649,8 @@ const EXAMPLE_FRAMES: &[(&str, u32, u64)] = &[
     ("Wormhole run", 6420, 0xbea23f200e4f7996),
     // formula-shooter (2026-11-13): a side-scrolling shooter.
     ("Rift patrol", 0, 0x6a857b236cdded93),
-    ("Rift patrol", 1730, 0xe289c6c93e322a79),
-    ("Rift patrol", 6420, 0x48b17f203c45a81f),
+    ("Rift patrol", 1730, 0x6d81699c511c3508),
+    ("Rift patrol", 6420, 0xfcc6ec1acc159c7e),
 ];
 
 #[cfg(not(target_arch = "wasm32"))]

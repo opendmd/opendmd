@@ -63,14 +63,22 @@ sprite ship {
   .DDGGWWWGD....
   ..DD..GGD.....
 }
-sprite foe[2] {
-  key . 0, R #ff3058, P #c01890, Y #ffe040, K #601030, l #b8a898, m #7c6c60, d #483c38
+sprite foe[3] {
+  key . 0, R #ff3058, P #c01890, Y #ffe040, K #601030, W #fff, l #b8a898, m #7c6c60, d #483c38
   ..RRR..
   .RRRRR.
   RRYYRRP
   RYYKRPP
   RRYYRRP
   .PRRRP.
+  ..PPP..
+
+  ..RRR..
+  .RYYYR.
+  RYYWYRP
+  RYWWYPP
+  RYYWYRP
+  .PYYRP.
   ..PPP..
 
   ..lmm..
@@ -133,8 +141,8 @@ sprite pod {
   CCCBB
   .BBB.
 }
-sprite boom[3] {
-  key . 0, W #fff, Y #ffe040, O #ff8c1a, R #d02818
+sprite boom[5] {
+  key . 0, W #fff, Y #ffe040, O #ff8c1a, R #d02818, D #701408
   .......
   ...Y...
   ..YWY..
@@ -142,6 +150,14 @@ sprite boom[3] {
   ..YWY..
   ...Y...
   .......
+
+  ..YYY..
+  .YWWWY.
+  YWWWWWY
+  YWWWWWY
+  YWWWWWY
+  .YWWWY.
+  ..YYY..
 
   ..OYO..
   .OYYYO.
@@ -151,13 +167,21 @@ sprite boom[3] {
   .OYYYO.
   ..OYO..
 
-  .O...R.
-  R..O...
-  ......O
-  O.....R
-  ......O
-  .R..O..
-  ..O..R.
+  ..ROR..
+  .O...O.
+  R..O..R
+  O.O.O.O
+  R..O..R
+  .O...O.
+  ..ROR..
+
+  .R...D.
+  D......
+  ......R
+  .......
+  R.....D
+  .......
+  ..D..R.
 }
 
 -- ---- Where the ship is ----
@@ -264,7 +288,7 @@ draw {
     if act * (s == r) * (age < fl) {
       if kind < 2 {
         if kind < 1 {
-          spr(foe[rk], ox - 3, oy - 3, rk*(j%4))
+          spr(foe[rk*2 + (1 - rk)*(frac(t*1.5 + j*.37) > .7)], ox - 3, oy - 3, rk*(j%4))
         } else {
           spr(dart, ox - 4, oy - 2)
         }
@@ -280,9 +304,9 @@ draw {
         }
       }
     } else {
-      -- the hit: a flash, a fireball, embers
+      -- the hit: a flash, a fireball, its ring, embers
       if bo < 1.5 {
-        spr(boom[(bo >= .3) + (bo >= .8)], sx - 3, oy - 3)
+        spr(boom[(bo >= .12) + (bo >= .35) + (bo >= .7) + (bo >= 1.1)], sx - 3, oy - 3)
       }
     }
     if act * (kind < 4) * (age >= 0) * (age < fl) {
