@@ -20,6 +20,28 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
+## 1.1.0-beta.6 · 2026-12-07
+
+Sprites in Formulas can have frames, the Formulas on your card carry over an
+update by themselves, and light Formulas with fast motion draw more cleanly.
+
+- A sprite in a Formula can now hold several pictures of the same size, its
+  frames: `sprite walk[3] { … }` holds three, and `spr(walk[f], x, y)` draws
+  frame `f`. That is how a character walks or an explosion grows without a
+  separate sprite and an `if` for every step. Rift patrol uses it: its
+  explosions now run through five frames, and its drones have an eye that
+  flares.
+- After an update that changes how Formulas are stored, as this one does,
+  the panel makes the Formulas on your card ready again itself as it starts,
+  before the first one plays. If you go back to beta.5 afterwards, open
+  **Formulas** once in its web app and they are made ready for it again.
+- A very light Formula with fast motion (a bar or a ball crossing the panel)
+  could show a row a moment late now and then. The panel now watches for
+  that while the Formula plays and changes how it draws it.
+- The panel has more memory free while it runs, which leaves updates and
+  uploads more room.
+- A Formula in the gallery can be nearly twice as big as before.
+
 ## 1.1.0-beta.5 · 2026-11-30
 
 What you play yourself stays on the panel until you change it, the web app
