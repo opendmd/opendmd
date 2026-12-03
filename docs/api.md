@@ -1384,13 +1384,18 @@ a check in play once its frames race: 16 VM frames, then 64 of the
 kernel's, each engine's first 4 not counted, and the kernel stays only if
 its median frame is at least 5 % under the VM's (else the VM draws for the
 rest of the play, and plays of the same Formula skip the kernel until the
-device restarts). A kernel the check kept is watched for its next 8,192
-raced frames: a frame late with its start after its aim by at most 1.5 ms
-(and not straight after another late one) counts, and at least 4 of them
-and over 1 in 1,000 of the frames watched at the end of any 1,024 of them
-drop it the same way, if the VM's median frame needs no more refreshes
-than the kernel's (a faster kernel's rows narrow the window its start has:
-it can start late where the VM would not). With `on`, `why` says how far it got: `trial` (won the
+device restarts). A kernel the check kept is watched for as long as it
+draws: a raced frame late or started late for its window counts, unless
+its start was after its aim by over 1.5 ms (`long`: a stall late on any
+engine), on time (`inside`: a stall inside the rows), or the frame before
+was late too (`run`). Judged in stretches of 8,192 frames, afresh each: at
+least 5 counted and over 1 in 1,000 of the stretch's frames so far, at the
+end of any 1,024 of them, drop it the same way, if the VM's median frame
+needs no more refreshes than the kernel's (a faster kernel's rows narrow
+the window its start has: it can start late where the VM would not).
+`watch`, once it has watched: `{"watched","counted","long","inside","run"}`,
+the frames watched since the kernel was built, the late ones counted and
+those not counted by why (to within 64 frames). With `on`, `why` says how far it got: `trial` (won the
 trial; for a raced Formula the check is still to come), `in-play` (the
 check's kernel frames), `won` (kept by the check); during the check's VM
 frames `on` is false, `why` `being checked in play (the VM's frames)`
