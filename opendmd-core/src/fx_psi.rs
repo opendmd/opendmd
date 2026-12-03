@@ -105,7 +105,8 @@ pub struct PsiFx {
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     jit: jit::Jit,
     /// A raced JIT trial frame's draw time, to be timed at its end less its
-    /// waits for the scan (0: none), and whether the kernel drew it.
+    /// waits for the scan (0: none), and whether the kernel drew it (any
+    /// raced frame's: [`LateWatch`]).
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     trial_us: u32,
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -1980,6 +1981,10 @@ impl PsiFx {
         // (A raced trial frame is timed at its end: `beam_end`; so are the
         // in-play check's, raced only.)
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        if hooks.is_some() {
+            self.trial_kernel = drawn;
+        }
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         if trial {
             if clock.is_some() {
                 if hooks.is_some() {
@@ -2132,6 +2137,9 @@ impl PsiFx {
         if self.trial_us > 0 {
             let us = raced_trial_us(std::mem::take(&mut self.trial_us), waited);
             self.jit.timed(0, self.trial_kernel, us, true, self.prog.rate().is_none());
+        } else {
+            // (`hitch`: late, or its start late for its window.)
+            self.jit.raced(0, self.trial_kernel, late || hitch, err, cycle);
         }
         // (`holds`: the frame's, worked out once in `render`.)
         // (An in-play check's VM frame: the hold it was given.)
@@ -3112,6 +3120,133 @@ impl InPlay {
     }
 }
 
+/// After the in-play check kept a kernel: its raced frames watched for
+/// starts late for a window the VM's would have had (rows faster than the
+/// scan start in a window from the last pair's lead to the first's: the
+/// kernel's rows are faster and its first pair later, so its window is
+/// narrower; f1.6 on the rig at 125 Hz: the VM's first and last pair ~100
+/// and ~1,300 µs into its frame, the kernel's ~215 and ~1,175, a late side
+/// of ~540 µs against ~725, and 25-60 late frames in 7,500 against 0-3).
+/// For as long as the kernel draws, a frame late (a pair past its window)
+/// or started late for its window (`Racer::end`'s `hitch`: the honest
+/// signal, ~1.5 for each late frame on the spare, the VM's ~0) counts,
+/// unless its start was after its aim by more than
+/// [`crate::scan::BEAM_LATE_ROOM_US`] (`long`: a stall late on any
+/// engine, a flash write), or on time (`inside`: a stall inside the rows),
+/// or the frame before was late too (`run`: one stall's catch-up). Judged
+/// in stretches of [`LATE_WATCH_SPAN`] frames, afresh each: at the end of
+/// each window of [`Governor::LATE_WINDOW`] in one, at least
+/// [`LATE_WATCH_MIN`] counted and over 1 in 1,000 of the stretch's frames
+/// so far drop the kernel, if the VM's frames held it to the same
+/// refreshes (its median from the check, [`hold_for`]): never a lower
+/// frame rate for it. Once: the kernel is gone for the boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LateWatch {
+    /// The counts ([`LateWatch::counts`]).
+    n: WatchCounts,
+    /// What is judged: the frames watched and the late ones counted in
+    /// this stretch of [`LATE_WATCH_SPAN`] (afresh after each, so a clean
+    /// first minute does not dilute a later one's late frames).
+    span_seen: u16,
+    span_late: u16,
+    last_late: bool,
+    /// The check's medians (0: not watching).
+    kernel_us: u32,
+    vm_us: u32,
+}
+
+/// What a [`LateWatch`] saw: frames watched, late ones counted, and late
+/// ones not counted by why (`/api/status` `now_playing.formula.jit.watch`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchCounts {
+    pub watched: u32,
+    pub counted: u32,
+    pub long: u32,
+    pub inside: u32,
+    pub run: u32,
+}
+
+/// The fewest late frames [`LateWatch`] drops a kernel for.
+pub const LATE_WATCH_MIN: u16 = 5;
+/// The frames [`LateWatch`] judges together (~65 s at 125 fps), afresh
+/// after each stretch of them.
+pub const LATE_WATCH_SPAN: u16 = 8 * Governor::LATE_WINDOW;
+
+impl LateWatch {
+    /// The in-play check kept the kernel at `kernel_us` against the VM's
+    /// `vm_us` (medians).
+    pub fn new(kernel_us: u32, vm_us: u32) -> Self {
+        LateWatch { n: WatchCounts::default(), span_seen: 0, span_late: 0, last_late: false, kernel_us, vm_us }
+    }
+
+    /// Watching (a kernel kept and not dropped).
+    pub fn on(&self) -> bool {
+        self.kernel_us > 0
+    }
+
+    /// A raced frame the kernel drew (`kernel`; the VM's, a frame it
+    /// handed over, not counted) ended: `late`, a pair past its window or
+    /// its start late for it; `err` its start against its aim (µs, +
+    /// late); `cycle` the refresh. True: drop the kernel.
+    pub fn raced(&mut self, kernel: bool, late: bool, err: i32, cycle: u32) -> bool {
+        if !self.on() || !kernel {
+            return false;
+        }
+        let n = &mut self.n;
+        n.watched = n.watched.saturating_add(1);
+        if late {
+            let why = if self.last_late {
+                &mut n.run
+            } else if err > crate::scan::BEAM_LATE_ROOM_US as i32 {
+                &mut n.long
+            } else if err <= 0 {
+                &mut n.inside
+            } else {
+                self.span_late += 1;
+                &mut n.counted
+            };
+            *why = why.saturating_add(1);
+        }
+        self.last_late = late;
+        self.span_seen += 1;
+        // (Judged at each window's end, [`Governor::LATE_WINDOW`]: not
+        // after every frame, where a run of luck would decide.)
+        let drop = self.span_seen.is_multiple_of(Governor::LATE_WINDOW)
+            && self.span_late >= LATE_WATCH_MIN
+            && u32::from(self.span_late) * 1000 > u32::from(self.span_seen)
+            && hold_for(1, cycle, self.vm_us) == hold_for(1, cycle, self.kernel_us);
+        if self.span_seen >= LATE_WATCH_SPAN {
+            (self.span_seen, self.span_late) = (0, 0);
+        }
+        if drop {
+            self.kernel_us = 0;
+        }
+        drop
+    }
+
+    /// What it saw so far.
+    pub fn counts(&self) -> WatchCounts {
+        self.n
+    }
+}
+
+/// The effect's [`LateWatch`] counts for `/api/status` (watched, counted,
+/// long, inside, run), kept by the device's JIT as it watches.
+static JIT_WATCH: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+
+/// [`JIT_WATCH`] (all 0: no watch since the kernel was built).
+pub fn jit_watch() -> WatchCounts {
+    let l = |i: usize| JIT_WATCH[i].load(Ordering::Relaxed);
+    WatchCounts { watched: l(0), counted: l(1), long: l(2), inside: l(3), run: l(4) }
+}
+
+#[allow(dead_code)]
+fn set_jit_watch(c: WatchCounts) {
+    for (a, v) in JIT_WATCH.iter().zip([c.watched, c.counted, c.long, c.inside, c.run]) {
+        a.store(v, Ordering::Relaxed);
+    }
+}
+
 /// What a timed frame changed in the engine's choice ([`Choice::timed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChoiceEvent {
@@ -3332,7 +3467,7 @@ fn set_jit_status(which: usize, on: bool, why: &'static str, bytes: u32) {
 
 #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
 mod jit {
-    use super::{psi, set_jit_figures, set_jit_status, tables, Choice, ChoiceEvent, InPlayVerdict, PsiFx};
+    use super::{psi, set_jit_figures, set_jit_status, set_jit_watch, tables, Choice, ChoiceEvent, InPlayVerdict, LateWatch, PsiFx};
 
     /// A formula's kernel: made at its first frame (never at open: the
     /// HTTP server's open check must not take executable heap), checked
@@ -3360,6 +3495,9 @@ mod jit {
         /// When the heap last had no room for the kernel's build (the
         /// clock's µs | 1; 0: not refused).
         gate_tried: u32,
+        /// After the in-play check kept the kernel: its late frames
+        /// watched ([`LateWatch`]; all-zero: not watching).
+        watch: LateWatch,
     }
 
     /// Why, with the switch off.
@@ -3370,8 +3508,10 @@ mod jit {
     const SLOWER_IN_PLAY: &str = "the VM is faster for this formula (in play)";
     /// Why, when the kernel handed its in-play frames to the VM.
     const GAVE_UP: &str = "the kernel did not draw its frames in play";
-    /// Why, played again after that since boot.
-    const SLOWER_BEFORE: &str = "the VM was faster for this formula in play (since boot)";
+    /// Why, when the kernel's frames came late in play ([`LateWatch`]).
+    const LATE_IN_PLAY: &str = "the kernel's frames came late in play; the VM keeps its frame rate";
+    /// Why, played again after either since boot.
+    const SLOWER_BEFORE: &str = "the kernel lost to the VM for this formula in play (since boot)";
     /// How the kernel came to draw (`now_playing.formula.jit.why` with
     /// `on`): its trial won (an in-play check to come when its frames
     /// race, for an effect); the in-play check's kernel frames; the check
@@ -3468,6 +3608,9 @@ mod jit {
                         log::info!("formula: kernel of {} B at {:#x}, to be checked", k.code_bytes(), k.addr());
                         set_jit_status(which, false, "being checked", k.code_bytes() as u32);
                         set_jit_figures(which, 0, [0; 2]);
+                        if which == 0 {
+                            set_jit_watch(super::WatchCounts::default());
+                        }
                         self.kernel = Some(Box::new(k));
                         self.checked = false;
                     }
@@ -3562,6 +3705,7 @@ mod jit {
                     log::info!("formula: in play, kernel {kernel_us} us a frame against the VM's {vm_us}: the kernel draws");
                     set_jit_figures(which, 1, [kernel_us, vm_us]);
                     set_jit_status(which, true, BY_WON, bytes);
+                    self.watch = LateWatch::new(kernel_us, vm_us);
                 }
                 ChoiceEvent::InPlay(InPlayVerdict::GaveUp) => {
                     log::info!("formula: in play, the kernel handed its frames to the VM: the VM draws");
@@ -3580,6 +3724,45 @@ mod jit {
                     set_jit_status(which, false, SLOWER_IN_PLAY, 0);
                 }
             }
+        }
+
+        /// A raced frame ended after the in-play check kept the kernel
+        /// (`kernel`: it drew the frame; `late`, `err` as the racer told
+        /// them; `cycle` the refresh): its late frames watched, the kernel
+        /// dropped for good this boot if they say so ([`LateWatch`]).
+        #[inline]
+        pub(super) fn raced(&mut self, which: usize, kernel: bool, late: bool, err: i32, cycle: u32) {
+            if !self.watch.on() {
+                return;
+            }
+            let drop = self.watch.raced(kernel, late, err, cycle);
+            // (The status's counts: the effect's, every 64 frames and at
+            // each late one.)
+            let c = self.watch.counts();
+            if which == 0 && (late || c.watched.is_multiple_of(64) || drop) {
+                set_jit_watch(c);
+            }
+            if drop {
+                self.late_drop(which);
+            }
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn late_drop(&mut self, which: usize) {
+            let c = self.watch.counts();
+            log::info!(
+                "formula: in play, the kernel's frames late {} times in {} (not counted: {} long, {} inside the rows, {} runs): the VM draws",
+                c.counted,
+                c.watched,
+                c.long,
+                c.inside,
+                c.run
+            );
+            self.kernel = None;
+            self.why = Some(LATE_IN_PLAY);
+            super::dropped_add(self.key);
+            set_jit_status(which, false, LATE_IN_PLAY, 0);
         }
 
         /// The program's listing (`Program::listing_line`) after a
@@ -5105,6 +5288,185 @@ mod tests {
         assert_eq!(raced_trial_us(3_000, 1_200), 1_800);
         assert_eq!(raced_trial_us(3_000, 0), 3_000);
         assert_eq!(raced_trial_us(1_000, 1_500), 1, "never 0 (0 is no trial frame)");
+    }
+
+    /// [`LateWatch`] over `frames` raced kernel frames at 125 Hz, the
+    /// first `quiet` of them never late, then a late frame with
+    /// probability `per_million` / 1e6, its start `err` µs after its aim
+    /// (`err_of` from a random draw), each followed by `run - 1` more (one
+    /// stall's catch-up). The frame it dropped at, if, and its counts.
+    #[allow(clippy::too_many_arguments)]
+    fn watch_from(kernel_us: u32, vm_us: u32, quiet: u32, frames: u32, per_million: u32, run: u32, seed: u64, err_of: fn(u32) -> i32) -> (Option<u32>, WatchCounts) {
+        let mut w = LateWatch::new(kernel_us, vm_us);
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 32) as u32
+        };
+        let mut left = 0;
+        for n in 1..=frames {
+            let r = rnd();
+            if n > quiet && left == 0 && r % 1_000_000 < per_million {
+                left = run;
+            }
+            let late = left > 0;
+            left = left.saturating_sub(1);
+            let err = if late { err_of(rnd()) } else { -((rnd() % 400) as i32) };
+            if w.raced(true, late, err, 7_984) {
+                return (Some(n), w.counts());
+            }
+        }
+        (None, w.counts())
+    }
+
+    fn watch(kernel_us: u32, vm_us: u32, frames: u32, per_million: u32, run: u32, seed: u64, err_of: fn(u32) -> i32) -> Option<u32> {
+        watch_from(kernel_us, vm_us, 0, frames, per_million, run, seed, err_of).0
+    }
+
+    /// Starts late by a little: past a light kernel's late side (~540 µs)
+    /// but inside the VM's (~725), up to a few hundred µs past it.
+    fn near(r: u32) -> i32 {
+        540 + (r % 600) as i32
+    }
+
+    /// ~65 s at 125 fps.
+    const F: u32 = 8_192;
+
+    /// The rig's f1.6 at 125 Hz (2026-12-03): the kernel kept by the
+    /// in-play check (1,379 against 1,504 µs) and late 8 times in 5,020
+    /// frames, its starts just past its narrower window, while the VM is
+    /// late ~1 in 5,000: the watch drops the kernel (~93 % of runs within
+    /// ~65 s at that rate, the lowest seen; every run at the sweeps' 3-8
+    /// in 1,000), and a kernel late as rarely as the VM is kept.
+    #[test]
+    fn a_kernel_late_more_often_than_the_vm_is_dropped_in_play() {
+        let missed = (1..=200).filter(|&seed| watch(1_379, 1_504, F, 1_600, 1, seed, near).is_none()).count();
+        assert!(missed <= 25, "the rig's rate (1.6 in 1,000) dropped in all but {missed} of 200");
+        for seed in 1..=200 {
+            assert!(watch(1_379, 1_504, F, 3_300, 1, seed, near).is_some(), "the sweeps' 25 in 7,500");
+        }
+        let kept = (1..=200).filter(|&seed| watch(1_379, 1_504, F, 200, 1, seed, near).is_none()).count();
+        assert!(kept >= 198, "late as rarely as the VM (1 in 5,000): kept {kept} of 200");
+        let kept = (1..=200).filter(|&seed| watch(1_379, 1_504, F, 500, 1, seed, near).is_none()).count();
+        assert!(kept >= 180, "late 1 in 2,000 (half the line): kept {kept} of 200");
+        let kept = (1..=200).filter(|&seed| watch(1_379, 1_504, F, 0, 1, seed, near).is_none()).count();
+        assert_eq!(kept, 200, "never late: kept");
+    }
+
+    /// The spare's "B one bar" (2026-12-03, run 1): kept by the check,
+    /// then 12 late frames and 18 late starts in 10,773 (~1.7 frames in
+    /// 1,000 late or started late) and still on after 86 s. Watched for as
+    /// long as the kernel draws: dropped however late in the play its
+    /// late frames come (none in its first 65 s, then the spare's rate),
+    /// and at the spare's rate within its 86 s in ~97 % of runs, all within
+    /// 4 minutes; a kernel as clean as the VM played for 13 minutes
+    /// (100,000 frames) is kept in ~98 % (a drop then costs no frame
+    /// rate: the same-hold guard).
+    #[test]
+    fn a_kernel_late_after_a_minute_is_dropped_too() {
+        for seed in 1..=100 {
+            let (at, _) = watch_from(1_379, 1_504, F, 3 * F, 1_700, 1, seed, near);
+            assert!(at.is_some_and(|n| n > F), "late only after the first 65 s: dropped later");
+        }
+        let in_86_s = (1..=200).filter(|&seed| watch(1_379, 1_504, 10_773, 1_700, 1, seed, near).is_some()).count();
+        assert!(in_86_s >= 180, "the spare's rate: dropped within 86 s in {in_86_s} of 200");
+        let in_4_min = (1..=200).filter(|&seed| watch(1_379, 1_504, 30_000, 1_700, 1, seed, near).is_some()).count();
+        assert!(in_4_min >= 196, "within 4 minutes in {in_4_min} of 200");
+        let kept = (1..=100).filter(|&seed| watch(1_379, 1_504, 100_000, 200, 1, seed, near).is_none()).count();
+        assert!(kept >= 96, "as clean as the VM for 13 minutes: kept {kept} of 100");
+    }
+
+    /// Late frames from outside the Formula never drop its kernel: a
+    /// stall past any window (a flash write: the start late by more than
+    /// [`crate::scan::BEAM_LATE_ROOM_US`]), a pair late in a frame started
+    /// on time (a stall inside the rows), however often, over 4 minutes;
+    /// one stall's run of late frames counted at most once (bursts of 5,
+    /// 1 in 1,000 frames, their starts mostly past any window). The counts
+    /// say why each was not counted.
+    #[test]
+    fn late_frames_from_outside_keep_the_kernel() {
+        for seed in 1..=30 {
+            let (at, c) = watch_from(1_379, 1_504, 0, 30_000, 20_000, 1, seed, |r| 1_501 + (r % 30_000) as i32);
+            assert_eq!(at, None, "long stalls");
+            assert!(c.long > 300 && c.counted == 0 && c.inside == 0 && c.watched == 30_000, "{c:?}");
+            let (at, c) = watch_from(1_379, 1_504, 0, 30_000, 20_000, 1, seed, |r| -((r % 800) as i32));
+            assert_eq!(at, None, "late inside the rows");
+            assert!(c.inside > 300 && c.counted == 0 && c.long == 0, "{c:?}");
+            let (at, c) = watch_from(1_379, 1_504, 0, 30_000, 1_000, 5, seed, |r| if r % 5 == 0 { near(r) } else { 1_501 + (r % 30_000) as i32 });
+            assert_eq!(at, None, "bursts");
+            assert!(c.run >= 4 * (c.counted + c.long + c.inside) - 4 && c.run > 0, "{c:?}");
+        }
+    }
+
+    /// The counts, frame by frame: watched (the kernel's frames only),
+    /// counted, and not counted as `long`, `inside` or `run`.
+    #[test]
+    fn the_late_watch_counts_why() {
+        let mut w = LateWatch::new(1_379, 1_504);
+        assert!(!w.raced(false, true, 600, 7_984), "the VM's frame");
+        for (late, err) in [(false, -50), (true, 600), (true, 700), (false, 0), (true, 1_501), (false, 0), (true, 0), (false, 10), (true, 1_500)] {
+            assert!(!w.raced(true, late, err, 7_984));
+        }
+        assert_eq!(w.counts(), WatchCounts { watched: 9, counted: 2, long: 1, inside: 1, run: 1 });
+    }
+
+    /// The kernel stays whatever its late frames when the VM's frames
+    /// would hold the Formula to more refreshes (f4.5 at 125 Hz: the
+    /// kernel 5,500 µs a frame, every refresh, the VM 7,124, every 2nd):
+    /// never a lower frame rate. Frames the VM drew (handed over) are not
+    /// counted; it is off until the check keeps a kernel, and after it
+    /// dropped one (once).
+    #[test]
+    fn the_late_watch_never_costs_frame_rate_and_drops_once() {
+        for seed in 1..=20 {
+            assert_eq!(watch(5_500, 7_124, 4 * F, 5_000, 1, seed, near), None, "f4.5");
+            assert!(watch(5_500, 5_900, F, 5_000, 1, seed, near).is_some(), "the same hold: dropped");
+        }
+        let mut w = LateWatch::new(1_379, 1_504);
+        for _ in 0..100 {
+            assert!(!w.raced(false, true, 600, 7_984), "the VM's frames");
+        }
+        assert_eq!(w.counts(), WatchCounts::default());
+        let mut off = LateWatch::default();
+        assert!(!off.on());
+        for _ in 0..2_000 {
+            assert!(!off.raced(true, true, 600, 7_984), "no check kept a kernel");
+            assert!(!off.raced(true, false, 0, 7_984));
+        }
+        let mut drops = 0;
+        for n in 0..20_000 {
+            drops += u32::from(w.raced(true, n % 100 == 0, 600, 7_984));
+            drops += u32::from(w.raced(true, false, 0, 7_984));
+        }
+        assert_eq!(drops, 1);
+        assert!(!w.on());
+    }
+
+    /// Tripwire for the device's wiring (`jit::Jit`, built for the ESP32
+    /// only): the check's `Keep` starts the watch, every raced frame not
+    /// a trial's is told to it (late, or started late: `hitch`) with
+    /// whether the kernel drew it, the status's counts are kept and reset
+    /// with a new kernel, and its drop goes in the per-boot table with its
+    /// sentence.
+    #[test]
+    fn the_late_watch_is_wired_to_the_kernel() {
+        let all = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fx_psi.rs")).unwrap();
+        // (The code, not these tests' own strings.)
+        let src = &all[..all.rfind("#[cfg(test)]\nmod tests {").unwrap()];
+        let keep = src.find("InPlay(InPlayVerdict::Keep").unwrap();
+        let gave_up = src.find("InPlay(InPlayVerdict::GaveUp)").unwrap();
+        assert!(src[keep..gave_up].contains("self.watch = LateWatch::new(kernel_us, vm_us);"), "Keep starts the watch");
+        assert!(src.contains("self.jit.raced(0, self.trial_kernel, late || hitch, err, cycle);"), "raced frames told");
+        assert!(src.contains("if hooks.is_some() {\n            self.trial_kernel = drawn;"), "who drew each raced frame");
+        let raced = src.find("pub(super) fn raced(").unwrap();
+        assert!(src[raced..raced + 800].contains("set_jit_watch(c);"), "the status's counts");
+        let built = src.find("set_jit_figures(which, 0, [0; 2]);").unwrap();
+        assert!(src[built..built + 200].contains("set_jit_watch(super::WatchCounts::default());"), "reset with a new kernel");
+        let drop = src.find("fn late_drop(").unwrap();
+        let body = &src[drop..drop + 900];
+        assert!(body.contains("super::dropped_add(self.key);") && body.contains("Some(LATE_IN_PLAY)") && body.contains("self.kernel = None;"));
     }
 
     /// Plays the in-play check: the VM's frames at `vm_us`, the kernel's at

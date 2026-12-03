@@ -189,11 +189,13 @@ struct Player {
     uneven: bool,
     /// Frames blitted instead of raced ([`Racer::fits`]).
     blitted: u32,
+    /// The last raced frame's `Racer::end`: `(err, late, hitch)`.
+    end: (i32, bool, bool),
 }
 
 impl Player {
     fn new(t: u64) -> Self {
-        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false, uneven: false, blitted: 0 }
+        Player { bytes: vec![0; WIDTH * HEIGHT * 3], dirty: DirtyMap::default(), wake: t, rough: false, uneven: false, blitted: 0, end: (0, false, false) }
     }
 
     /// Row `y` of frame `n`: the pixels `x0..x1` new (none when equal).
@@ -272,7 +274,8 @@ impl Player {
             self.dirty.clear_row(k);
             self.dirty.clear_row(k + PAIRS);
         }
-        let (err, _, _, _) = racer.end(sim, &self.bytes, &mut self.dirty);
+        let (err, _, late, hitch) = racer.end(sim, &self.bytes, &mut self.dirty);
+        self.end = (err, late, hitch);
         assert!(self.dirty.is_clean(), "frame {n}: left for the blit");
         self.wake = wake + u64::from(beam_delay_us(frames, C(), err));
         mode
@@ -817,8 +820,10 @@ fn frozen_plan(row_us: u32, now: Reading, first_us: u32, last_us: u32, write_us:
 }
 
 /// `Racer::start` before fast refresh, frozen (main 30c6972): the split,
-/// the counts, the wait; `(mode, err, waited, target)`.
-fn frozen_start(r: &mut Racer, io: &mut Sim, est_us: u32, frames: u32, pre_us: u32) -> (Split, i32, u32, u32) {
+/// the counts, the wait; `(mode, err, waited, target, late)` (`late`: the
+/// start late for its window, the frame's `hitch` since the JIT's late
+/// watch, which reads it).
+fn frozen_start(r: &mut Racer, io: &mut Sim, est_us: u32, frames: u32, pre_us: u32) -> (Split, i32, u32, u32, bool) {
     let now = io.read_scan().unwrap();
     let write = r.write_budget();
     let last = if r.last_us > 0 { r.last_us } else { est_us.max(PAIRS as u32 * write) };
@@ -838,7 +843,7 @@ fn frozen_start(r: &mut Racer, io: &mut Sim, est_us: u32, frames: u32, pre_us: u
     r.overran = false;
     r.race.begin(mode);
     let waited = if wait_us > 0 { Racer::wait_for(io, wait_us) } else { 0 };
-    (mode, err, waited, target)
+    (mode, err, waited, target, late_by > 0)
 }
 
 /// At the default timing, a frame whose rows keep up with the scan takes
@@ -860,10 +865,10 @@ fn the_default_path_plans_as_before_fast_refresh() {
                 (sa.t, sb.t) = (at, at);
                 let lags = a.start(&mut sa, last + PAIRS as u32 * 74, frames, 800);
                 assert!(!lags, "rows that keep up: no lags");
-                let (mode, err, waited, target) = frozen_start(&mut b, &mut sb, last + PAIRS as u32 * 74, frames, 800);
+                let (mode, err, waited, target, late) = frozen_start(&mut b, &mut sb, last + PAIRS as u32 * 74, frames, 800);
                 let fa = a.frame.unwrap();
                 let what = format!("held {frames}, first {first}, last {last}, at {k}/64");
-                assert_eq!((fa.err, fa.waited, fa.beam.target(), fa.hitch, fa.slow), (err, waited, target, false, false), "{what}");
+                assert_eq!((fa.err, fa.waited, fa.beam.target(), fa.hitch, fa.slow), (err, waited, target, late, false), "{what}");
                 assert_eq!((a.mode(), sa.t), (mode, sb.t), "{what}");
             }
         }
@@ -873,4 +878,36 @@ fn the_default_path_plans_as_before_fast_refresh() {
     (r.first_us, r.last_us) = (300, 300 + 16 * R());
     let mut s = Sim::new(0, 7);
     assert!(r.start(&mut s, 9_000, 2, 800), "slow rows: pair_lags");
+}
+
+/// At the default timing `Racer::end`'s `hitch` is a frame late or
+/// started late for its window (the JIT's late watch,
+/// `fx_psi::LateWatch`): every late start says so, a pair late or not
+/// (most late starts of light rows still make every pair: their write
+/// budget is larger than their writes), and a frame on time says nothing.
+#[test]
+fn a_late_start_at_the_default_timing_is_a_hitch() {
+    at_row(499);
+    let (mut starts, mut quiet, mut late_frames) = (0, 0, 0);
+    for stall in (600u64..=3_000).step_by(40) {
+        let mut sim = Sim::new(0, 23);
+        let mut r = racer(false);
+        let mut pl = Player::new(sim.t + 500);
+        for n in 1..=100u32 {
+            if n % 20 == 10 {
+                // (Behind its wake: the loop's tick late.)
+                sim.t = sim.t.max(pl.wake) + stall;
+            }
+            let ls = r.stats.late_starts.load(Relaxed);
+            pl.frame(&mut sim, &mut r, n, 1, 1_300, 300, false, &mut |_, _| (0, WIDTH));
+            let started_late = r.stats.late_starts.load(Relaxed) > ls;
+            let (_, late, hitch) = pl.end;
+            assert_eq!(hitch, late || started_late, "stall {stall}, frame {n}");
+            starts += u32::from(started_late);
+            quiet += u32::from(started_late && !late);
+            late_frames += u32::from(late);
+            pl.between(&mut sim, &mut r, 300);
+        }
+    }
+    assert!(starts >= 20 && quiet > 0, "{starts} late starts, {quiet} with no late pair, {late_frames} late frames");
 }

@@ -3262,7 +3262,7 @@ fn jit_json_of(look: bool) -> String {
         // VM] µs, with what they decided (the kernel drawing, or the VM
         // faster); none before.
         let (trial, play) = opendmd_core::fx_psi::jit_figures(usize::from(look));
-        let timed = on || why.starts_with("the VM is faster") || why.starts_with("being checked in play");
+        let timed = on || why.starts_with("the VM is faster") || why.starts_with("being checked in play") || why.starts_with("the kernel's frames came late");
         let figures = |name: &str, f: [u32; 2]| {
             if timed && f != [0; 2] {
                 format!(r#","{name}":[{},{}]"#, f[0], f[1])
@@ -3270,7 +3270,15 @@ fn jit_json_of(look: bool) -> String {
                 String::new()
             }
         };
-        let figures = figures("trial_us", trial) + &figures("play_us", play);
+        let mut figures = figures("trial_us", trial) + &figures("play_us", play);
+        // The late watch's counts, once it has watched (the effect's).
+        let w = opendmd_core::fx_psi::jit_watch();
+        if !look && w.watched > 0 {
+            figures += &format!(
+                r#","watch":{{"watched":{},"counted":{},"long":{},"inside":{},"run":{}}}"#,
+                w.watched, w.counted, w.long, w.inside, w.run
+            );
+        }
         if on {
             return format!(r#"{{"on":true,"bytes":{bytes},"why":{}{figures}}}"#, json_string(why));
         }

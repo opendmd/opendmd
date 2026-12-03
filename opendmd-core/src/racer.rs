@@ -238,8 +238,10 @@ struct Frame {
     pair_waited: u32,
     first: u32,
     last: u32,
-    /// It hitched (`Racer::end`'s fourth: moved to the next refresh, or
-    /// started a quarter refresh behind, at a fast refresh).
+    /// It hitched (`Racer::end`'s fourth): its start was late for its
+    /// window (moved to the next refresh with one to spare, else its first
+    /// pairs at risk), or, at a fast refresh, it started a quarter refresh
+    /// behind.
     hitch: bool,
     /// Its rows were expected slower than the scan: their lags are
     /// measured ([`Lags`]).
@@ -657,7 +659,8 @@ impl Racer {
             pair_waited: 0,
             first: 0,
             last: 0,
-            hitch,
+            // (At a fast refresh a late start always moves: `hitch` has it.)
+            hitch: hitch || plan.late_by > 0,
             slow,
             lag_lo: i32::MAX,
             lag_hi: i32::MIN,
@@ -964,8 +967,11 @@ impl Racer {
     }
 
     /// `fx_psi::BeamHooks::end`: the frame drawn; its second pass if it
-    /// has one. `(err, waited, late, hitch)`: `hitch` at a fast refresh,
-    /// late, moved to the next refresh or started a quarter refresh behind.
+    /// has one. `(err, waited, late, hitch)`: `hitch` late, or its start
+    /// late for its window (moved to the next refresh with one to spare),
+    /// or at a fast refresh started a quarter refresh behind. (At the
+    /// default timing only the JIT's late watch reads it:
+    /// `fx_psi::LateWatch`.)
     pub fn end<I: RaceIo>(&mut self, io: &mut I, _bytes: &[u8], _dirty: &mut DirtyMap) -> (i32, u32, bool, bool) {
         let Some(f) = self.frame.take() else {
             return (0, 0, false, false);
@@ -997,7 +1003,7 @@ impl Racer {
         }
         self.stats.frames.fetch_add(1, Relaxed);
         self.stats.late_frames.fetch_add(u32::from(f.late), Relaxed);
-        (f.err, f.waited, f.late, f.late)
+        (f.err, f.waited, f.late, f.hitch || f.late)
     }
 
     /// [`Racer::end`] for a frame [`Racer::start_general`] planned.

@@ -1373,8 +1373,9 @@ refreshes, its tier: 1 every refresh, 2 every 2nd, 4 …; 0 not raced),
 `{"on":true,"bytes":N,"why":…}` while the JIT's kernel (N bytes of code) draws
 its pixel stage, else `{"on":false,"why":"…"}` (e.g. `off (setting)`,
 `being checked`, `the VM is faster for this formula`, `the VM is faster
-for this formula (in play)`, `the VM was faster for this formula in play
-(since boot)`, `no executable memory`, `too many values for the kernel`,
+for this formula (in play)`, `the kernel's frames came late in play; the
+VM keeps its frame rate`, `the kernel lost to the VM for this formula in
+play (since boot)`, `no executable memory`, `too many values for the kernel`,
 `not in this build`). The kernel draws only if it is faster, decided twice:
 a trial of 8 frames (kernel and VM in turn, all drawn the same way:
 raced, or whole as in a play's transition; the faster goes on), then, for
@@ -1383,7 +1384,18 @@ a check in play once its frames race: 16 VM frames, then 64 of the
 kernel's, each engine's first 4 not counted, and the kernel stays only if
 its median frame is at least 5 % under the VM's (else the VM draws for the
 rest of the play, and plays of the same Formula skip the kernel until the
-device restarts). With `on`, `why` says how far it got: `trial` (won the
+device restarts). A kernel the check kept is watched for as long as it
+draws: a raced frame late or started late for its window counts, unless
+its start was after its aim by over 1.5 ms (`long`: a stall late on any
+engine), on time (`inside`: a stall inside the rows), or the frame before
+was late too (`run`). Judged in stretches of 8,192 frames, afresh each: at
+least 5 counted and over 1 in 1,000 of the stretch's frames so far, at the
+end of any 1,024 of them, drop it the same way, if the VM's median frame
+needs no more refreshes than the kernel's (a faster kernel's rows narrow
+the window its start has: it can start late where the VM would not).
+`watch`, once it has watched: `{"watched","counted","long","inside","run"}`,
+the frames watched since the kernel was built, the late ones counted and
+those not counted by why (to within 64 frames). With `on`, `why` says how far it got: `trial` (won the
 trial; for a raced Formula the check is still to come), `in-play` (the
 check's kernel frames), `won` (kept by the check); during the check's VM
 frames `on` is false, `why` `being checked in play (the VM's frames)`
