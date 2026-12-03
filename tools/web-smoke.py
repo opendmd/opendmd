@@ -8643,8 +8643,10 @@ def formulas_newer_panel_checks(browser, errors: list[str]) -> None:
     proc, b2 = start_mock(["--root", str(CARD), "--overlay", str(ov), "--psi-abi", "99"])
     try:
         st = get_json(b2 + "/api/status")
-        check(st.get("psi_abi") == 99 and (st.get("card_formulas") or {}).get("unprepared") == 1,
-              f"newer panel: the mock plays format 99 and counts the Formula unprepared ({st.get('card_formulas')})")
+        # (Every Formula on the card: the overlay's, and any the card has of its own, as CI's does.)
+        cf = st.get("card_formulas") or {}
+        check(st.get("psi_abi") == 99 and cf.get("unprepared", 0) >= 1 and cf.get("unprepared") == cf.get("sources"),
+              f"newer panel: the mock plays format 99 and counts the Formulas unprepared ({cf})")
         page = new_page(browser, "laptop", errors)
         page.goto(b2 + "/#now")
         page.wait_for_function("[...document.querySelectorAll('#toasts .toast')].some(t => t.textContent.startsWith('This page is a different version from the panel'))", timeout=20000)
