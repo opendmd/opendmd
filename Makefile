@@ -1084,23 +1084,23 @@ fw-clean:
 # See docs/deploying.md.
 FW_CARGO_VERSION := $(shell sed -n 's/^version *= *"\(.*\)"/\1/p' $(FW)/Cargo.toml | head -1)
 FW_VERSION := $(FW_CARGO_VERSION)
-# Beta builds ship Remote control (OpenDMD Connect, the `connect` feature;
-# opendmd-notes P1-PLAN 9, F5): every fw-release build of a "-" version
-# (1.1.0-beta.N), the release workflow's and CI's included, adds
-# FW_BETA_FEATURES to its features, with the setting (`cx_on`) off until
-# the user switches it on in Settings. A final (1.1.0) adds nothing:
-# Remote control reaches the finals only once P1's acceptance checks pass
-# (then it moves into the release set for good). A beta's files and app
-# descriptor keep the plain version and it builds into dist/ like any
-# release. `FW_BETA_FEATURES=` on the command line builds a beta without
-# it (a measurement's baseline); anything else in it but `connect` is
-# refused unless DIST is given (never into dist/). The release recipe checks
-# the image both ways: a beta's names the Connect server, a final's (with
-# no connect feature asked) does not; and no image without connect-measure
-# asked carries the measuring half. Beta or not is Cargo.toml's version,
-# never a FW_VERSION given on the command line (the paint probe's).
+# FW_BETA_FEATURES: features still on trial that every fw-release build of a
+# "-" version (1.1.0-beta.N) adds, the release workflow's and CI's included.
+# Empty for now: Remote control (OpenDMD Connect, the `connect` feature) was
+# in betas 1.1.0-beta.3 to beta.5 and is out again until it is ready to
+# roll out (owner, 2026-12-07); test builds still take it with
+# FW_RELEASE_FEATURES=connect and a DIST of their own. `FW_BETA_FEATURES=connect`
+# puts it back in betas (its setting, `cx_on`, off until the user switches it
+# on). A final (1.1.0) adds nothing. A beta's files and app descriptor keep
+# the plain version and it builds into dist/ like any release. Anything in
+# FW_BETA_FEATURES but `connect` is refused unless DIST is given (never into
+# dist/). The release recipe checks the image against this line
+# (tools/release-connect-check.sh): Remote control in a beta exactly when
+# FW_BETA_FEATURES names connect, never in a final, and never the measuring
+# half (connect-measure). Beta or not is Cargo.toml's version, never a
+# FW_VERSION given on the command line (the paint probe's).
 FW_BETA := $(findstring -,$(FW_CARGO_VERSION))
-FW_BETA_FEATURES ?= connect
+FW_BETA_FEATURES ?=
 FW_BETA_GUARD = $(if $(filter-out connect,$(subst $(FW_COMMA), ,$(FW_CHANNEL_FEATURES))),$(if $(FW_DIST_OWN),true,{ echo "FW_BETA_FEATURES=$(FW_BETA_FEATURES): a beta release build takes connect or nothing; anything else wants a DIST of its own (not dist/)"; exit 2; }),true)
 # The emulator lanes' and bench builds' features: never in a build into dist/
 # (FW_RELEASE_FEATURES with any of them wants a DIST of its own; the

@@ -113,10 +113,11 @@ jit = ["formulas", "opendmd-core/psi-jit"]
 # OpenDMD Connect (src/connect/, docs/connect-protocol.md): Remote control
 # through the Connect server, an outbound TLS WebSocket in the network
 # worker, the LAN routes under /api/connect and `connect` in /api/status.
-# On in beta builds (a "-" version: the Makefile's FW_BETA_FEATURES adds it
-# to every fw-release build of a 1.x.0-beta.N), off in final releases until
-# P1's acceptance checks pass; the setting (`cx_on`) is off by default for
-# good, so a beta's panel does nothing remote until Settings switches it on.
+# In no release build for now: it was in betas 1.1.0-beta.3 to beta.5 (the
+# Makefile's FW_BETA_FEATURES), and is out until it rolls out; test builds
+# take it with FW_RELEASE_FEATURES=connect. The setting (`cx_on`) is off by
+# default for good, so a panel does nothing remote until Settings switches
+# it on.
 # The Makefile layers firmware/sdkconfig.connect on whenever a connect
 # feature is on (dynamic TLS buffers, session tickets, the
 # trusted-certificate callback, one more socket), so a build without it is
