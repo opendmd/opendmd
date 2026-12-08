@@ -25,7 +25,7 @@ name: CI
 #             build-path check, the third-party notices against what was
 #             linked (tools/notices.py), and the signed bundle. The same build as
 #             release.yml, so the two share the firmware caches (a beta
-#             version: with Remote control, the Makefile's FW_BETA_FEATURES).
+#             version: with the Makefile's FW_BETA_FEATURES, empty for now).
 #
 # The pinned TLS roots' check against the live Connect server runs weekly
 # in connect-roots.yml, not here (make test checks the pins offline).

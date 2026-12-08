@@ -491,13 +491,15 @@ Releases are `X.Y.Z` (final) or `X.Y.Z-beta.N` (a beta of the next
 `semver_key` and `release.sh`'s `semver_cmp` agree, and are tested on
 that order).
 
-A beta's firmware also carries features still on trial: `make
-fw-release` adds the Makefile's `FW_BETA_FEATURES` (now `connect`,
-Remote control, its setting off until the user switches it on:
-`docs/guide/remote.md`) to every build of a `-beta.N` version, the
-release workflow's and CI's included, and checks the app image for it; a
-final's build has none of them (`FW_BETA_FEATURES=` builds a beta
-without). The release workflow checks the published app both ways too.
+A beta's firmware can also carry features still on trial: `make
+fw-release` adds the Makefile's `FW_BETA_FEATURES` to every build of a
+`-beta.N` version, the release workflow's and CI's included. It is empty
+for now: Remote control (`connect`, `docs/guide/remote.md`) was in betas
+1.1.0-beta.3 to beta.5 and is out until it rolls out
+(setting the Makefile line back to `connect` puts it back, its setting
+off until the user switches it on). A final's build has none of them. The release recipe and
+the release workflow check the app image for Remote control against that
+line.
 
 The site publishes two feeds of the same shape (`docs/ota.md` "Check for
 updates"):
