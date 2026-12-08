@@ -1089,8 +1089,8 @@ FW_VERSION := $(FW_CARGO_VERSION)
 # Empty for now: Remote control (OpenDMD Connect, the `connect` feature) was
 # in betas 1.1.0-beta.3 to beta.5 and is out again until it is ready to
 # roll out (owner, 2026-12-07); test builds still take it with
-# FW_RELEASE_FEATURES=connect and a DIST of their own. `FW_BETA_FEATURES=connect`
-# puts it back in betas (its setting, `cx_on`, off until the user switches it
+# FW_RELEASE_FEATURES=connect and a DIST of their own. setting this line back
+# to `connect` puts it back in betas (its setting, `cx_on`, off until the user switches it
 # on). A final (1.1.0) adds nothing. A beta's files and app descriptor keep
 # the plain version and it builds into dist/ like any release. Anything in
 # FW_BETA_FEATURES but `connect` is refused unless DIST is given (never into

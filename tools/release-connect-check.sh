@@ -31,7 +31,8 @@ measure=$(count 'tls_hs_peak')
 
 [ "$measure" -eq 0 ] || fail "$app carries Remote control's measuring half (connect-measure): never in a release"
 echo "pass: $app: no measuring half"
-beta_features=$(sed -n 's/^FW_BETA_FEATURES ?=//p' "$(dirname "$0")/../Makefile" | head -1)
+beta_line=$(grep -m1 '^FW_BETA_FEATURES *[?:]*=' "$(dirname "$0")/../Makefile") || fail "no FW_BETA_FEATURES line in the Makefile"
+beta_features=$(printf '%s' "${beta_line#*=}" | sed 's/#.*//' | tr ',' ' ')
 if [[ "$version" == *-* && " $beta_features " == *" connect "* ]]; then
   [ "$server" -gt 0 ] || fail "$app is the beta $version without Remote control (the Makefile's FW_BETA_FEATURES names connect)"
   echo "pass: $app: the beta $version carries Remote control"
@@ -39,6 +40,6 @@ elif [[ "$version" == *-* ]]; then
   [ "$server" -eq 0 ] || fail "$app is the beta $version with Remote control in it (the Makefile's FW_BETA_FEATURES does not name connect)"
   echo "pass: $app: the beta $version has no Remote control"
 else
-  [ "$server" -eq 0 ] || fail "$app is the final $version with Remote control in it (finals have none until P1's acceptance)"
+  [ "$server" -eq 0 ] || fail "$app is the final $version with Remote control in it (finals have none)"
   echo "pass: $app: the final $version has no Remote control"
 fi

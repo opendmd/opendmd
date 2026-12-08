@@ -496,8 +496,8 @@ fw-release` adds the Makefile's `FW_BETA_FEATURES` to every build of a
 `-beta.N` version, the release workflow's and CI's included. It is empty
 for now: Remote control (`connect`, `docs/guide/remote.md`) was in betas
 1.1.0-beta.3 to beta.5 and is out until it rolls out
-(`FW_BETA_FEATURES=connect` puts it back, its setting off until the user
-switches it on). A final's build has none of them. The release recipe and
+(setting the Makefile line back to `connect` puts it back, its setting
+off until the user switches it on). A final's build has none of them. The release recipe and
 the release workflow check the app image for Remote control against that
 line.
 

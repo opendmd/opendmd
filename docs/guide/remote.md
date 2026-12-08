@@ -9,11 +9,12 @@ website. (On the standard board, sending
 GIFs is off for now: see [Send a GIF](#send-a-gif).) You don't need an
 account.
 
-Remote control isn't in the current versions yet: it is still being
-finished. Betas 1.1.0-beta.3 to beta.5 had it to try, and 1.1.0-beta.6
-leaves it out. When it comes back, it will be **off** until you switch it
-on. While it's off, the display doesn't contact the Remote control relay at
-all.
+Remote control isn't in the current version: it is still being finished.
+Betas 1.1.0-beta.3 to beta.5 had it to try; 1.1.0-beta.6 leaves it out.
+When it comes back it is **off** until you switch it on (if you had it on
+in one of those betas, the display remembers that, and your linked
+devices). While it's off, the display doesn't contact the Remote control
+relay at all.
 
 ## How it works
 
@@ -29,8 +30,8 @@ a linked device asks.
 
 ## What you need
 
-- A version of the display's firmware with Remote control in it. None of
-  the current versions has it (1.1.0-beta.3 to beta.5 did).
+- A display whose version has Remote control. The current one doesn't
+  (betas 1.1.0-beta.3 to beta.5 did).
 - A recent browser on the phone or computer you'll use: Safari 17, Chrome
   137 or Firefox 129, or newer.
 - To link a device, you need to be at home once, on the same WiFi as the

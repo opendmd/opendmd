@@ -38,10 +38,13 @@ update by themselves, and light Formulas with fast motion draw more cleanly.
 - A very light Formula with fast motion (a bar or a ball crossing the panel)
   could show a row a moment late now and then. The panel now watches for
   that while the Formula plays and changes how it draws it.
-- Remote control is out of this beta while it is being finished. If you
-  had switched it on in beta.5, the display stops answering it after the
-  update; your linked phones and computers will need linking again when
-  it comes back.
+- Remote control is not in this beta: it is still being finished. If you
+  had switched it on in beta.5, the display stops answering your phone
+  after this update. It keeps your linked devices and the setting, so when
+  Remote control comes back in a later version it is on again and your
+  links still work (unless the browser has cleared this site's data, as
+  Safari does after 7 days without a visit). To drop the links, press
+  **Forget all devices** in beta.5 before you update.
 - The panel has more memory free while it runs, which leaves updates and
   uploads more room.
 - A Formula in the gallery can be nearly twice as big as before.
