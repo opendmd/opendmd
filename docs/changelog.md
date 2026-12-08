@@ -20,148 +20,62 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
-## 1.1.0-beta.6 · 2026-12-07
+## 1.1.0 · 2026-12-08
+
+Tags, stars and smart playlists for a big library, Formulas with better
+timing and animated sprites, and a web app that's easier to get around.
+
+- Tags and stars of your own on any GIF, a search that understands them,
+  and smart playlists built from a search that keep up with it. Move,
+  rename, tag, rate or delete many GIFs at once.
+- What you play yourself stays on the panel until you change it, short
+  GIFs play once before the next, and a playlist played in order keeps its
+  place across a restart. Schedule rules can have dates, and night mode can
+  run from sunset to sunrise.
+- Formulas loop at exactly their length, and two new words, `smooth` and
+  `phase`, keep motion even. Sprites can be made from your own pictures
+  and can have frames, so a character walks or an explosion grows. Moving
+  edges no longer step halfway down the panel, and the gallery takes
+  Formulas nearly twice as big.
+- The web app: **Play** on every playlist, **Playing from** on Now, titles
+  in place of file names, a simpler **Add GIFs**, and Settings in sections.
+  Making art has moved to the Studio on opendmd.dev.
+- A display on 1.0.0 or 1.0.1 needs one install over USB from the
+  [installer](guide/install.md) to move to 1.1.0. It keeps its WiFi
+  details and settings, and updates come over WiFi again after that.
+  Remote control, tried in the betas, isn't in this release yet.
+
+## Road to 1.1
+
+The betas that led up to 1.1.0, a line or two each.
+
+### 1.1.0-beta.6 · 2026-12-07
 
 Sprites in Formulas can have frames, the Formulas on your card carry over an
 update by themselves, and light Formulas with fast motion draw more cleanly.
 
-- A sprite in a Formula can now hold several pictures of the same size, its
-  frames: `sprite walk[3] { … }` holds three, and `spr(walk[f], x, y)` draws
-  frame `f`. That is how a character walks or an explosion grows without a
-  separate sprite and an `if` for every step. Rift patrol uses it: its
-  explosions now run through five frames, and its drones have an eye that
-  flares.
-- After an update that changes how Formulas are stored, as this one does,
-  the panel makes the Formulas on your card ready again itself as it starts,
-  before the first one plays. If you go back to beta.5 afterwards, open
-  **Formulas** once in its web app and they are made ready for it again.
-- A very light Formula with fast motion (a bar or a ball crossing the panel)
-  could show a row a moment late now and then. The panel now watches for
-  that while the Formula plays and changes how it draws it.
-- Remote control is not in this beta: it is still being finished. If you
-  had switched it on in beta.5, the display stops answering your phone
-  after this update. It keeps your linked devices and the setting, so when
-  Remote control comes back in a later version it is on again and your
-  links still work (unless the browser has cleared this site's data, as
-  Safari does after 7 days without a visit). To drop the links, press
-  **Forget all devices** in beta.5 before you update.
-- The panel has more memory free while it runs, which leaves updates and
-  uploads more room.
-- A Formula in the gallery can be nearly twice as big as before.
-
-## 1.1.0-beta.5 · 2026-11-30
+### 1.1.0-beta.5 · 2026-11-30
 
 What you play yourself stays on the panel until you change it, the web app
 is easier to get around, and moving edges in Formulas no longer step in the
 middle of the panel.
 
-- A GIF or Formula you play yourself now stays on the panel, looping, until
-  you skip it, play something else or go back to the playlist. Now says
-  **Kept on the panel until you change it**, with **Back to the playlist**.
-  In a playlist, a Formula that goes on without repeating (Endless road and
-  others) stays for the playlist's longest time, 30 seconds unless you
-  change it, instead of about a second. The setting is now called **Each
-  GIF or Formula stays**, and **Keep on the panel** is gone.
-- The web app: a **Play** button on every playlist and a **Playing from**
-  switcher on Now; what is playing shown on every page; titles in place of
-  file names; a simpler **Add GIFs**; Settings split into WiFi, Remote
-  control, Updates, Advanced and About; a heart for favourites in place of
-  stars. Making art has moved to the Studio on opendmd.dev.
-- The Formula editor keeps the preview in view while you scroll the code
-  (the pin turns that off), never shows a sample picture behind a
-  see-through Formula, no longer spell-checks code, and points out a stray
-  comma. Its light / medium / heavy is closer to what the panel really
-  takes and says when a Formula is close to the next rating. Rift patrol is
-  now too heavy to play as a look over your GIFs; it plays as before on its
-  own.
-- Something moving across a Formula, such as a bar or a car, no longer
-  shows a step halfway down the panel when your eye follows it: Formulas
-  now light the panel's two halves the way GIFs already did.
-- A playlist played in order keeps its place across a restart. A setting
-  changed while a Formula is on the panel is saved within a minute. Remote
-  control lists the Formulas on your panel.
-
-## 1.1.0-beta.4 · 2026-11-26
+### 1.1.0-beta.4 · 2026-11-26
 
 Short GIFs play once, Remote control no longer switches itself off after
 power dips, and the panel copes better with WiFi drops and low memory.
 
-- Short GIFs now play once before the next one, instead of repeating until
-  3 seconds have passed: the shortest time a GIF stays is 1 second by
-  default. A panel that has already saved its settings keeps its time;
-  change it under **Settings › Playback** ("Each GIF stays"). While the
-  panel is indexing a new card, a GIF now and then stays about 4 seconds.
-- A dip in the power supply (a weak USB supply can cause one) restarts the
-  panel but no longer counts as a crash, so Remote control stays on. If
-  dips keep restarting the panel soon after it starts, Remote control waits
-  15 minutes after each start before it connects. On the ESP32-S3 board, a
-  restart from its USB port no longer counts as a crash either.
-- After a WiFi drop the panel goes straight back to your network, without
-  searching for it first, and waits instead of retrying while it is short
-  of memory. If it can't get back onto your WiFi, it keeps trying harder,
-  and after an hour restarts itself once. If you've changed your WiFi
-  password, it opens its setup network after that restart.
-- While you upload files to the panel, the next GIF cuts in instead of
-  dissolving, so the upload has more memory, and a panel low on memory
-  keeps playing where it could stop before.
-- If the panel ever restarts unexpectedly, it keeps a note of what it was
-  doing and its last log lines, to help find the cause.
-
-## 1.1.0-beta.3 · 2026-11-19
+### 1.1.0-beta.3 · 2026-11-19
 
 Sprites from your own pictures, and Remote control to try.
 
-- **Remote control**, new and off until you switch it on in **Settings ›
-  Device**: see what's playing, skip, pause, change the brightness or the
-  playlist from your phone away from home, through opendmd.dev, with no
-  account. Link a phone with a link or the QR code on the panel. Sending
-  GIFs from the Studio and Create Art comes later on the standard board.
-  [Remote control](guide/remote.md) has the steps and what the relay sees.
-- **Picture…** in the Formula editor makes a sprite from a picture you
-  choose, drop or paste: crop it, size it up to 64 × 32 and pick 2, 4 or
-  16 colours, with what each costs the Formula said as you go.
-- A sprite's picture editor can replace it from a picture, keeping the key
-  characters you gave its colours. The picture never leaves your browser.
-- Updates over WiFi now also accept a second, backup signing key, kept
-  offline, so if the main key is ever lost, your display can still be
-  updated over WiFi instead of reinstalled over USB.
-- Now's preview of a Formula that never repeats draws the same picture as
-  the panel, and knows a Formula you showed on the panel from another one
-  shown there since, even one with the same name.
-- When no card answers after a restart, the panel and the web app now say
-  that a card that is in may need the power unplugged for 10 seconds, and
-  restarts no longer cut a card off part way through a write.
-
-## 1.1.0-beta.2 · 2026-11-11
+### 1.1.0-beta.2 · 2026-11-11
 
 Formulas keep better time on the panel.
 
-- A looping Formula now repeats at exactly its loop's length on the panel.
-- Two new words in Psi: `smooth` asks for a Formula to be drawn on every
-  refresh of the panel, and `phase` says where a frame is in the loop.
-- A `smooth` Formula too heavy to draw on every refresh plays at every
-  second one, where it used to be refused.
-- Fixes for playlist edits that could be lost when they were made while the
-  playlist was being saved or refreshed.
-- A new OpenDMD mark and two-colour wordmark, in the web app and on this
-  site.
-
-## 1.1.0-beta.1 · 2026-11-10
+### 1.1.0-beta.1 · 2026-11-10
 
 Tools for a big library: tags, stars and smart playlists.
-
-- Tags and stars of your own on any GIF, a search that understands them,
-  and smart playlists that are built from a search and keep up with it.
-- Move, rename, tag, rate or delete many GIFs at once. Playlists can be
-  renamed and duplicated, and the Library adds straight to the playlist you
-  choose.
-- Schedule rules can have dates, with Halloween and Christmas in one press,
-  and night mode can run from sunset to sunrise.
-- The display can play from its card with WiFi turned off, and the
-  start-up show can be one of your own Formulas.
-- A display on 1.0.0 or 1.0.1 needs one install over USB from the
-  [installer](guide/install.md) to move to this version. It
-  keeps its WiFi details and settings.
 
 ## 1.0.1 · 2026-11-08
 
