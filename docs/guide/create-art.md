@@ -66,5 +66,4 @@ computer or phone, not on the display. When the GIF is ready, **Send to
 panel** asks once for your display's address (the name or IP address it
 shows), then opens your display's web app with the GIF in **Add GIFs**,
 ready to add. Your computer or phone must be on the same network as the
-display, or linked to it by [Remote control](remote.md). **Download GIF**
-saves it instead, to add with **Add GIFs…**.
+display. **Download GIF** saves it instead, to add with **Add GIFs…**.

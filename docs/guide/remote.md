@@ -1,5 +1,10 @@
 # Remote control
 
+<!-- Not linked from the guide, the README or opendmd.dev while Remote
+control is out of releases (FW_BETA_FEATURES in the Makefile). Link it
+again from docs/guide/web-app.md, create-art.md and the README, and add it
+back to the site's page list, when it ships. -->
+
 Remote control lets you use your display from a phone or computer that
 isn't on your home WiFi: on mobile data, at work, anywhere. You can see
 what's playing, skip, go back, pause, change the brightness, pick a

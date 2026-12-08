@@ -390,14 +390,6 @@ too. Each browser asks for
 the key once. The key is the only lock, and it travels in clear text on
 your network, so keep the display on a network you trust.
 
-### Remote control
-
-**Remote control** lets you use the display from a phone away from home,
-through opendmd.dev. It isn't in the current version yet, so you won't see
-this section in Settings for now. It's off until you switch it on:
-[Remote control](remote.md) has the steps, how to link and remove devices,
-and what the relay sees.
-
 ### Updates
 
 **Firmware** shows the version and installs updates; see
