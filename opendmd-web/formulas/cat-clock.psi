@@ -7,8 +7,8 @@ loop 3600
 
 -- Cat clock: the time, and a cat to look after it. The cat does something
 -- at fixed seconds of the clock (57 to 2: it watches the minute change; 59:
--- it bats the new one in), and in between it blinks, twitches an ear or
--- flicks its tail at random.
+-- it lifts a paw; 0: it bats the new minute in), and in between it blinks,
+-- twitches an ear or flicks its tail at random.
 
 -- The digits' colours, a row of four each: nothing, dark, light, light.
 -- A digit's pixels say dark or light, and the row says of what: 0 pink,

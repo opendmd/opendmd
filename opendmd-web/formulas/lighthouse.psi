@@ -8,13 +8,16 @@ loop 10.24
 smooth
 
 -- Lighthouse: a lamp turning in three dimensions, drawn flat. The scene is
--- made in two halves that share one palette:
---  - draw { } paints the still things (the tower, the rocks, the boat, the
---    sea, the stars) as sprites, lines and dots. What it draws is `ink`,
---    each pixel an entry of the palette.
---  - The beam is worked out for every pixel from the lamp's angle. The last
---    line takes the higher of the two entries: the drawing where there is
---    one, the beam behind it.
+-- made of three things:
+--  - The sea, the rocks and the boat are lines in draw { }, with a number
+--    last: `ink`, read below as an entry of the palette.
+--  - The beam is worked out for every pixel from the lamp's angle, and is an
+--    entry of the same palette. The last line takes the higher of the two:
+--    the ink where there is some, a step or two up where the beam lights it,
+--    and the beam everywhere else.
+--  - The stars, the tower and the flash are in draw { } too, but have colours
+--    of their own (#hex). That is paint: it goes on top of the finished
+--    picture, so the beam passes behind it and does not light it.
 
 -- Four rows of eight. 0 to 3 are black: where nothing is drawn. 4 to 7 are
 -- the beam, from its faint edge to its white middle. From 8 on they go in
