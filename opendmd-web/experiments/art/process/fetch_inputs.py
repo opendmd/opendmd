@@ -3,7 +3,7 @@
 # ///
 """Gather the freely licensed inputs the demos use into $ART_TMP/src
 (default /tmp/opendmd-art/src). `fetch_inputs.py kenney` stops after the
-Kenney files (offline; all the site's three GIFs need).
+Kenney files (offline; all that demos b and d need).
 
   - Kenney "Pixel Platformer" 1.2, CC0 (https://kenney.nl/assets/pixel-platformer):
     the five files used are committed in kenney-pixel-platformer/ (kenney.nl
@@ -36,7 +36,7 @@ def main():
     SRC.mkdir(parents=True, exist_ok=True)
     if not (SRC / "pp").exists():
         shutil.copytree(Path(__file__).resolve().parent / "kenney-pixel-platformer", SRC / "pp")
-    if sys.argv[1:] == ["kenney"]:  # all demos b and d (the site's GIFs) need: offline
+    if sys.argv[1:] == ["kenney"]:  # all that demos b and d need: offline
         print("inputs in", SRC)
         return
     for name, path in LOGOS.items():

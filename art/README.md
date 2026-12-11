@@ -32,5 +32,8 @@ credit that does it:
 > "Arcade Cat" by [OpenDMD](https://opendmd.dev),
 > [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 
+The Lighthouse and Cat clock Formulas in the gallery
+(`opendmd-web/formulas/`) are separate works, under CC0.
+
 The licence covers copies at another size or in another format too. Nothing in
 the GIFs comes from anyone else's art.
