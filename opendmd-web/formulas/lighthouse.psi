@@ -1,0 +1,232 @@
+-- author: OpenDMD
+-- licence: CC0-1.0
+name "Lighthouse"
+about "A lighthouse over a night sea: its beam sweeps round, flashes at you and swings away again"
+control turns 1..8 = 4 "Turns a loop"
+control haze 0..1 = 0.8 "Beam in the air"
+loop 10.24
+smooth
+
+-- Lighthouse: a lamp turning in three dimensions, drawn flat. The scene is
+-- made in two halves that share one palette:
+--  - draw { } paints the still things (the tower, the rocks, the boat, the
+--    sea, the stars) as sprites, lines and dots. What it draws is `ink`,
+--    each pixel an entry of the palette.
+--  - The beam is worked out for every pixel from the lamp's angle. The last
+--    line takes the higher of the two entries: the drawing where there is
+--    one, the beam behind it.
+
+-- Four rows of eight. 0 to 3 are black: where nothing is drawn. 4 to 7 are
+-- the beam, from its faint edge to its white middle. From 8 on they go in
+-- fours: a thing in the dark, then the same one step lit and two. 8 and 12
+-- are the sea, 16 and 20 the rocks, 24 the boat's sail, 28 its hull
+palette night = #000000, #000000, #000000, #000000, #4c4434, #94866a, #d2c090, #fff0c0,
+  #182468, #3048c0, #94866a, #94866a, #182468, #3048c0, #94866a, #94866a,
+  #6a5a98, #9898b0, #d4d8dc, #d4d8dc, #9898b0, #d4d8dc, #d4d8dc, #d4d8dc,
+  #6a5a98, #9898b0, #d4d8dc, #d4d8dc, #a03420, #ec6c1c, #ec6c1c, #ec6c1c
+-- The top of the tower, three frames: the lamp turned away, lit, flashing at us
+sprite top[3] {
+  key . 0, s #6a5a98, m #9898b0, S #d4d8dc, r #a03420, o #ec6c1c, y #ffbc38, Y #fff0c0
+  .....rrr.....
+  ...oorrrrr...
+  ...mooooos...
+  ...mooooos...
+  ...mooooos...
+  ...mooooos...
+  ...mmmmmms...
+  SSSSmmmmmmmmm
+  .sssssssssss.
+
+  .....rrr.....
+  ...oorrrrr...
+  ...myyyyys...
+  ...myyyyys...
+  ...myyyyys...
+  ...myyyyys...
+  ...mmmmmms...
+  SSSSmmmmmmmmm
+  .sssssssssss.
+
+  .....rrr.....
+  ...oorrrrr...
+  ...yyyyyyo...
+  ...yyyyyyo...
+  ...yyyyyyo...
+  ...yyyyyyo...
+  ...yyyyyyo...
+  YYYYyyyyyyyyy
+  .ooooooooooo.
+}
+-- The rest of it: the stripes, a window, the door
+sprite shaft {
+  key . 0, _ #000000, s #6a5a98, m #9898b0, S #d4d8dc, r #a03420, o #ec6c1c
+  ..SSSmmmsss..
+  ..SSSmmmsss..
+  ..SSSmmmsss..
+  ..ooorrrrrr..
+  ..ooorrrrrr..
+  ..ooorrrrrr..
+  .SSSmmmmssss.
+  .SSSmm__ssss.
+  .SSSmm__ssss.
+  .SSSmmmmssss.
+  .ooorrrrrrrr.
+  .ooorrrrrrrr.
+  oooorrrrrrrrr
+  SSSSmmmmsssss
+  SSSSmmmmsssss
+  SSSSm___sssss
+  SSSSm___sssss
+  SSSSm___sssss
+}
+-- The sea's dashes, three numbers each: x, y, length
+table dash = 14, 26, 23,
+  39, 26, 13,
+  56, 26, 19,
+  2, 28, 7,
+  19, 28, 10,
+  41, 28, 6,
+  53, 28, 8,
+  9, 30, 11,
+  30, 30, 6,
+  44, 30, 12,
+  0, 31, 6,
+  22, 31, 5,
+  58, 31, 5
+
+-- the lamp: it stands at (44, 4.5) and turns a whole number of times a
+-- loop, so the loop has no seam
+th = phase * floor(turns + 0.5)
+c = cos(th)                                 -- along the panel, right +
+s = sin(th)                                 -- toward us +
+sg = (c > 0)*2 - 1                          -- the side it points to: 1 right, -1 left
+near = max(s, 0)                            -- how much it points toward us
+away = min(s, 0)                            -- and away (negative)
+flash = (s > 0) * clamp(1 - abs(c)*4, 0, 1) -- the lamp looks at us
+
+-- the beam: a level cone of light in perspective. As it turns to face us
+-- its far end comes nearer, so the cone gets shorter and wider until we
+-- look straight into its round mouth; turning away, it shrinks. Four cones,
+-- one inside the other, are its four tones, 4 the widest. For each: e,
+-- where it ends along the beam (0 to 1; the widest ends at 1); z, how much
+-- nearer that makes it look; x, how far out that is on the panel; h, half
+-- the height of its mouth
+ac = haze*94*abs(c)
+hot = near*near*near*near*near*near
+z4 = 1 / (1 - 0.7*s)
+x4 = ac*z4 + 0.1
+h4 = 1.5 + 5*z4
+e3 = clamp(0.55 + 0.25*near + 0.15*hot + 0.35*away, 0.01, 1)
+z3 = e3 / (1 - 0.7*e3*s)
+x3 = ac*z3 + 0.1
+h3 = 1.5 + 5*z3
+e2 = clamp(0.3 + 0.3*near + 0.3*hot + 0.35*away, 0.01, 1)
+z2 = e2 / (1 - 0.7*e2*s)
+x2 = ac*z2 + 0.1
+h2 = 1.5 + 5*z2
+e1 = clamp(0.12 + 0.18*near + 0.4*hot + 0.2*away, 0.01, 1)
+z1 = e1 / (1 - 0.7*e1*s)
+x1 = ac*z1 + 0.1
+h1 = 1.5 + 5*z1
+
+-- in one column of the panel a cone has one half-height (c1 to c4): that of
+-- its straight side, or of its mouth, a disc seen at a slant: a line from
+-- the side, a circle from the front. m1 to m4: how far across the mouth we
+-- are
+dx = px - 44
+dxs = dx*sg -- columns out from the lamp, on the beam's side
+out = dxs > 0
+as = abs(s)
+m4 = (dxs - x4) / (h4*as + 1)
+c4 = max(out * (dxs < x4) * (1.5 + (h4 - 1.5)*dxs/x4), h4 * sqrt(max(1 - m4*m4, 0)))
+m3 = (dxs - x3) / (h3*as + 1)
+c3 = max(out * (dxs < x3) * (1.5 + (h3 - 1.5)*dxs/x3), h3 * sqrt(max(1 - m3*m3, 0)))
+m2 = (dxs - x2) / (h2*as + 1)
+c2 = max(out * (dxs < x2) * (1.5 + (h2 - 1.5)*dxs/x2), h2 * sqrt(max(1 - m2*m2, 0)))
+m1 = (dxs - x1) / (h1*as + 1)
+c1 = max(out * (dxs < x1) * (1.5 + (h1 - 1.5)*dxs/x1), h1 * sqrt(max(1 - m1*m1, 0)))
+up = abs(py - 4.5)
+-- the pixel is as bright as the number of cones it is in
+beam = (3 + (up < c4) + (up < c3) + (up < c2) + (up < c1)) * 1 / 31
+
+-- the beam lights what is under it: one step up the palette out to where it
+-- ends, two near the lamp. In the flash, everything close by
+on = out * (dxs < x4)
+lit = max(on + on*(s > -0.1)*(dxs < x4*0.6), (flash > 0.6) * (abs(dx) < 40)) * 1 / 31
+
+-- the sea: dashes sliding left 6.25 px a second, a whole pixel at a time.
+-- 64 px a loop: they are drawn three times, 64 px apart, so one is always
+-- coming in
+whole = floor(t*6.25)
+draw {
+  -- the stars: eight that stay lit, and three that twinkle
+  pset(74, 2, #3048c0)
+  pset(87, 12, #3048c0)
+  pset(99, 17, #3048c0)
+  pset(121, 13, #3048c0)
+  pset(8, 4, #3048c0)
+  pset(15, 12, #3048c0)
+  pset(20, 20, #3048c0)
+  pset(113, 21, #3048c0)
+  if sqr(phase*3) > 0 {
+    pset(62, 14, #64a0f4)
+  } else {
+    pset(62, 14, #182468)
+  }
+  if sqr(phase*7 + 0.6) > 0 {
+    pset(108, 1, #64a0f4)
+  } else {
+    pset(108, 1, #182468)
+  }
+  if sqr(phase*11 + 1.1) > 0 {
+    pset(27, 9, #64a0f4)
+  } else {
+    pset(27, 9, #182468)
+  }
+  -- the sea
+  for k < 39 {
+    d = (k%13)*3
+    x0 = (dash[d] - whole)%64 + floor(k/13)*64 - 64
+    line(x0, dash[d + 1], x0 + dash[d + 2] - 1, dash[d + 1], dash[d + 1] > 26 ? 12/31 : 8/31)
+  }
+  -- the rocks: a light side and a dark one
+  line(32, 25, 34, 25, 20/31)
+  line(35, 25, 36, 25, 16/31)
+  line(26, 26, 31, 26, 20/31)
+  line(32, 26, 39, 26, 16/31)
+  line(50, 26, 52, 26, 20/31)
+  line(53, 26, 53, 26, 16/31)
+  line(22, 27, 25, 27, 20/31)
+  line(26, 27, 34, 27, 16/31)
+  line(37, 27, 44, 27, 16/31)
+  line(47, 27, 49, 27, 20/31)
+  line(50, 27, 56, 27, 16/31)
+  line(20, 28, 21, 28, 20/31)
+  line(22, 28, 34, 28, 16/31)
+  line(36, 28, 60, 28, 16/31)
+  -- the boat: its sail, then its hull
+  by = 21 + (sin(phase*4 + 0.1) > 0) -- bobbing a pixel
+  line(104, by, 104, by, 24/31)
+  line(104, by + 1, 105, by + 1, 24/31)
+  line(104, by + 2, 106, by + 2, 24/31)
+  line(104, by + 3, 107, by + 3, 24/31)
+  line(104, by + 4, 104, by + 4, 24/31)
+  line(100, by + 5, 108, by + 5, 28/31)
+  line(101, by + 6, 107, by + 6, 28/31)
+  -- the tower
+  spr(shaft, 38, 10)
+  spr(top[(s > -0.3) + (flash > 0.3)], 38, 1)
+  if s > 0 {
+    bar = floor(43.5 + c*1.6) -- the lamp: a bar that crosses the glass as it turns
+    rectfill(bar, 3, bar + 1, 6, #fff0c0)
+  }
+  -- the flash: a four-pointed star that grows and shrinks
+  if flash > 0.05 {
+    ray = 2 + flash*5
+    rectfill(44 - ray, 4, 44 + ray, 5, #ffbc38)
+    line(44, 5 - ray, 44, 4 + ray, #ffbc38)
+    big = flash > 0.85
+    rectfill(43 - big, 4 - big, 45 + big, 5 + big, #fff0c0)
+  }
+}
+pal(night, max(beam, ink + lit))

@@ -26,6 +26,18 @@
     "src_sha256": "507033a4fe0c40da0e070bc5d6f600fd50feeef7712f34730d85cd71d137c180"
    }
   ],
+  "cat-clock": [
+   {
+    "abi": 4,
+    "kid": 0,
+    "psb_len": 4493,
+    "psb_sha256": "91e4b45d0c3cd34e063adc58cd151daf173afbaf297c5cbe8dadaec8f883462b",
+    "rev": 1,
+    "sig": "b7ab30a6af2a65cac171f78b431771d5c0cb46e49ad91365a98f00431fd2deec12af41939afe1186c16f78a8e88666d1d35b5b6472997e78149a10efd0e0380f",
+    "src_len": 14078,
+    "src_sha256": "e56fc88eaec51c87569a138c158f166248d717322b6e785190ace525a67e1b6b"
+   }
+  ],
   "clock": [
    {
     "abi": 4,
@@ -156,6 +168,18 @@
     "sig": "bc39606ff1329bdacca46b180741a4645b5d5101f84d909261122c969ed3503a3717e570cdb78847f9cf99edcfdceff4191af4ce753b2de3fcb23188f5934a06",
     "src_len": 286,
     "src_sha256": "c62587391c4647bfaae0757b2bdf99af59e38019aa14aeaa3319f84d8e2d7b49"
+   }
+  ],
+  "lighthouse": [
+   {
+    "abi": 4,
+    "kid": 0,
+    "psb_len": 2847,
+    "psb_sha256": "0cf0a7993e9e390ab45dbfdb2d30bd2c0b83862d32dca42a20d756cfab1f45d6",
+    "rev": 1,
+    "sig": "bb2502e34047013859c698cf01b7c74a5979cd560ade116b7a6886782718a3147ed11faed9d81b8085e0d606e7511097e20bd5d6f9c92378e75e4c34aa3af90a",
+    "src_len": 7594,
+    "src_sha256": "98f1b8d553adfefc4c59ff9f729ee69c17612aa96a1c1b101f9950efdebba174"
    }
   ],
   "matrix": [

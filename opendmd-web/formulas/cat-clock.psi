@@ -1,0 +1,596 @@
+-- author: OpenDMD
+-- licence: CC0-1.0
+name "Cat clock"
+about "The time in big digits, kept by a cat: it bats each new minute in, and watches the colours change on the hour"
+control hours = h24, h12 "Clock"
+loop 3600
+
+-- Cat clock: the time, and a cat to look after it. The cat does something
+-- at fixed seconds of the clock (57 to 2: it watches the minute change; 59:
+-- it bats the new one in), and in between it blinks, twitches an ear or
+-- flicks its tail at random.
+
+-- The digits' colours, a row of four each: nothing, dark, light, light.
+-- A digit's pixels say dark or light, and the row says of what: 0 pink,
+-- 1 blue, 2 orange, 3 green, 4 violet, 5 cream, 6 dark pink (7 is spare)
+palette neon = #000000, #c02868, #ff5ca0, #ff5ca0,
+  #000000, #18a0b8, #60e0f4, #60e0f4,
+  #000000, #ec6c1c, #ffbc38, #ffbc38,
+  #000000, #1aa050, #70f080, #70f080,
+  #000000, #7848c8, #b088ff, #b088ff,
+  #000000, #ffbc38, #fff0c0, #fff0c0,
+  #000000, #c02868, #c02868, #c02868,
+  #000000, #6a5a98, #9898b0, #9898b0
+-- The digits 0 to 9, then a dash, 16 x 24. They are not drawn with spr():
+-- their numbers are read below, as dig[n][u, v]
+sprite dig[11] {
+  key . 0, a 1, b 2, c 3
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbaaaaaaaabbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .............bb.
+  ............bbbb
+  .......bbbbbbbbb
+  ......bbbbbbbbbb
+  ......abbbbbbbbb
+  .......aaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............abba
+  .............aa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  .bbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbba
+  bbbbaaaaaaaaaaa.
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  .bbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  .bbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .bb..........bb.
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............abba
+  .............aa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbba
+  bbbbaaaaaaaaaaa.
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  .bbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbba
+  bbbbaaaaaaaaaaa.
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbb............
+  bbbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbaaaaaaaabbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............abba
+  .............aa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbaaaaaaaabbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbaaaaaaaabbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  bbbbaaaaaaaabbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbb........bbbb
+  bbbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbbb
+  .aaaaaaaaaaabbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  ............bbbb
+  .bbbbbbbbbbbbbbb
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  .bbbbbbbbbbbbbb.
+  bbbbbbbbbbbbbbbb
+  abbbbbbbbbbbbbba
+  .aaaaaaaaaaaaaa.
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+  ................
+}
+-- The head: 0 looking at us, 1 eyes shut, 2 an ear turned, 3 looking at the
+-- digits, 4 the same with its eyes shut, 5 startled, 6 only its eyes turned
+sprite head[7] {
+  key . 0, S #d4d8dc, m #9898b0, p #c02868, P #ff5ca0, _ #000000
+  ..S.........S..
+  .PPS.......SPm.
+  .PPPS.....SPPm.
+  .PSSSSSSSSSSSm.
+  PSSSSSSSSSSSSSm
+  PSSSSSSSSSSSSSm
+  PSS__SSSS__SSSm
+  PSS__SSSS__SSSm
+  PSSSSSppSSSSSSm
+  .PSSSSSSSSSSSm.
+  ..PSSSSSSSSSm..
+  ...mmmmmmmmm...
+
+  ..S.........S..
+  .PPS.......SPm.
+  .PPPS.....SPPm.
+  .PSSSSSSSSSSSm.
+  PSSSSSSSSSSSSSm
+  PSSSSSSSSSSSSSm
+  PSSmmSSSSmmSSSm
+  PSSmmSSSSmmSSSm
+  PSSSSSppSSSSSSm
+  .PSSSSSSSSSSSm.
+  ..PSSSSSSSSSm..
+  ...mmmmmmmmm...
+
+  ..S............
+  .PPS......SSS..
+  .PPPS.....SPPm.
+  .PSSSSSSSSSSSm.
+  PSSSSSSSSSSSSSm
+  PSSSSSSSSSSSSSm
+  PSS__SSSS__SSSm
+  PSS__SSSS__SSSm
+  PSSSSSppSSSSSSm
+  .PSSSSSSSSSSSm.
+  ..PSSSSSSSSSm..
+  ...mmmmmmmmm...
+
+  ..S........S...
+  .PPS......SPm..
+  .PPPS....SPPm..
+  .PSSSSSSSSSSmm.
+  PSSSSSSSSSSSSmm
+  PSSSSSSSSSSSSmm
+  PS__SSS__SSSSmm
+  PS__SSS__SSSSmm
+  PSSSppSSSSSSSmm
+  .PSSSSSSSSSSmm.
+  ..PSSSSSSSSmm..
+  ...mmmmmmmm....
+
+  ..S........S...
+  .PPS......SPm..
+  .PPPS....SPPm..
+  .PSSSSSSSSSSmm.
+  PSSSSSSSSSSSSmm
+  PSSSSSSSSSSSSmm
+  PSmmSSSmmSSSSmm
+  PSmmSSSmmSSSSmm
+  PSSSppSSSSSSSmm
+  .PSSSSSSSSSSmm.
+  ..PSSSSSSSSmm..
+  ...mmmmmmmm....
+
+  ...............
+  .PP.........Sm.
+  .PPPS.....SPPm.
+  .PSSSSSSSSSSmm.
+  PSSSSSSSSSSSSmm
+  PS__SSS__SSSSmm
+  PS__SSS__SSSSmm
+  PS__SSS__SSSSmm
+  PSSSppSSSSSSSmm
+  .PSSSSSSSSSSmm.
+  ..PSSSSSSSSmm..
+  ...mmmmmmmm....
+
+  ..S.........S..
+  .PPS.......SPm.
+  .PPPS.....SPPm.
+  .PSSSSSSSSSSSm.
+  PSSSSSSSSSSSSSm
+  PSSSSSSSSSSSSSm
+  PS__SSSS__SSSSm
+  PS__SSSS__SSSSm
+  PSSSSSppSSSSSSm
+  .PSSSSSSSSSSSm.
+  ..PSSSSSSSSSm..
+  ...mmmmmmmmm...
+}
+-- The body, breathing out and in
+sprite body[2] {
+  key . 0, s #6a5a98, S #d4d8dc, m #9898b0, P #ff5ca0
+  ....PSSSSSm.....
+  ...PSSSSSSSm....
+  ..PSSSSSSSSmm...
+  .PSSSSSSSSSSmm..
+  .PSSSSSSSSSSmmm.
+  .PSSSSSSSSSSmmm.
+  ..PSSSSSSSSSmmmm
+  ..PSSSSSSSSmmmmm
+  ...PSmSSSSmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmms
+  ..PSSmSSSSmmmmss
+  .PSSSmSSSSSmmss.
+
+  ....PSSSSSm.....
+  ..PSSSSSSSSm....
+  .PSSSSSSSSSmm...
+  PSSSSSSSSSSSmm..
+  PSSSSSSSSSSSmmm.
+  PSSSSSSSSSSSmmm.
+  .PSSSSSSSSSSmmmm
+  ..PSSSSSSSSmmmmm
+  ...PSmSSSSmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmmm
+  ...PSmSSSmmmmmms
+  ..PSSmSSSSmmmmss
+  .PSSSmSSSSSmmss.
+}
+-- The tail: 0 lying, 1 and 2 flicking, 3 its tip curled in, 4 puffed up
+sprite tail[5] {
+  key . 0, s #6a5a98, m #9898b0
+  ................
+  ................
+  ................
+  ................
+  ................
+  mmmmm........mm.
+  mmmmmmmmmmmmmmm.
+  ssmmmmmmmmmmmm..
+
+  ................
+  ................
+  ................
+  .............mm.
+  ............mmm.
+  mmmmm......mmm..
+  mmmmmmmmmmmmm...
+  ssmmmmmmmmmm....
+
+  ............mm..
+  ...........mmmm.
+  .............mm.
+  ............mmm.
+  ...........mmm..
+  mmmmm.....mmm...
+  mmmmmmmmmmmm....
+  ssmmmmmmmmm.....
+
+  ................
+  ................
+  ................
+  ................
+  ..........mm....
+  mmmmm......mmm..
+  mmmmmmmmmmmmmm..
+  ssmmmmmmmmmmm...
+
+  ...........mmm..
+  ..........mmmmm.
+  ..........mmmmm.
+  ..........mmmmm.
+  ..........mmmm..
+  mmmmm....mmmm...
+  mmmmmmmmmmmm....
+  ssmmmmmmmmm.....
+}
+-- The paw: lifted, then out to the digit
+sprite paw[2] {
+  key . 0, s #6a5a98, S #d4d8dc, P #ff5ca0
+  ..........
+  ....PSS...
+  ...PSSSS..
+  ...PSSSSS.
+  ....sSSSS.
+
+  PSSS......
+  PSSSSSSSSS
+  PSSSSSSSSS
+  .SSSsssSSS
+  ..........
+}
+-- The arcade cabinet's joystick
+sprite stick {
+  key . 0, s #6a5a98, m #9898b0, o #ec6c1c
+  .oooo.
+  oooooo
+  oooooo
+  .oooo.
+  ..mm..
+  ..mm..
+  ..mm..
+  smmmms
+}
+
+-- the time. A clock that has not been set reads 0:00:00, and the screen
+-- then shows dashes. It shows them for the first second of every hour too,
+-- so midnight needs no case of its own
+hh = hours > 0.5 ? (hour + 11)%12 + 1 : hour
+d0 = floor(hh/10)
+d1 = hh%10
+d2 = floor(minute/10)
+d3 = minute%10
+lead = d0 > 0 or hours < 0.5 or minute + second == 0
+unset = hour + minute + second == 0
+top = minute == 0
+dark = top * (second == 0) -- the hour's first second: the screen drops to dashes
+
+-- the screen's row of the palette: pink, but on the hour a second of dark,
+-- one of cream, then blue, orange, green and violet in turn
+chimes = (hour + 11)%12 + 1 -- one colour a second for each hour struck, 1 to 12
+roll = top * (second >= 2) * (second < chimes + 2)
+st = roll ? 1 + (second - 2)%4 : top*pick(second, 6, 5)
+tock = second%2       -- the colon: its light colour on even seconds, its dark one on odd
+bat = second == 0     -- the new minute has just come in
+pop = bat * (1 - top) -- its last digit jumps 2 px and flashes cream; on the hour the whole screen answers
+
+-- the digits: four cells of 18 px (16 and a gap), the colon between the
+-- pairs. k is the cell, n its digit, and u the column in it, put out of the
+-- sprite (64 and up reads 0) where there is nothing to draw
+q = px < 44 ? px - 3 : px - 11
+k = floor(q/18)
+n = dark ? 10 : pick(k, d0, d1, d2, d3)
+u = q%18 + (px < 3 or px > 80 or (px > 36) * (px < 47) or (k == 0) * (1 - lead))*64
+row = pop * (k == 3)
+v = dig[n][u, py - (2 - row*2)]
+ki = (mix(st, 5, row)*4 + 0.5) / 32
+
+-- what the cat does in between, from t. Time is cut into slots (4 s for a
+-- blink, 12 for an ear), and a hash of the slot's number says whether it
+-- happens in that slot, and when: random, but the same every time
+fn chance(len, id) = hash(floor(t/len), id)
+fn into(len, id, room) = t - floor(t/len)*len - hash(floor(t/len), id + 0.5)*room -- seconds since it began
+breath = frac(t/3.6) < 0.42
+b1 = into(4, 1, 3.6)
+blink = chance(4, 1) < 0.6 and b1 > 0 and b1 < 0.16
+b2 = into(30, 2, 28)
+doze = chance(30, 2) < 0.5 and b2 > 0 and b2 < 1.1 -- a slow blink
+e1 = into(12, 3, 11)
+ear = chance(12, 3) < 0.55 and e1 > 0 and (e1 < 0.14 or (e1 > 0.3 and e1 < 0.44))
+g1 = into(24, 4, 20)
+glance = chance(24, 4) < 0.55 and g1 > 0 and g1 < 2.4 -- the head turns to the digits
+g2 = into(15, 5, 13)
+peek = chance(15, 5) < 0.4 and g2 > 0 and g2 < 1.2 -- only the eyes do
+f1 = into(10, 6, 9)
+flick = chance(10, 6) < 0.55 ? pick(floor(f1/0.12), 1, 2, 2, 1) * (f1 > 0) : 0
+f2 = into(40, 7, 34)
+curl = chance(40, 7) < 0.5 and f2 > 0 and f2 < 5 -- the tip lies curled in for a while
+
+-- what it does by the clock, each a pose held for a whole second
+watch = second >= 57 or second <= 2 or top * (second <= chimes + 3) -- it looks at the digit that is about to change
+fright = top * (second == 1) * (1 - unset)                          -- the hour strikes: it jumps
+crane = roll * (second%2 == 0)                                      -- it leans in at every other colour
+tap = frac(t/2.6) < 0.3                                             -- no time set: it taps the dashes
+arm = unset ? 1 + tap : pick(second, 2, 1) + (second == 59)         -- 0 down, 1 lifted, 2 out to the digit
+shut = blink or doze
+hf = fright ? 5 : watch or glance ? 3 + shut : shut ? 1 : ear ? 2 : peek ? 6 : 0
+tf = fright ? 4 : arm > 1.5 ? 2 : arm > 0.5 ? 1 : flick > 0 ? flick : curl ? 3 : 0
+draw {
+  -- the cabinet's ledge, lit by its screen, and its joystick
+  rectfill(0, 29, 127, 29, pal(neon, (st*4 + 2.5) / 32))
+  rectfill(0, 30, 127, 31, #6a5a98)
+  spr(stick, 121, 21)
+  -- the colon
+  rectfill(40, 9, 43, 12, pal(neon, (st*4 + 2.5 - tock) / 32))
+  rectfill(40, 13, 43, 13, pal(neon, (st*4 + 1.5) / 32))
+  rectfill(40, 17, 43, 20, pal(neon, (st*4 + 2.5 - tock) / 32))
+  rectfill(40, 21, 43, 21, pal(neon, (st*4 + 1.5) / 32))
+  -- the cat, back to front
+  spr(tail[tf], 103, 21)
+  spr(body[breath], 88, 13)
+  if arm > 0.5 {
+    spr(paw[arm - 1], 81, 12)
+  }
+  spr(head[hf], 87 - crane*2 + fright, 2 - breath*(1 - fright) - fright)
+  if fright {
+    rectfill(105, 2, 106, 6, #fff0c0)
+    rectfill(105, 8, 106, 9, #fff0c0)
+  }
+}
+pal(neon, ki + v/32)

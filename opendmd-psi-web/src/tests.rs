@@ -355,6 +355,14 @@ fn the_examples_are_light_enough_for_the_panel() {
             // (four zones' palettes, the world's rules a line each, the
             // column's edges).
             100
+        } else if e.name == "Lighthouse" {
+            // A showcase: a beam in perspective, four cones of five lines
+            // each, and a table of the sea's dashes.
+            80
+        } else if e.name == "Cat clock" {
+            // A showcase: the time's digits, and a cat whose every habit
+            // is a line or two.
+            80
         } else if e.name == "Time gate" {
             // 20 since `psi fmt` (2026-10-29): one statement a line (24
             // since the `frame { }` block's lines count).
@@ -651,6 +659,13 @@ const EXAMPLE_FRAMES: &[(&str, u32, u64)] = &[
     ("Rift patrol", 0, 0x6a857b236cdded93),
     ("Rift patrol", 1730, 0x6d81699c511c3508),
     ("Rift patrol", 6420, 0xfcc6ec1acc159c7e),
+    // own-art (2026-12-11): drawn as pixel art first.
+    ("Lighthouse", 0, 0xb0269465fd2518c5),
+    ("Lighthouse", 1730, 0xfc4644596d55dbdd),
+    ("Lighthouse", 6420, 0x877494dd7a2e0a01),
+    ("Cat clock", 0, 0x366421f3013a4561),
+    ("Cat clock", 1730, 0x3c92da098dd3a352),
+    ("Cat clock", 6420, 0x3c92da098dd3a352),
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -761,5 +776,5 @@ fn the_examples_need_1_1_only_for_phase_and_smooth() {
             new.push(e.slug.clone());
         }
     }
-    assert_eq!(new.len(), 23, "{new:?}");
+    assert_eq!(new.len(), 24, "{new:?}");
 }

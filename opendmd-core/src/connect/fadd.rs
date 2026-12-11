@@ -73,7 +73,7 @@ pub const MAX_PSB: u32 = 8 * 1024;
 pub const MAX_PART: usize = 384;
 /// Adds one key may start in a day of uptime, and all keys together
 /// ([`Adds`], in RAM: a restart starts it again, and nothing remote can
-/// restart a panel): room for the whole gallery (40 Formulas) in one
+/// restart a panel): room for the whole gallery (42 Formulas) in one
 /// sitting, from one controller. What may land is bounded by the
 /// signature and the card's [`MAX_FORMULAS`]; these bound the card writes
 /// (at most 128 adds' part files a day, each at most 40 KB: some 5 MB a
