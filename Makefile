@@ -544,8 +544,8 @@ web-smoke: web
 	DMD_CARD_ROOT="$(WEB_SMOKE_CARD)" $(if $(filter ci,$(CARD)),nice -n 10 $(if $(shell command -v taskset),taskset -c 0$(,)1)) uv run tools/web-smoke.py $(if $(DEVICE),--device $(DEVICE))
 
 # The README's and the site's screenshots (docs/images/): the web app in
-# headless Chromium against the mock over the demo card (the CC0 Kenney
-# sprites and recordings of our own Formulas, with more of both put beside
+# headless Chromium against the mock over the demo card (our own GIFs, art/,
+# and recordings of our own Formulas, with more of both put beside
 # them by tools/screenshots.py), and docs/images/panels.json, where the
 # panel is in the shots the home page plays a Formula over. GAME_ART=1 casts
 # game title screens made into panel GIFs by Create Art instead
@@ -553,12 +553,7 @@ web-smoke: web
 # published; shots of them need their credit line: CLAUDE.md "Content
 # licensing").
 GAME_ART ?=
-# The demo card's Kenney sprites are the art pipeline's demos' output
-# (gitignored, made from inputs fetched from the web): checked first.
-KENNEY_OUT := opendmd-web/experiments/art/process/out
 screenshots: web sim-build
-	@for g in b_walk b_pan d_scroll; do test -f $(KENNEY_OUT)/$$g.gif || { echo "missing $(KENNEY_OUT)/$$g.gif: make them with"; \
-	  echo "  cd $(KENNEY_OUT)/.. && uv run fetch_inputs.py && uv run demos.py b d   (or copy them from another checkout)"; exit 1; }; done
 	uv run tools/demo-card.py target/demo-card
 	$(if $(GAME_ART),uv run tools/game-art.py --card target/demo-card --out target/game-art)
 	uv run tools/screenshots.py --card target/demo-card --out docs/images $(if $(GAME_ART),--game-art target/game-art)

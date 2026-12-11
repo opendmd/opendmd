@@ -21,7 +21,7 @@ and are never committed, put on a card that is published or hosted. Only
 screenshots of the web app showing them are published, credited
 ("Game title screens from libretro-thumbnails, made into panel GIFs with
 Create Art"). With no network a game is skipped, and with none made the
-screenshots use the Kenney sprites (exit status 0 either way).
+screenshots use our own GIFs (exit status 0 either way).
 """
 
 import argparse
@@ -178,7 +178,7 @@ def main() -> int:
         shutil.rmtree(overlay, ignore_errors=True)
     if len(files) == len(GAMES):
         (a.out / "done.json").write_text(json.dumps({"recipe": recipe(), "files": files}, indent=1) + "\n")
-    print(f"{a.out}: {len(files)} of {len(GAMES)} game title GIFs" + ("" if files else " (the screenshots use the Kenney sprites)"))
+    print(f"{a.out}: {len(files)} of {len(GAMES)} game title GIFs" + ("" if files else " (the screenshots use our own GIFs)"))
     return 0
 
 

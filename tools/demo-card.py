@@ -2,21 +2,21 @@
 # requires-python = ">=3.11"
 # dependencies = ["pillow"]
 # ///
-"""Build the web demo's card: nothing third-party, all of it ours or CC0.
+"""Build the web demo's card: nothing third-party, all of it ours.
 
     uv run tools/demo-card.py OUT_DIR [--sim PATH]
 
 - gifs/Demoscene/: recordings of Formulas (opendmd-web/formulas/*.psi),
   drawn by the simulator's raw canvas (--screenshot-canvas) a frame at a time.
-- gifs/Kenney/: the Kenney "Pixel Platformer" (CC0) animations made by the
-  art pipeline prototypes (opendmd-web/experiments/art/process/out/).
-- filelist.txt: the demo's "All files", the sprites and every third
-  Formula; sets/: two more playlists.
+- gifs/Originals/: OpenDMD's own pixel-art GIFs (art/, CC BY-SA 4.0), as they are.
+- filelist.txt: the demo's "All files", the originals and every third
+  Formula; sets/: two more playlists, Demoscene and Originals.
 - index.json: every file and its size, which the demo reads instead of a
   directory listing.
 
 Recordings already in OUT_DIR are kept: delete the directory to redo them
-(the old FX_* ones from the built-in effects are removed).
+(the old FX_* ones from the built-in effects are removed, and what an older
+card had and this one does not).
 """
 
 import argparse
@@ -29,7 +29,7 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-KENNEY = ROOT / "opendmd-web/experiments/art/process/out"
+ART = ROOT / "art"
 
 # OpenDMD's Formulas, one file each: a header of comments (author, licence,
 # `-- bundle`), then the formula, whose `name "…"` line names it.
@@ -52,11 +52,8 @@ RECORD = [
     ("Starfield", "Starfield", "", 75),
     ("Wireframe_Cube", "Wireframe cube", "", 75),
 ]
-KENNEY_GIFS = {
-    "b_walk.gif": "OTHER_Pixel_Platformer_Walk_01_kenney.gif",
-    "b_pan.gif": "OTHER_Pixel_Platformer_Pan_01_kenney.gif",
-    "d_scroll.gif": "OTHER_Pixel_Platformer_Scroll_01_kenney.gif",
-}
+# OpenDMD's own GIFs (art/README.md), in the order they play.
+ORIGINALS = ["Arcade_Cat", "Lighthouse", "Whale_and_Calf", "Pinball", "Marsh_Chick", "Blacksmith", "Heron", "Cargo_Ship"]
 # (No Formula paths in the playlists: the demo's in-browser preview cannot
 # draw them and skips them; the Formulas are the Demoscene GIFs, recorded
 # here.)
@@ -95,7 +92,7 @@ def main() -> None:
     a = ap.parse_args()
     card: Path = a.out
     (card / "gifs/Demoscene").mkdir(parents=True, exist_ok=True)
-    (card / "gifs/Kenney").mkdir(parents=True, exist_ok=True)
+    (card / "gifs/Originals").mkdir(parents=True, exist_ok=True)
     (card / "sets").mkdir(exist_ok=True)
     # The simulator wants a card root with a filelist, even to play one thing.
     if not (card / "filelist.txt").exists():
@@ -111,16 +108,18 @@ def main() -> None:
             print(f"recording {out.name} ({n} frames)")
             record(a.sim, card, name, opts, n, out)
         fx.append(f"/gifs/Demoscene/{out.name}")
-    kenney = []
-    for src, name in KENNEY_GIFS.items():
-        shutil.copyfile(KENNEY / src, card / f"gifs/Kenney/{name}")
-        kenney.append(f"/gifs/Kenney/{name}")
+    originals = []
+    for name in ORIGINALS:
+        shutil.copyfile(ART / f"{name}.gif", card / f"gifs/Originals/{name}.gif")
+        originals.append(f"/gifs/Originals/{name}.gif")
 
-    (card / "filelist.txt").write_text("\n".join(kenney + fx[::3]) + "\n")
+    (card / "filelist.txt").write_text("\n".join(originals + fx[::3]) + "\n")
     (card / "sets/Demoscene.txt").write_text("\n".join(fx) + "\n")
-    # (Its old name, from when it had the clock too.)
-    (card / "sets/Sprites and Clock.txt").unlink(missing_ok=True)
-    (card / "sets/Sprites.txt").write_text("\n".join(kenney) + "\n")
+    (card / "sets/Originals.txt").write_text("\n".join(originals) + "\n")
+    # (An older card's folder and playlists.)
+    shutil.rmtree(card / "gifs/Kenney", ignore_errors=True)
+    for old in ("Sprites and Clock", "Sprites"):
+        (card / f"sets/{old}.txt").unlink(missing_ok=True)
 
     files = sorted(p for p in card.rglob("*") if p.is_file() and p.name != "index.json")
     index = [{"path": "/" + p.relative_to(card).as_posix(), "size": p.stat().st_size} for p in files]

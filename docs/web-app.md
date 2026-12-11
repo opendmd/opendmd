@@ -615,8 +615,8 @@ wasm module of its own, `pkg-studio/`, which the site's repository builds
 and lays over its copy of the web app; like `pkg-psi-lang/` it is never in
 the www pack.
 
-The demo card is OpenDMD's own Formulas, recorded by the simulator, the
-CC0 Kenney Pixel Platformer sprites (a playlist of sprites, "Sprites")
+The demo card is OpenDMD's own Formulas, recorded by the simulator, and
+OpenDMD's own GIFs (`art/`, CC BY-SA 4.0; a playlist of them, "Originals")
 (`tools/demo-card.py`). The site's repository builds the public site
 from this tree: the guide and the developers' docs as HTML, and this
 app's `make web` output with the demo card under `demo/`, on
