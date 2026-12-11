@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://opendmd.dev/guide/hardware"><img src="https://img.shields.io/badge/for_the-DMDoS_display-33d1ff?labelColor=15171b" alt="For the DMDoS display"></a>
-  <a href="LICENSE-APACHE"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-5ef09a?labelColor=15171b" alt="License: MIT or Apache 2.0"></a>
+  <a href="LICENSE-APACHE"><img src="https://img.shields.io/badge/code-MIT_%2F_Apache--2.0-5ef09a?labelColor=15171b" alt="Code licence: MIT or Apache 2.0"></a>
 </p>
 
 <p align="center">
@@ -101,7 +101,8 @@ From source: `make fw-release && make flasher` (see [For developers](docs/develo
 | ![A playlist open in the editor](docs/images/playlists.png) | <img src="docs/images/phone-library.png" width="300" alt="The Library on a phone, two GIFs ticked to add to a playlist"> |
 
 The card in these screenshots holds OpenDMD's own Formulas, GIFs recorded from them, and
-the [Kenney Pixel Platformer](https://kenney.nl/assets/pixel-platformer) sprites (CC0).
+[OpenDMD's own GIFs](art/README.md). Pixel art by OpenDMD,
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 `make screenshots` takes them again (`tools/screenshots.py`).
 
 ## Documentation
@@ -124,8 +125,12 @@ the toolchains, the common targets and the crates.
 
 ## License
 
-Either [Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. Contributions are
-dual licensed the same way.
+The code is under either [Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+Contributions of code are dual licensed the same way.
+
+The pixel-art GIFs in [`art/`](art/README.md) are under
+[CC BY-SA 4.0](art/LICENSE): credit "OpenDMD" with a link to
+[opendmd.dev](https://opendmd.dev/).
 
 The web app's headings use [Silkscreen](https://github.com/googlefonts/silkscreen) by Jason
 Kottke, a pixel font under the [SIL Open Font License 1.1](opendmd-web/www/fonts/OFL.txt). A
@@ -142,8 +147,7 @@ lwIP, Mbed TLS and the Rust crates among it), listed with each licence's full te
 [the web app's](licenses/THIRD-PARTY-LICENSES-web.txt) third-party notices. Each release and
 the web app itself carry them (Settings › About › Open-source licences).
 
-OpenDMD comes with no GIFs. The animations on a DMDoS card are third-party content that this
+The firmware comes with no GIFs. The animations on a DMDoS card are third-party content that this
 project can't relicense or redistribute: get the DMDoS GIF pack from
 [dmdos.net](https://dmdos.net/), or add your own. The animations on the
-OpenDMD site are OpenDMD's own Formulas, recorded from the simulator, and the
-CC0 [Kenney Pixel Platformer](https://kenney.nl/assets/pixel-platformer) sprites.
+OpenDMD site are OpenDMD's own: its Formulas, recorded from the simulator, and the GIFs in [`art/`](art/README.md).

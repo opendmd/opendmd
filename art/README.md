@@ -1,0 +1,36 @@
+# OpenDMD's own GIFs
+
+Eight pixel-art animations drawn for OpenDMD, each 128 x 32, the size of the
+panel. They play on the web demo, on the site and in the screenshots, from a
+card folder called Originals (`tools/demo-card.py`).
+
+| File | What it shows |
+|---|---|
+| `Arcade_Cat.gif` | A cat among five arcade cabinets, watching a screen until it flashes |
+| `Lighthouse.gif` | A lighthouse turning its beam over a night sea |
+| `Whale_and_Calf.gif` | A whale and her calf swimming over a reef |
+| `Pinball.gif` | A ball between the flippers and three bumpers |
+| `Marsh_Chick.gif` | A round green bird chasing a firefly |
+| `Blacksmith.gif` | A smith hammering at the anvil, the forge lit |
+| `Heron.gif` | A heron wading through reeds under the moon |
+| `Cargo_Ship.gif` | A freighter over a planet, and a shuttle that docks with it |
+
+To play them on your own display, copy them into a folder in `gifs/` on the
+SD card, or add them in the web app's Library.
+
+## Licence
+
+These GIFs are licensed under
+[Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
+(SPDX `CC-BY-SA-4.0`; the full text is in [`LICENSE`](LICENSE)). This is a
+different licence from the code's, which is MIT or Apache 2.0.
+
+You may share and change them, also commercially, if you credit OpenDMD, say
+what you changed, and put what you make from them under the same licence. A
+credit that does it:
+
+> "Arcade Cat" by [OpenDMD](https://opendmd.dev),
+> [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
+The licence covers copies at another size or in another format too. Nothing in
+the GIFs comes from anyone else's art.

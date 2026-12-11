@@ -10,6 +10,8 @@ cards/
 gifs/
 **/gifs/
 *.gif
+# (OpenDMD's own GIFs are committed: art/README.md.)
+!/art/*.gif
 *.odm
 filelist.txt
 filelist.hall

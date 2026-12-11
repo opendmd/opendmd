@@ -110,6 +110,8 @@ make fw-s3-flash PORT=/dev/ttyXXX S3_IMAGE=base   # write it to a bare DevKitC-1
   Formula language: compiler, VM and ESP32 JIT, its wasm module, the `psi`
   command. **`opendmd-gallery/`**: the Formula gallery checker.
   **`opendmd-webmin/`**: `make web`'s minifier.
+- **`art/`**: OpenDMD's own GIFs (the demo card's, the site's, the
+  screenshots'): the only GIFs ever committed.
 - **`firmware/`**: the ESP32 crate (esp-idf std Rust, ESP-IDF v5.3, classic
   ESP32 DevKit V1, 4 MB flash). **`ota/updater/`**: the
   C updater app. **`flasher/`**: the browser installer.
@@ -161,24 +163,26 @@ make fw-s3-flash PORT=/dev/ttyXXX S3_IMAGE=base   # write it to a bare DevKitC-1
 
 ## Content licensing
 
-- The code is MIT OR Apache-2.0. The DMDoS GIF pack is third-party and
-  unlicensed: **never commit it**, nor anything made from third-party art
-  (contact sheets from card GIFs, ROM screenshots, console logos, title
-  cards) or lists of the pack's files. Test fixtures are generated in code;
-  example names in docs use made-up author handles.
+- The code is MIT OR Apache-2.0. Our own GIFs (`art/`) are CC BY-SA 4.0,
+  credited to OpenDMD with a link to opendmd.dev (`art/README.md`,
+  `art/LICENSE`); gallery Formulas are CC0-1.0. The DMDoS GIF pack is
+  third-party and unlicensed: **never commit it**, nor anything made from
+  third-party art (contact sheets from card GIFs, ROM screenshots, console
+  logos, title cards) or lists of the pack's files. Test fixtures are
+  generated in code; example names in docs use made-up author handles.
 - The only bundled third-party asset is a font, Silkscreen (OFL; the web app,
   and the site). The site's own assets and their rules are the site
   repository's (its CLAUDE.md). Third-party notices are generated (`make
   notices`, checked by `fw-release` and CI); after a dependency or IDF bump,
   regenerate and read the diff.
 - The docs are published on the site, and the demo card `tools/demo-card.py`
-  makes for it holds only our own recordings, the CC0 Kenney sprites and
+  makes for it holds only our own recordings, our own GIFs (`art/`) and
   Formulas. Published docs describe how things are, not how they got there.
 - **One exception, for screenshots only** (owner, 2026-11-09): web app
   screenshots may show panel GIFs that Create Art made from
   libretro-thumbnails **title screens** (`make screenshots GAME_ART=1`;
   `tools/game-art.py` writes them to gitignored `target/game-art/`). The
-  published shots show our own Formulas instead and carry no credit.
+  published shots show our own GIFs and Formulas instead.
   Publishing GAME_ART shots means restoring the credit ("Game title screens
   from libretro-thumbnails, made into panel GIFs with Create Art") in
   `README.md` and on the site (its repository's CLAUDE.md says where).
