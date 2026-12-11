@@ -49,8 +49,9 @@ folder or GIF dropped onto the program counts as the argument.
 | `L` | LED or flat squares |
 | `Esc` | quit |
 
-The demo and the web demo's card use only OpenDMD's own Formulas and
-[Kenney](https://kenney.nl/assets/pixel-platformer) sprites (CC0).
+The demo plays only OpenDMD's own Formulas, and the web demo's card holds
+those and OpenDMD's own GIFs
+([`art/`](https://github.com/opendmd/opendmd/tree/main/art), CC BY-SA 4.0).
 
 ## Screenshots without a window
 
@@ -62,9 +63,10 @@ pictures on this page were made:
 ```bash
 make sim ARGS="--demo --screenshot demo.png --screenshot-at 500"
 make sim ARGS="--play '@boot?len=full' --screenshot boot.png"
+make sim ARGS="$PWD/art/Arcade_Cat.gif --screenshot gif.png --screenshot-at 4800"
 ```
 
-![Kenney sprites, a scene from the demo card](images/sim-sprites.png)
+![Arcade Cat, one of OpenDMD's own GIFs, in the simulator](images/sim-gif.png)
 
 How the LEDs are drawn (their size, bloom and gamma) is modelled in
 `opendmd-render/src/lib.rs`, measured from a close-up photo of the real panel.

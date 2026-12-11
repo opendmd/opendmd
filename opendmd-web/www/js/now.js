@@ -34,7 +34,7 @@ const LOST_MS = 3000;
 
 // "Mega Drive · Consoles · Slide · by pixelkid42": the platform, category
 // and flags by name and the author, each once (no "Arcade · Arcade", no
-// "Kenney · by kenney"; OTHER is no platform); "Formula" for one, nothing
+// "Homebrew · by homebrew"; OTHER is no platform); "Formula" for one, nothing
 // for a title card.
 let tagsAsked = false;
 const squash = (t) => t.toLowerCase().replace(/[^a-z0-9]/g, '');

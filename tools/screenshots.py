@@ -18,12 +18,12 @@ plays), settings-look.png (Settings › Panel) and settings-schedule.png
 sunset to sunrise); and at 2x, phone-now.png (390x700) and
 phone-library.png (390x844).
 
-The card is tools/demo-card.py's: Formulas recorded as GIFs and the CC0
-Kenney sprites, nothing from the DMDoS pack. On top of it, on a throwaway
+The card is tools/demo-card.py's: Formulas recorded as GIFs and OpenDMD's
+own GIFs (art/), nothing from the DMDoS pack. On top of it, on a throwaway
 overlay, go a few more of OpenDMD's own Formulas (opendmd-web/formulas/)
 as the card's Formulas, in the playlists beside the GIFs; a folder of
-GIFs recorded from our Formulas, which is what Now's panel and the
-Library show (Now mirrors GIFs: a Formula shows its name there); and a
+GIFs recorded from our Formulas, for Now's panel on the phone
+(Now mirrors GIFs: a Formula shows its name there); and a
 recording of Rift patrol filed as a Mega Drive game's GIF, which Follow
 plays while the fake RePlayOS runs "Rift Patrol" (a made-up game: nothing
 in a shot is anyone else's art).
@@ -60,9 +60,9 @@ from PIL import Image
 from playwright.sync_api import Page, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-KENNEY_WALK = "/gifs/Kenney/OTHER_Pixel_Platformer_Walk_01_kenney.gif"
-KENNEY_PAN = "/gifs/Kenney/OTHER_Pixel_Platformer_Pan_01_kenney.gif"
-KENNEY_SCROLL = "/gifs/Kenney/OTHER_Pixel_Platformer_Scroll_01_kenney.gif"
+# OpenDMD's own GIFs (art/), in the demo card's folder for them.
+ORIGINALS = "Originals"
+ARCADE_CAT, LIGHTHOUSE, WHALE, PINBALL = (f"/gifs/{ORIGINALS}/{n}.gif" for n in ("Arcade_Cat", "Lighthouse", "Whale_and_Calf", "Pinball"))
 PHONE = {"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True}
 LAPTOP = {"viewport": {"width": 1280, "height": 800}}
 
@@ -254,8 +254,8 @@ def clip(page: Page, out: Path, name: str, parts: str, pad: int = 12) -> None:
 FORMULAS = ROOT / "opendmd-web/formulas"
 # Our own cast. Now's panel mirrors GIFs (a Formula in a playlist shows its
 # name there, and only the display draws it), so what plays in the shots
-# are GIFs recorded from our Formulas, as the demo card's Demoscene folder
-# is: a folder of them made here, on the overlay (ANIMATIONS: file stems in
+# are our own GIFs (art/) and GIFs recorded from our Formulas, as the demo
+# card's Demoscene folder is: a folder of them made here, on the overlay (ANIMATIONS: file stems in
 # opendmd-web/formulas/). The card has Formulas in its playlists too:
 # bundled ones by name, and a few of its own (their files, copied to the
 # overlay's /formulas/).
@@ -269,7 +269,7 @@ def gif_of(stem: str) -> str:
 
 
 PHONE_NOW = gif_of("neon-city")
-NOW = gif_of("endless-road")
+NOW = ARCADE_CAT
 # Follow: the game on the fake box, and the GIF of it (a recording of Rift
 # patrol, filed under the console as a GIF made for that game would be).
 FOLLOW_GIF = "/gifs/Games/MD_Rift_Patrol_01.gif"
@@ -310,7 +310,7 @@ def record(sim: Path, card: Path, stem: str, out: Path, frames: int = 75, at: in
 def own_cast(card: Path, overlay: Path, sim: Path) -> dict:
     """Who plays what in the shots: recordings of our own Formulas
     (ANIMATIONS, and the card's Demoscene folder), Formulas themselves and
-    the sprites. All files mixes them, and a Favourites playlist plays."""
+    our own GIFs. All files mixes them, and a Favourites playlist plays."""
     (overlay / "formulas").mkdir(exist_ok=True)
     for stem in CARD_FORMULAS:
         shutil.copyfile(FORMULAS / f"{stem}.psi", overlay / "formulas" / f"{stem}.psi")
@@ -318,15 +318,14 @@ def own_cast(card: Path, overlay: Path, sim: Path) -> dict:
         record(sim, card, stem, overlay / gif_of(stem).lstrip("/"))
     record(sim, card, "rift-patrol", overlay / FOLLOW_GIF.lstrip("/"))
     g = {stem: gif_of(stem) for stem in ANIMATIONS}
-    files = ["@formula:starfield", PHONE_NOW, KENNEY_WALK, NOW, g["plasma"], KENNEY_PAN, FOLLOW_GIF, "/formulas/plasma.psi",
-             g["fire"], "@formula:time-gate", KENNEY_SCROLL, "/formulas/wormhole-run.psi", g["tunnel"], "/formulas/fire.psi",
+    files = ["@formula:starfield", PHONE_NOW, g["endless-road"], NOW, g["plasma"], LIGHTHOUSE, FOLLOW_GIF, "/formulas/plasma.psi",
+             g["fire"], "@formula:time-gate", WHALE, "/formulas/wormhole-run.psi", g["tunnel"], "/formulas/fire.psi",
              g["copper-bars"], g["wormhole-run"], g["starfield"]]
     (overlay / "filelist.txt").write_text("\n".join(files) + "\n")
     (overlay / "sets").mkdir(exist_ok=True)
-    # (The walk's GIF opens on black and wipes in: its thumbnail is a sliver; the pan's is the scene.)
-    (overlay / "sets/Favourites.txt").write_text("\n".join([NOW, PHONE_NOW, "@formula:starfield", FOLLOW_GIF, KENNEY_PAN, "/formulas/fire.psi", g["plasma"], g["tunnel"]]) + "\n")
-    return {"phone_now": PHONE_NOW, "now": NOW, "set": "Favourites", "folder": FOLDER,
-            "ticks": [g["endless-road"], g["fire"]], "follow": FOLLOW_GIF, "game": [FOLLOW_GAME],
+    (overlay / "sets/Favourites.txt").write_text("\n".join([NOW, PHONE_NOW, "@formula:starfield", FOLLOW_GIF, LIGHTHOUSE, "/formulas/fire.psi", WHALE, g["tunnel"]]) + "\n")
+    return {"phone_now": PHONE_NOW, "now": NOW, "set": "Favourites", "folder": ORIGINALS,
+            "ticks": [ARCADE_CAT, LIGHTHOUSE], "follow": FOLLOW_GIF, "game": [FOLLOW_GAME],
             "plays": {"phone-now.png": "neon-city.psi", "now-follow.png": "rift-patrol.psi"},
             "recorded": {"phone-now.png": PHONE_NOW, "now-follow.png": FOLLOW_GIF}}
 
@@ -345,6 +344,17 @@ def panel_at(page: Page, parts: str | None, pad: int = 12) -> list[float]:
         }}
         return [(p.left - x) / w, (p.top - y) / h, p.width / w, p.height / h].map(v => Math.round(v * 1e5) / 1e3);
     }}""", pad)
+
+
+def sea_picture() -> Image.Image:
+    """A picture twice the panel's height: the lighthouse's first frame, and
+    the whale and her calf under it (the calf ahead), each pixel 6 x 6."""
+    out = Image.new("RGB", (128, 64))
+    for y, name, frame in ((0, "Lighthouse", 0), (32, "Whale_and_Calf", 192)):
+        im = Image.open(ROOT / f"art/{name}.gif")
+        im.seek(frame)
+        out.paste(im.convert("RGB"), (0, y))
+    return out.resize((128 * 6, 64 * 6), Image.Resampling.NEAREST)
 
 
 def led_scale(page: Page) -> int:
@@ -371,7 +381,7 @@ def frame_shown(png: Path, at: list[float], gif: Path) -> int:
 
 def game_art(art: Path) -> list[str]:
     """tools/game-art.py's GIFs (card paths), in its order, or [] (none made:
-    the Kenney sprites play every part)."""
+    our own GIFs play every part)."""
     try:
         files = json.loads((art / "done.json").read_text())["files"]
     except (OSError, ValueError, KeyError):
@@ -382,7 +392,7 @@ def game_art(art: Path) -> list[str]:
 def cast(games: list[str], overlay: Path, art: Path) -> dict:
     """Who plays what in the shots with the game title GIFs (--game-art):
     they go on the throwaway overlay (never the card, never committed), All
-    files is them and the sprites, and a Favourites playlist plays."""
+    files is them and a few of our own GIFs, and a Favourites playlist plays."""
     by = {Path(g).name.split("_01")[0]: g for g in games}
     want = ("MD_Sonic_the_Hedgehog_3", "ARCADE_Street_Fighter_II", "SNES_Super_Mario_World", "MD_Streets_of_Rage_2", "NES_Super_Mario_Bros._3")
     if not all(k in by for k in want):
@@ -393,7 +403,7 @@ def cast(games: list[str], overlay: Path, art: Path) -> dict:
         shutil.copyfile(art / "gifs" / g.removeprefix("/gifs/"), dst)
     first = [by[k] for k in want[:3]]
     rest = [g for g in games if g not in first]
-    (overlay / "filelist.txt").write_text("\n".join(first + rest + [KENNEY_WALK, KENNEY_PAN, KENNEY_SCROLL]) + "\n")
+    (overlay / "filelist.txt").write_text("\n".join(first + rest + [ARCADE_CAT, LIGHTHOUSE, WHALE]) + "\n")
     fav = [g for g in games if g not in (by["MD_Streets_of_Rage_2"], by["NES_Super_Mario_Bros._3"])]
     (overlay / "sets").mkdir(exist_ok=True)
     (overlay / "sets/Favourites.txt").write_text("\n".join(fav) + "\n")
@@ -413,7 +423,7 @@ def main() -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     overlay = Path(tempfile.mkdtemp(prefix="opendmd-shots-"))
     # A Christmas list beside the card's own (the schedule offers its rule).
-    (overlay / "filelist.xmas").write_text("\n".join((KENNEY_WALK, KENNEY_PAN, KENNEY_SCROLL)) + "\n")
+    (overlay / "filelist.xmas").write_text("\n".join((LIGHTHOUSE, WHALE, PINBALL)) + "\n")
     c = cast(game_art(a.game_art), overlay, a.game_art) if a.game_art else own_cast(a.card, overlay, a.sim)
     print(f"  {'game title screens' if a.game_art else 'our own Formulas'} on the card")
     panels = {}
@@ -503,14 +513,15 @@ def main() -> int:
             clip(big, a.out, "settings-schedule.png", "[document.querySelector('#sc')]")
             big.context.close()
             call(base, "PUT", "/api/schedule", {"rules": [], "night": None})
-            # Add GIFs fitting a picture: a Kenney scene (CC0; the art
-            # pipeline's 3x test picture, the top 768x426 of it), the 3x
-            # undone, the frame where the art module puts it; the sheet over the Library.
+            # Add GIFs fitting a picture: two of our own GIFs' frames, one
+            # over the other, enlarged 6x as a picture from the web often is;
+            # the 6x undone, the frame where the art module puts it; the
+            # sheet over the Library.
             go(page, "library")
             page.wait_for_selector("#lib-list", timeout=20000)
             with tempfile.TemporaryDirectory() as tmp:
-                f = Path(tmp) / "Pixel_Platformer.png"
-                Image.open(ROOT / "opendmd-web/experiments/art/process/out/a_source_windows.png").convert("RGB").crop((0, 0, 768, 426)).save(f)
+                f = Path(tmp) / "Night_Sea.png"
+                sea_picture().save(f)
                 page.set_input_files("#lib-add-files", str(f))
                 page.wait_for_function("document.querySelector('#fit')?.dataset.state === 'ready'", timeout=30000)
             wait_lit(page, "#fit-panel")
