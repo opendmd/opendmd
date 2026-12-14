@@ -498,6 +498,9 @@ impl Panel {
             self.repaint |= self.glow.level() != GlowLevel::Off;
         }
         if canvas.dirty().is_clean() && !self.glow.is_decaying() {
+            // (Nothing written, nothing waited: a streamed look's frame
+            // went up in its own call.)
+            self.last_wait_us = 0;
             return 0;
         }
         // Glow takes its copy only with the heap to spare (and keeps it
@@ -582,6 +585,7 @@ impl Panel {
         Stream {
             panel: self,
             budget,
+            start: now_us(),
             pacer: None,
             last: 0,
             judge: Judge::new(row_us),
@@ -1147,6 +1151,8 @@ fn write_pair_tinted(bytes: &[u8], p: usize, look: Look) -> u32 {
 pub struct Stream<'a> {
     panel: &'a mut Panel,
     budget: Budget,
+    /// When the frame began (µs clock): the budget counts from here.
+    start: u32,
     pacer: Option<Pacer>,
     /// The frame's last pair (its wait may spin longer).
     last: usize,
@@ -1176,14 +1182,25 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         self.pacer = None;
         self.last = 31usize.saturating_sub((pairs & 0xFFFF).leading_zeros() as usize);
         if sync.row_us > 0 && sync.on && self.budget.sync {
-            let fit = opendmd_core::scan::blit_fit_us(self.budget.fit_us(), false, sync.row_us);
-            let write_us = Pacing::new(sync.row_us).blit_write_us(tinted) + pair_us;
-            self.pacer = read_scan()
-                .filter(|_| fit > 0)
-                .and_then(|now| Pacer::plan(sync.row_us, now, pairs, write_us, SYNC_MARGIN_US, fit))
-                .map(|(p, _)| p);
-            if self.pacer.is_none() {
-                counters::GAVE_UP.fetch_add(1, Relaxed);
+            // What is left of the budget once the frame's drawing is
+            // counted too (its steps so far, its pairs to come): the
+            // waits must still leave the next frame on time.
+            let drawing = now_us().wrapping_sub(self.start) + pairs.count_ones() * pair_us;
+            let fit = opendmd_core::scan::blit_fit_us(self.budget.fit_us(), false, sync.row_us)
+                .saturating_sub(drawing);
+            // A pair's write as a raced pair's (the stream writes a pair
+            // as the racer does), and its drawing.
+            let write_us = Pacing::new(sync.row_us).race_write_us(tinted) + pair_us;
+            // (No reading of the scan: written at once, as a blit then is,
+            // and not counted as given up.)
+            if let Some(now) = read_scan() {
+                self.pacer = (fit > 0)
+                    .then(|| Pacer::plan(sync.row_us, now, pairs, write_us, SYNC_MARGIN_US, fit))
+                    .flatten()
+                    .map(|(p, _)| p);
+                if self.pacer.is_none() {
+                    counters::GAVE_UP.fetch_add(1, Relaxed);
+                }
             }
         }
         self.judge = self.pacer.map_or(Judge::new(sync.row_us), |p| Judge::with_clock(p.clock()));
@@ -1226,16 +1243,32 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
 /// asked, tinted for a look. The pixels pushed.
 #[cfg_attr(not(feature = "psi"), allow(dead_code))]
 fn write_pair_rows(bytes: &[u8], p: usize, top: bool, bottom: bool, look: Look) -> u32 {
+    if look != Look::Colour {
+        return write_pair_rows_tinted(bytes, p, top, bottom, look);
+    }
+    write_rows_of(bytes, p, top, bottom)
+}
+
+/// [`write_pair_rows`] for a tinted look: both rows tinted first (their
+/// staging rows only here, off the untinted path).
+#[inline(never)]
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+fn write_pair_rows_tinted(bytes: &[u8], p: usize, top: bool, bottom: bool, look: Look) -> u32 {
+    let (a, b) = bytes.split_at(WIDTH * 3);
+    let mut t = [0u8; 2 * WIDTH * 3];
+    let (ta, tb) = t.split_at_mut(WIDTH * 3);
+    let (ta, tb): (&mut Row, &mut Row) = (ta.try_into().unwrap(), tb.try_into().unwrap());
+    tint_into(ta, a, 0, WIDTH, look);
+    tint_into(tb, b, 0, WIDTH, look);
+    write_rows_of(&t, p, top, bottom)
+}
+
+/// The pair's two rows (`bytes`, ready to go) written: both at once, or
+/// each asked whole. The pixels pushed.
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+fn write_rows_of(bytes: &[u8], p: usize, top: bool, bottom: bool) -> u32 {
     const HALF: usize = HEIGHT / 2;
     let (a, b) = bytes.split_at(WIDTH * 3);
-    let (mut ta, mut tb): (Row, Row) = ([0; WIDTH * 3], [0; WIDTH * 3]);
-    let (a, b) = if look == Look::Colour {
-        (a, b)
-    } else {
-        tint_into(&mut ta, a, 0, WIDTH, look);
-        tint_into(&mut tb, b, 0, WIDTH, look);
-        (&ta[..], &tb[..])
-    };
     if top && bottom {
         // SAFETY: two full rows (WIDTH * 3 bytes each), p < HEIGHT / 2;
         // read only.
