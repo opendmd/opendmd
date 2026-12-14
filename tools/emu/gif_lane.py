@@ -133,7 +133,11 @@ def run(a, sim, rom, fail_rx) -> int:
             bad("play", f"no `has its own Formula` line (does not build: {[x[1].group(0) for x in emu.find(NOT_BUILT, m)]})")
         else:
             g = own[0][1]
-            ok("play", f"formula_look.source gif, held {fl(st)['held']} B; `{g.group(0)}`")
+            # Streamed to the panel (no glow): no picture of its own, so a
+            # painting Formula holds well under the 25 KB it held with one.
+            if fl(st)["held"] >= 20_000:
+                bad("play", f"held {fl(st)['held']} B: not streamed (a picture of its own)")
+            ok("play", f"formula_look.source gif, held {fl(st)['held']} B (streamed); `{g.group(0)}`")
         reads, dropped = 0, []
         start = time.time()
         while time.time() - start < POLL_FOR_S:
