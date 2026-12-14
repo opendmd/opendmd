@@ -5,7 +5,9 @@
 // the web is the website's). See "The Library's layout" in CLAUDE.md. The user's tags
 // (js/tags.js; the built-in one, Favourite, a heart) show on the rows and
 // in Details, and Select's More ▾ favourites, tags, moves, renames or
-// deletes many GIFs at once (js/tags.js, js/refs.js).
+// deletes many GIFs at once (js/tags.js, js/refs.js). A GIF with a
+// Formula of its own (js/gifpsi.js) has a mark, plays with it in Details,
+// and its More menu adds, edits or removes it.
 
 import { app, platName } from './state.js';
 import { Overrides, glyphs, menu, moreButton, actions, popup, closeMenu } from './overrides.js';
@@ -74,6 +76,11 @@ export async function mount(el) {
   const tagsMod = () => import('./tags.js').then(async (m) => { await m.tags(); tg = m; return m; });
   on('tags', () => { tree.refresh(); favs(); });
 
+  // GIFs' own Formulas (js/gifpsi.js): which have one, listed once a session.
+  let G = null;
+  import('./gifpsi.js').then((m) => { G = m; return m.load(); }).then(() => tree.refresh(), () => {});
+  on('gifpsi', () => { tree.refresh(); if (current) fxSay(current.path); });
+
   const ov = new Overrides();
   ov.onChange = () => tree.refresh();
 
@@ -89,7 +96,7 @@ export async function mount(el) {
     onError: (m) => toast(m, 'bad'),
     extra(it) {
       const u = tg && app.tags.get(it.path);
-      return [glyphs(ov.get(it.path)), tg && tg.bits(u), platName(it.e.platform) && h('span.tag', { title: it.e.platform }, platName(it.e.platform)), moreButton(ov, it.path)];
+      return [G?.has(it.path) && G.mark(), glyphs(ov.get(it.path)), tg && tg.bits(u), platName(it.e.platform) && h('span.tag', { title: it.e.platform }, platName(it.e.platform)), moreButton(ov, it.path)];
     },
     onUpdate: counted,
   });
@@ -104,6 +111,8 @@ export async function mount(el) {
   const moreBtn = h('button.more', { id: 'lib-d-more', 'aria-label': 'More', 'aria-haspopup': 'menu', onclick: (e) => detailMenu(e.currentTarget) }, '…');
   const smoothBox = app.device && h('div', { id: 'lib-smooth', hidden: true });
   const tagBox = h('div', { id: 'lib-d-tags' });
+  // "Has its own Formula: Forge sparks" (its `name`, when it has one), for a GIF with one.
+  const fxName = h('span'), fxBox = h('div.cap', { id: 'lib-d-fx', hidden: true }, 'Has its own Formula', fxName);
   const gifOnly = [meta, moreBtn];
   // Details: the title, then its actions in one row (Play now, the heart,
   // Add to playlist), then its tags.
@@ -111,7 +120,7 @@ export async function mount(el) {
   const body = h('div', { id: 'lib-d-body', hidden: true },
     h('div.dhead', h('div.grow', dTitle, meta), moreBtn),
     h('div.row.acts', sendBtn, heartBox, plBtn),
-    tagBox, smoothBox);
+    fxBox, tagBox, smoothBox);
   const side = h('div.side', { id: 'lib-side' },
     h('div.card', { id: 'lib-detail' },
       h('button.sm.close', { id: 'lib-d-close', 'aria-label': 'Close', onclick: () => side.classList.remove('open') }, '✕'),
@@ -168,7 +177,17 @@ export async function mount(el) {
   // (In plain words: the player's own error names the file's path.)
   const NO = 'Preview not available for this GIF', pv = new PanelPreview(canvas, { onError: () => { cap.textContent = NO; } });
 
+  // Its Formula drawn over the preview, in step (js/gifpsi.js `over`); stop().
+  let unover = null;
+  async function fxSay(p) {
+    fxBox.hidden = !G?.has(p);
+    if (fxBox.hidden) return;
+    const t = await G.read(p).catch(() => null);
+    if (current?.path === p) fxName.replaceChildren(...(G.nameIn(t) ? [': ', h('b', G.nameIn(t))] : []));
+  }
   async function preview(it) {
+    unover?.();
+    unover = null;
     current = it;
     tree.cur = it.path;
     it.pick?.();
@@ -188,6 +207,7 @@ export async function mount(el) {
     if (sendBtn) { sendBtn.disabled = false; sendBtn.dataset.path = it.path; }
     cap.textContent = 'Loading…';
     delete cap.dataset.shown;
+    fxSay(it.path);
     if (smoothBox) Object.assign(smoothBox, { hidden: true }).dataset.state = 'analysing';
     let bytes;
     try {
@@ -195,6 +215,7 @@ export async function mount(el) {
         if (it.pick) pv.syncTo(0, performance.now());
         cap.textContent = '';
         cap.dataset.shown = it.name;
+        if (G?.has(it.path)) G.over(pv, it.path, bytes).then((s) => { if (current === it && pv.path === it.path) unover = s; else s?.(); }, () => {});
         if (gif) checkThumb(it.path, bytes);
         if (smoothBox && gif) import('./smooth.js').then((m) => m.detail(smoothBox, it, bytes, pv, cap)).catch(() => {});
       }
@@ -202,11 +223,20 @@ export async function mount(el) {
   }
 
   function detailMenu(btn) {
+    const p = current.path, fx = G?.has(p);
     actions(btn, 'lib-d-menu', [
       app.device && ['lib-d-edit', 'Edit details…', edit],
-      // (To change the GIF itself: download it and open it in the website's Studio.)
-      app.device && ['lib-d-dl', 'Download GIF', () => h('a', { href: enc(current.path), download: base(current.path) }).click()],
+      // (To change the GIF itself: download it and open it in the website's Studio. With its Formula: in it.)
+      app.device && ['lib-d-dl', fx ? 'Download GIF with its Formula' : 'Download GIF', () => (fx ? G.download(p).catch((e) => toast(`Couldn’t download it: ${e.message}`, 'bad')) : h('a', { href: enc(p), download: base(p) }).click())],
+      app.device && G && (fx ? ['lib-d-fx-edit', 'Edit its Formula', () => fxEdit(p), '.sep'] : ['lib-d-fx-add', 'Add a Formula…', () => G.pick(btn, p, () => fxEdit(p, true), () => preview(current)), '.sep']),
+      app.device && fx && ['lib-d-fx-del', 'Remove its Formula', () => fxRemove(p)],
       app.device && ['lib-d-del', 'Delete…', remove, '.danger']], label(current.e));
+  }
+  // Into the Formulas editor on this GIF (`fresh`: a new one, from the starter).
+  function fxEdit(path, fresh) { app.psiGif = { path, fresh }; app.go('formulas/edit'); }
+  async function fxRemove(p) {
+    if (!confirm(`Remove the Formula of “${label(current.e)}”? The GIF stays as it is.`)) return;
+    try { await G.remove(p); toast('Its Formula is removed: the GIF plays as it is', 'ok'); if (current?.path === p) preview(current); } catch (e) { toast(`Couldn’t remove it: ${e.message || e}`, 'bad'); }
   }
 
   function toggle(path, onOff) {
@@ -257,6 +287,7 @@ export async function mount(el) {
       tree.cur = '';
       body.hidden = true;
       closeSheet();
+      unover?.();
       pv.clear();
       cap.textContent = 'Pick a GIF to see it here';
     }
@@ -331,6 +362,7 @@ export async function mount(el) {
       tree.cur = '';
       body.hidden = true;
       side.classList.remove('open');
+      unover?.();
       pv.clear();
       cap.textContent = 'Pick a GIF to see it here';
     }
@@ -361,6 +393,12 @@ export async function mount(el) {
   async function addNow(picked, inits = []) {
     const ok = picked.map((f, i) => [f, inits[i]]).filter(([f]) => /\.gif$/i.test(f.name) || f.type.startsWith('image/'));
     if (!ok.length) { toast('Choose GIFs or pictures', 'bad'); return; }
+    // A GIF that comes with its Formula (a Download from a panel): the GIF without it, the Formula beside it.
+    const GM = await import('./gifpsi.js');
+    for (const x of ok) {
+      const u = /\.gif$/i.test(x[0].name) && GM.unwrap(new Uint8Array(await x[0].arrayBuffer()));
+      if (u) x.splice(0, 2, new File([u.gif], x[0].name, { type: 'image/gif' }), { ...x[1], psi: u.src });
+    }
     const fit = await import('./fit.js');
     const got = await fit.fitAll(ok.map((x) => x[0]), ok.map((x) => x[1]));
     if (!got.length) return;
@@ -371,10 +409,14 @@ export async function mount(el) {
     const added = [];
     const warn = (m) => addErr.append(h('div', m));
     for (let i = 0; i < plan.length; i++) {
-      const { file, category, name } = plan[i];
+      const { file, category, name, psi } = plan[i];
       addMsg.textContent = `Adding ${i + 1} of ${plan.length} · ${name}`;
       addBar.style.width = `${(100 * i) / plan.length}%`;
-      try { added.push(await addOne(category, name, new Uint8Array(await file.arrayBuffer()), warn)); } catch (e) { warn(`${name}: ${e.message || e}`); }
+      try {
+        const p = await addOne(category, name, new Uint8Array(await file.arrayBuffer()), warn);
+        added.push(p);
+        if (psi) await GM.write(p, psi).catch((e) => warn(`${name}: added, but its Formula couldn’t be (${e.message || e})`));
+      } catch (e) { warn(`${name}: ${e.message || e}`); }
     }
     addBar.style.width = '100%';
     const where = [...new Set(plan.map((p) => niceName(p.category)))].join(', ');
@@ -396,13 +438,14 @@ export async function mount(el) {
   }
   async function remove() {
     const from = current.path;
-    if (!(await (await import('./details.js')).removeGif(from, label(current.e)))) return;
+    if (!(await (await import('./details.js')).removeGif(from, label(current.e), G?.has(from)))) return;
     forgetThumb(from);
     forgetDir(from.split('/')[2]);
     current = null;
     tree.cur = '';
     body.hidden = true;
     side.classList.remove('open');
+    unover?.();
     pv.clear();
     cap.textContent = 'Pick a GIF to see it here';
     await ov.load(ov.path);

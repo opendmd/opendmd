@@ -150,7 +150,8 @@ async function dialog({ title, intro, files, inits, ok, opts, keep, batch }) {
   }
   const items = inits.map((init, i) => row(init, i, files?.[i]));
   if (folder) fillCats(folder, inits[0]?.category);
-  const okBtn = h('button.pri', { id: 'dl-ok', disabled: true, onclick: () => done(items.map((it) => it.out)) }, ok);
+  // (A GIF that came with its Formula keeps it if its box is ticked.)
+  const okBtn = h('button.pri', { id: 'dl-ok', disabled: true, onclick: () => done(items.map((it) => it.out && { ...it.out, psi: it.fx?.checked ? it.init.psi : null })) }, ok);
   const el = h('div.dlg', { id: 'dl', role: 'dialog', 'aria-modal': 'true' },
     h('div.card', h('h2', title), h('p.muted', intro),
       batch && h('div.form.dl-top', h('label.stack', 'Folder', folder), allPlat && h('label.stack', 'Platform', allPlat)),
@@ -196,12 +197,16 @@ async function dialog({ title, intro, files, inits, ok, opts, keep, batch }) {
     const plat = h('label.stack', 'Platform', platform), by = h('label.stack', 'Author', author);
     // Details: what a GIF rarely needs, and the name it gets on the card.
     const more = h('details.dl-more', h('summary', 'Details'), h('div.form', many && plat, batch && by), file && h('div.cap.mono', file.name), name);
+    // A GIF that came with a Formula of its own (a Download from a panel): kept with it, unless unticked.
+    const fx = init.psi != null && h('input', { type: 'checkbox', className: 'dl-fx', checked: true });
     const it = {
+      fx,
       title, platform, category, author, init, file, out: null, more,
       el: h('div.dl-item', { 'data-i': i },
         img,
         h('div',
           h('div.form', h('label.stack', 'Title', title), !many && plat, !batch && h('label.stack', 'Folder', category), !batch && by),
+          fx && h('label.cap', fx, ' Comes with a Formula: ', h('b', /^\s*name\s+"([^"\n]*)"/m.exec(init.psi)?.[1] || 'its own')),
           err, more)),
       name, err,
     };
@@ -317,8 +322,9 @@ export async function renameGif(from, to) {
   if (r.tidy) tidyFailed(r, 'Renamed');
 }
 
-export async function removeGif(path, name) {
-  if (busy() || !confirm(`Delete “${name}” from the card? It is taken out of every playlist too. This can’t be undone.`)) return false;
+// (`fx`: it has a Formula of its own, which goes with it.)
+export async function removeGif(path, name, fx) {
+  if (busy() || !confirm(`Delete “${name}” from the card?${fx ? ' Its Formula goes with it.' : ''} It is taken out of every playlist too. This can’t be undone.`)) return false;
   const r = await (await refs()).relink([{ from: path, to: null }]);
   if (r.failed) { toast(`Couldn’t delete “${name}”: ${r.failed.error.message}`, 'bad'); return false; }
   if (r.tidy) tidyFailed(r, 'Deleted'); else toast(`Deleted “${name}”`, 'ok');
