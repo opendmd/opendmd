@@ -1594,7 +1594,7 @@ async function gifEdit({ path, fresh }) {
   // (A new one is a draft not saved yet: Continue editing has it.)
   f.base = src === G.cached(path) ? sig(f) : '';
   const d = unsaved(), go = () => { B.draft = f; B.ed.open(f); scrollTo(0, 0); };
-  if (d && sig(d) !== sig(f) && d.gif !== path) ask(`Open “${t}”’s Formula? “${d.name || 'Untitled formula'}” isn’t saved yet and will be replaced.`, ['Open it', go], ['Keep mine', () => { B.ed.open(B.draft = d); }]);
+  if (d && sig(d) !== sig(f) && d.gif !== path) ask(`Open “${t}”’s Formula? “${d.name || (d.gif ? G.title(d.gif) + '’s Formula' : 'Untitled formula')}” isn’t saved yet and will be replaced.`, ['Open it', go], ['Keep mine', () => { B.ed.open(B.draft = d); }]);
   else if (d?.gif === path) { B.draft = d; B.ed.open(d); } else go();
 }
 function close(nav) {
