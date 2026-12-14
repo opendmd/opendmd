@@ -565,6 +565,31 @@ impl Panel {
         self.last_wait_us
     }
 
+    /// Whether a formula look may stream its rows here a pair at a time
+    /// (`FormulaLook::set_stream`, [`Panel::stream`]) and hold no picture
+    /// of its own: single-buffered (a double-buffered back buffer is two
+    /// frames old) and no glow (it fades towards a whole picture).
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))]
+    pub fn streams(&self) -> bool {
+        !self.cfg.double_buffer && self.glow.level() == GlowLevel::Off
+    }
+
+    /// A formula look's frame streamed here ([`Stream`]): paced to the
+    /// scan within `budget` as [`Panel::blit_within`] paces a blit.
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))]
+    pub fn stream(&mut self, budget: Budget) -> Stream<'_> {
+        let row_us = self.sync.row_us;
+        Stream {
+            panel: self,
+            budget,
+            pacer: None,
+            last: 0,
+            judge: Judge::new(row_us),
+            waited: 0,
+            pushed: 0,
+        }
+    }
+
     /// The tint and the glow (`/api/config` `look`, `glow`). True when what
     /// is on the panel no longer matches: the caller marks the picture
     /// dirty and blits it again (every pixel for a new tint; the fading
@@ -1109,6 +1134,121 @@ fn write_pair_tinted(bytes: &[u8], p: usize, look: Look) -> u32 {
     // SAFETY: as `write_pair`'s.
     unsafe { hub75::hub75_draw_row_pair(a.as_ptr(), b.as_ptr(), p as u16) };
     2 * WIDTH as u32
+}
+
+/// A formula look's frame streamed to the panel (`FormulaLook::apply_to`,
+/// [`Panel::stream`]): each pair written as soon as it is drawn, paced as a
+/// blit's pairs are — the plan made at the first pair for the frame's
+/// pairs, each pair's write allowed its drawing too, so all of them are
+/// first shown by one refresh (no seam) — and counted as a blit
+/// (`scan.blits`, `torn`, waits). Without the scan, or past the budget,
+/// written at once.
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+pub struct Stream<'a> {
+    panel: &'a mut Panel,
+    budget: Budget,
+    pacer: Option<Pacer>,
+    /// The frame's last pair (its wait may spin longer).
+    last: usize,
+    judge: Judge,
+    /// µs waited for the scan this frame, pixels written.
+    waited: u32,
+    pushed: u32,
+}
+
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+impl Stream<'_> {
+    /// The µs this frame waited for the scan.
+    pub fn waited_us(&self) -> u32 {
+        self.waited
+    }
+}
+
+#[cfg(feature = "psi")]
+impl opendmd_core::fx_psi::PairOut for Stream<'_> {
+    fn begin(&mut self, pairs: u32, pair_us: u32) {
+        #[cfg(esp32s3)]
+        {
+            self.waited += crate::s3panel::wait_back();
+        }
+        let sync = &self.panel.sync;
+        let tinted = self.panel.look != Look::Colour;
+        self.pacer = None;
+        self.last = 31usize.saturating_sub((pairs & 0xFFFF).leading_zeros() as usize);
+        if sync.row_us > 0 && sync.on && self.budget.sync {
+            let fit = opendmd_core::scan::blit_fit_us(self.budget.fit_us(), false, sync.row_us);
+            let write_us = Pacing::new(sync.row_us).blit_write_us(tinted) + pair_us;
+            self.pacer = read_scan()
+                .filter(|_| fit > 0)
+                .and_then(|now| Pacer::plan(sync.row_us, now, pairs, write_us, SYNC_MARGIN_US, fit))
+                .map(|(p, _)| p);
+            if self.pacer.is_none() {
+                counters::GAVE_UP.fetch_add(1, Relaxed);
+            }
+        }
+        self.judge = self.pacer.map_or(Judge::new(sync.row_us), |p| Judge::with_clock(p.clock()));
+    }
+
+    fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32 {
+        let w = self.pacer.as_ref().map_or(0, |pacer| pace(pacer, p, p == self.last));
+        let scan = self.panel.sync.row_us > 0;
+        let before = if scan { read_scan() } else { None };
+        self.pushed += write_pair_rows(bytes, p, top, bottom, self.panel.look);
+        if let (Some(before), Some(after)) = (before, scan.then(read_scan).flatten()) {
+            self.judge.pair(p, before, after);
+        }
+        self.waited += w;
+        w
+    }
+
+    fn end(&mut self) {
+        if self.panel.sync.row_us > 0 && (self.judge.refresh().is_some() || self.judge.straddled) {
+            counters::BLITS.fetch_add(1, Relaxed);
+            counters::TORN.fetch_add(u32::from(self.judge.straddled), Relaxed);
+            counters::IN_PAIR.fetch_add(u32::from(self.judge.in_pair), Relaxed);
+            if self.waited > 0 {
+                counters::WAITED.fetch_add(1, Relaxed);
+                counters::WAIT_US.fetch_add(self.waited, Relaxed);
+                counters::WAIT_MAX_US.fetch_max(self.waited, Relaxed);
+            }
+        }
+        // SAFETY: no arguments; a no-op when single-buffered.
+        unsafe { hub75::hub75_flip() };
+        #[cfg(feature = "probe")]
+        crate::state::PIXELS_PUSHED.fetch_add(self.pushed, Relaxed);
+    }
+}
+
+/// A streamed pair's rows ([`Stream`]): `bytes` its top row then its
+/// bottom row (`opendmd_core::psi::PAIR_BYTES`), each written whole if
+/// asked, tinted for a look. The pixels pushed.
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+fn write_pair_rows(bytes: &[u8], p: usize, top: bool, bottom: bool, look: Look) -> u32 {
+    const HALF: usize = HEIGHT / 2;
+    let (a, b) = bytes.split_at(WIDTH * 3);
+    let (mut ta, mut tb): (Row, Row) = ([0; WIDTH * 3], [0; WIDTH * 3]);
+    let (a, b) = if look == Look::Colour {
+        (a, b)
+    } else {
+        tint_into(&mut ta, a, 0, WIDTH, look);
+        tint_into(&mut tb, b, 0, WIDTH, look);
+        (&ta[..], &tb[..])
+    };
+    if top && bottom {
+        // SAFETY: two full rows (WIDTH * 3 bytes each), p < HEIGHT / 2;
+        // read only.
+        unsafe { hub75::hub75_draw_row_pair(a.as_ptr(), b.as_ptr(), p as u16) };
+        return 2 * WIDTH as u32;
+    }
+    let mut n = 0;
+    for (on, row, y) in [(top, a, p), (bottom, b, p + HALF)] {
+        if on {
+            // SAFETY: one full row (WIDTH * 3 bytes), 0 < WIDTH; y < HEIGHT.
+            unsafe { hub75::hub75_draw_span(row.as_ptr(), y as u16, 0, WIDTH as u16) };
+            n += WIDTH as u32;
+        }
+    }
+    n
 }
 
 /// The scan position (µs of scan time into the refresh) and the clock, if

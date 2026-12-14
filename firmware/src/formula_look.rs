@@ -26,8 +26,10 @@
 //! the next.
 //!
 //! **Heap.** The program (2.8-10 KB) is held while a formula is set; its
-//! buffers (the VM's 8.5 KB, its 12 KB picture, and a `draw { }` canvas of
-//! 4 KB, 8 KB if it paints and draws lines: `FormulaLook::buffer_bytes`) are taken by need:
+//! buffers (the VM's 8.5 KB, a `draw { }` canvas of 4 KB, 8 KB if it paints
+//! and draws lines, and with the glow on a 12 KB picture of its own:
+//! `FormulaLook::buffer_bytes`; without the glow its rows are streamed to
+//! the panel a pair at a time, `Panel::streams`) are taken by need:
 //! only with their bytes, the yield line ([`config::GLOW_YIELD_HEAP`]) and
 //! [`config::LOOK_TAKE_MARGIN`] free when it draws (asked again a second
 //! after a refusal, at each file, and between frames once it may). They
@@ -183,9 +185,16 @@ pub fn file_changed(shared: &Mutex<crate::nvs_config::Settings>, card: &str, rem
 }
 
 #[cfg(feature = "psi")]
-pub use with_psi::Looks;
+pub use with_psi::{stream_wait_us, Looks};
 #[cfg(not(feature = "psi"))]
 pub use without::Looks;
+
+/// What the last `Looks::apply` waited for the scan (µs): none without
+/// Formulas.
+#[cfg(not(feature = "psi"))]
+pub fn stream_wait_us() -> u32 {
+    0
+}
 
 /// The `look_formula` value checked before it is saved: `""` (none) or a
 /// formula's path that compiles, lets the GIF show through and fits over
@@ -280,6 +289,15 @@ mod with_psi {
         /// When the setting's formula is built again after a build short
         /// of memory (`fx_psi::look_retry`; `None`: not waiting).
         retry_at: Option<Instant>,
+    }
+
+    /// What the last `Looks::apply` waited for the scan, streaming (µs).
+    static WAITED_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// What the last `Looks::apply` waited for the scan (µs), streaming:
+    /// part of its time, not the look's.
+    pub fn stream_wait_us() -> u32 {
+        WAITED_US.load(Ordering::Relaxed)
     }
 
     impl Looks {
@@ -636,13 +654,40 @@ mod with_psi {
         /// What the panel shows over `display` at `now` (see
         /// `FormulaLook::apply`): its buffers taken first if the heap has
         /// room. `decode_us`: the frame's decoding (not the file's open).
+        /// Where the panel allows it (`Panel::streams`: no glow,
+        /// single-buffered) the look holds no picture of its own: its rows
+        /// go to `panel` a pair at a time as they are drawn, paced within
+        /// `budget`, and `display` comes back clean (the blit after it has
+        /// nothing to do); [`stream_wait_us`](Self::stream_wait_us) is what
+        /// that waited for the scan.
         #[inline(never)]
         pub fn apply<'a>(
             &'a mut self,
             now: Duration,
             display: &'a mut Canvas,
             decode_us: u32,
+            panel: &mut crate::panel::Panel,
+            budget: opendmd_core::scan::Budget,
         ) -> &'a mut Canvas {
+            WAITED_US.store(0, Ordering::Relaxed);
+            let stream = panel.streams();
+            if let Some(l) = self.active() {
+                if l.streams() != stream {
+                    let held = l.is_held();
+                    let kept = l.set_stream(stream, display);
+                    if held {
+                        log::info!(
+                            "formula look: {} ({} B now{})",
+                            if stream { "streamed to the panel, no picture of its own" } else { "a picture of its own again (the glow)" },
+                            l.buffer_bytes(),
+                            if kept { "" } else { "; no room for its picture, given back" }
+                        );
+                    }
+                    if !kept {
+                        self.publish();
+                    }
+                }
+            }
             if self.may_take() {
                 let free = free_heap();
                 let took = self.active().is_some_and(FormulaLook::take);
@@ -666,10 +711,17 @@ mod with_psi {
                 self.publish();
             }
             match self.active() {
+                Some(l) if l.streams() && l.is_held() => {
+                    let mut out = panel.stream(budget);
+                    let shown = l.apply_to(now, display, decode_us, Some(&mut out));
+                    WAITED_US.store(out.waited_us(), Ordering::Relaxed);
+                    shown
+                }
                 Some(l) => l.apply(now, display, decode_us),
                 None => display,
             }
         }
+
 
         /// What the panel shows over `display` now (for the glow): the
         /// look's picture while it is held and drawn, else `display`.
@@ -815,9 +867,12 @@ mod without {
             _: Duration,
             display: &'a mut Canvas,
             _: u32,
+            _: &mut crate::panel::Panel,
+            _: opendmd_core::scan::Budget,
         ) -> &'a mut Canvas {
             display
         }
+
         pub fn shown<'a>(&'a self, display: &'a Canvas) -> &'a Canvas {
             display
         }

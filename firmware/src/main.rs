@@ -2471,7 +2471,7 @@ fn main() -> Result<()> {
             // (Over a formula look already held: its picture, which takes
             // nothing new; never one that would take its buffers now.)
             if formula_look::HELD.load(Ordering::Relaxed) {
-                let pic = looks.apply(epoch.elapsed(), eng.display_mut(&mut canvas), 0);
+                let pic = looks.apply(epoch.elapsed(), eng.display_mut(&mut canvas), 0, &mut panel, Budget::NONE);
                 panel.blit(pic);
             } else {
                 panel.blit(eng.display_mut(&mut canvas));
@@ -2579,8 +2579,14 @@ fn main() -> Result<()> {
                 // transition's steps are not the file's frames: the same
                 // frame count, ignored).
                 looks.frame(&playing, epoch.at(look_start));
-                let pic = looks.apply(epoch.at(look_start), eng.display_mut(&mut canvas), decode_us);
-                tick_us += uclock::since(look_start) + std::mem::take(&mut look_us);
+                // (A look streamed to the panel writes its rows as it draws
+                // them, paced as the blit below would be: the same budget.)
+                let look_budget = Budget::frame(
+                    us(next_frame_at.saturating_sub(tick_now))
+                        .saturating_sub(uclock::span(tick_start, uclock::now_us())),
+                );
+                let pic = looks.apply(epoch.at(look_start), eng.display_mut(&mut canvas), decode_us, &mut panel, look_budget);
+                tick_us += uclock::since(look_start).saturating_sub(formula_look::stream_wait_us()) + std::mem::take(&mut look_us);
                 // With `panel_sync` the blit may wait for the scan, as
                 // long as that leaves the next frame on time (`scan::Budget`).
                 // (A raced Formula frame wrote its pairs in the tick: the
@@ -2832,9 +2838,14 @@ fn main() -> Result<()> {
                     && looks.due(transitioning).is_some_and(|d| d <= at)
                 {
                     let t = uclock::now_us();
-                    let pic = looks.apply(at, eng.display_mut(&mut canvas), 0);
+                    // (Streamed, paced to the scan while that leaves the
+                    // file's next frame on time.)
+                    let budget = eng
+                        .frame_due()
+                        .map_or(Budget::NONE, |d| Budget::frame(us(d.saturating_sub(at))));
+                    let pic = looks.apply(at, eng.display_mut(&mut canvas), 0, &mut panel, budget);
                     panel.blit(pic);
-                    look_us += uclock::since(t);
+                    look_us += uclock::since(t).saturating_sub(formula_look::stream_wait_us());
                 }
                 // (Synchronised, it may wait for the scan as long as that
                 // leaves the next frame on time.)
@@ -3599,7 +3610,8 @@ fn repaint_look(
     };
     shown.dirty_mut().mark_all();
     looks.redraw();
-    panel.blit(looks.apply(now, shown, 0));
+    let pic = looks.apply(now, shown, 0, panel, opendmd_core::scan::Budget::NONE);
+    panel.blit(pic);
 }
 
 /// A path for a log line: a formula's (up to 2 KB) cut to its start.
