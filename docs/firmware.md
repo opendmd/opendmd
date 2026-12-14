@@ -300,6 +300,14 @@ its own. With the glow on it does keep one, 12 KB more: the glow fades
 towards a whole picture. When the network needs that memory, the panel
 gives it back and shows the plain GIF, then takes it again later.
 
+Streamed, a look's frame goes up with each pair of rows whole (rows r
+and r + 16 in the same refresh), so `panel_split`'s half-line smoothing
+does not apply under it. On the S3, double-buffered, the pairs go to the
+back buffer as they are drawn, and the frame is shown at the next flip.
+Turning the glow on while a look is held gives the look back unless
+about 40 KB is free (its 12 KB picture, the 20 KB line and the 8 KB
+margin); it is then taken again by the rules below.
+
 A GIF's own Formula (`/formulas/gifs/<folder>/<name>.psi`, see
 `docs/api.md`) is held the same way and by the same rules. While its GIF
 plays it takes the setting's look's place: the look's program (3-10 KB)
