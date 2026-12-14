@@ -388,6 +388,13 @@ impl Pacer {
         self.clock
     }
 
+    /// The clock (µs, wrapping) by which pair `k`'s write must have ended
+    /// to be shown by the target refresh: the scan reaching its slot in
+    /// it, less the margin. A write ending later lands a refresh late.
+    pub fn due_at(&self, k: usize) -> u32 {
+        self.clock.at(self.clock.slot(self.target, k as u32).saturating_sub(self.margin))
+    }
+
     /// The longest one pair's write may take.
     pub fn write_us(&self) -> u32 {
         self.write_us
