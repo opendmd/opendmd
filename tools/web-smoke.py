@@ -2331,7 +2331,8 @@ def gif_fx_cues(page: Page, frames: list[bytes], size: str = "laptop") -> None:
         check("hit" in hint and "cue" in hint, f"gif fx cues: the hint knows the cue ({hint[:120]!r})")
         page.keyboard.press("Escape")
     # The rig's Formula (opendmd-core/tests/gif-formula/Blacksmith-cues.psi): held just after the blow, its sparks.
-    page.fill("#psi-src", (REPO / "opendmd-core/tests/gif-formula/Blacksmith-cues.psi").read_text())
+    # (Without its name line: a name typed in the text becomes the draft's, and the laptop's Save below is the starter's.)
+    page.fill("#psi-src", re.sub(r'^name .*\n', '', (REPO / "opendmd-core/tests/gif-formula/Blacksmith-cues.psi").read_text()))
     page.wait_for_timeout(400)
     page.locator("#psi-frames button").nth(1).click()
     page.wait_for_selector("#psi-cues [data-cue=strike]", timeout=5000)
