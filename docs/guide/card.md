@@ -70,7 +70,7 @@ card (it plays from then on), and again after an update that needs it. A Formula
 it is skipped where it plays.
 
 A GIF can have a Formula of its own, played over it whenever it comes on
-(see [A GIF's own Formula](formulas.md#a-gifs-own-formula)). It goes in
+(see [A GIF's own Formula](gif-formulas.md)). It goes in
 `formulas/gifs/`, in a folder named as the GIF's: the Formula for
 `gifs/Originals/Blacksmith.gif` is `formulas/gifs/Originals/Blacksmith.psi`.
 Copy its compiled `.psb` there too: the display prepares these only when

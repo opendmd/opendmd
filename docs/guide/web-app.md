@@ -110,6 +110,11 @@ folder and author, and your tags. From there:
   the card](create-art.md#changing-a-gif-already-on-the-card)).
 - **Edit details…** changes its title, platform, folder or author. The
   GIF is renamed on the card and every playlist keeps up.
+- **Add a Formula…** gives the GIF a Formula of its own, drawn over it
+  wherever it plays; then **Edit its Formula** and **Remove its
+  Formula**, and Download becomes **Download GIF with its Formula**, one
+  file with the Formula inside. A GIF with one has a **ƒ** beside its
+  title. See [A GIF's own Formula](gif-formulas.md).
 - **Delete…** removes it from the card and from every playlist, after
   asking first.
 

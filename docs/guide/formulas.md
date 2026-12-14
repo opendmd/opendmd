@@ -69,11 +69,9 @@ The look is read from your saved Formulas, so a change you save reaches the pane
 
 ### A GIF's own Formula
 
-A GIF can have a Formula of its own, written for that one GIF and played over it every time it comes on. A blacksmith hammering at an anvil can throw a fan of sparks at each blow, with the light of his fire flickering across the wall. The Formula knows which of the GIF's frames is on screen and how far into its loop the GIF is, so the sparks fly at the moment the hammer lands, loop after loop. [Drawing over a GIF](../psi-spec.md#drawing-over-a-gif) shows how to write one.
+A GIF can have a Formula of its own, written for that one GIF and played over it every time it comes on. A blacksmith hammering at an anvil can throw a fan of sparks at each blow, with the light of his fire flickering across the wall. The Formula knows which of the GIF's frames is on screen and how far into its loop the GIF is, so the sparks fly at the moment the hammer lands, loop after loop.
 
-It is kept on the card beside the GIF's name: the GIF `gifs/Originals/Blacksmith.gif` has its Formula in `formulas/gifs/Originals/Blacksmith.psi`, with the compiled `Blacksmith.psb` next to it. The GIF itself is not changed. While that GIF plays, its Formula takes the place of the panel's look; the look comes back with the next file. Move, rename or delete the GIF in the app and its Formula goes with it. These Formulas aren't in the Formulas list.
-
-For now the files are put on the card by hand or over the [API](../api.md#a-gifs-own-formula); the app will make and edit them later.
+In the Library, pick the GIF, then **…** › **Add a Formula…**; Formulas lists them under **On a GIF**. While that GIF plays, its Formula takes the place of the panel's look. [A GIF's own Formula](gif-formulas.md) has the whole story: writing one on its GIF, sharing it inside the GIF, and what happens when you rename or delete the GIF.
 
 ## Open on my panel
 

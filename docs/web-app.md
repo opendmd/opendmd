@@ -470,7 +470,34 @@ favourites, the tags, Smooth motion's list for a deleted GIF (the device
 renames a moved one's line itself, with the prepared copy), the smart
 playlists, and a folder left empty goes. A GIF keeps its name where it is
 free; otherwise it takes the next free number, and no two in a batch are
-alike. Edit details and Delete go the same way.
+alike. Edit details and Delete go the same way. The panel's move and
+delete carry a GIF's own Formula and say so (`formula`: moved, none, or
+left when the panel was busy with it, which `js/gifpsi.js` then moves
+itself).
+
+**A GIF's own Formula** (`js/gifpsi.js`, user guide
+[A GIF's own Formula](guide/gif-formulas.md)): the files are
+`/formulas/gifs/<folder>/<name>.psi` and its compiled `.psb`, found from
+the GIF's name (`opendmd_core::layout::gif_formula`); the app lists
+`/formulas/gifs` once a session and writes both files on every save (the
+`.psi`, then the `.psb`; removal takes the `.psb` first). The user sees a
+GIF with a **ƒ** mark (Library, playlist editor), a Details line, and
+More ▾ **Add a Formula…** (Write a new one: the editor on the GIF, from a
+commented starter whose `loop` is the GIF's length; or a copy of a
+see-through Formula, written at once), **Edit its Formula**, **Remove
+its Formula**, and **Download GIF with its Formula**. Formulas lists them
+under **On a GIF** and offers **Put on a GIF…** for a see-through one. The
+editor on a GIF draws it over the GIF's own frames on the GIF's clock
+(`gif.frame`, `gif.t`, `gif.loop` through pkg-psi's `gifAt`, as
+`fx_psi.rs` gives them), with a strip of the frames, and hides what
+doesn't apply (Show on panel, playlists, look, start-up, Submit). The
+Library's and Now's previews draw it with the main module's
+`setOver(rgb, pos)`, `pos` the position of the frame being drawn; Now
+only while the status says `formula_look.source` "gif". The Download is
+the GIF itself with the text in an `OPENDMD1PSI` application extension
+before the first frame (the panel and other players skip it); Add GIFs
+takes it out again and writes the Formula beside the new GIF (ticked in
+the dialog).
 
 ## Favourites and schedules
 
@@ -534,7 +561,8 @@ used; the Library's folder tree with the thumbnails (`js/tree.js`,
 first opens (12.1 KB of 13 and 5.9 KB of 6 on 2026-10-26, which took the JS and CSS
 line from 59.6 to 53.7 KB); Add by filter (`js/plbuild.js`, 4 KB), smart
 playlists (`js/smart.js`, 3 KB), tags and favourites (`js/tags.js`, 6 KB) and
-the references a move rewrites (`js/refs.js`, 4 KB) a line each. Today that is 115.8 KB, 51.3 KB, 110.0 KB, 9.3 KB and 6.3 KB. The game name
+the references a move rewrites (`js/refs.js`, 4 KB) and a GIF's own
+Formula (`js/gifpsi.js`, 5 KB) a line each. Today that is 115.8 KB, 51.3 KB, 110.0 KB, 9.3 KB and 6.3 KB. The game name
 lists (2.4 MB, 527 KB gzipped, one platform fetched at a time) are printed
 without a budget. `make web` writes a `<file>.gz` beside each file, and the
 player sends those in preference.
