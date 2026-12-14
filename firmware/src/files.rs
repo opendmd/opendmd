@@ -654,7 +654,8 @@ pub fn move_formula(from: &str, to: &str) -> &'static str {
     ) else {
         return "none";
     };
-    if fs::metadata(&old).is_err() {
+    // (The list first: most GIFs have none, and the card is not asked.)
+    if !crate::gif_formulas::may_have(from) || fs::metadata(&old).is_err() {
         return "none";
     }
     // (Not while the display writes its compiled file: `card_formulas`.)
@@ -705,6 +706,9 @@ pub fn move_formula(from: &str, to: &str) -> &'static str {
 #[inline(never)]
 pub fn remove_formula(gif: &str) -> &'static str {
     use opendmd_core::layout::{gif_formula, gif_formula_psb};
+    if !crate::gif_formulas::may_have(gif) {
+        return "none";
+    }
     #[cfg(feature = "psi")]
     if let Some(p) = gif_formula(gif) {
         if !crate::card_formulas::wait_not_writing(&format!("{}{p}", crate::config::SD_MOUNT)) {
