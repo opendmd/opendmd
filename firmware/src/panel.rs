@@ -176,6 +176,16 @@ mod counters {
     pub static STREAM_PLANNED_US: AtomicU32 = AtomicU32::new(0);
     pub static STREAM_PAIR_US: AtomicU32 = AtomicU32::new(0);
     pub static STREAM_PAIR_MAX_US: AtomicU32 = AtomicU32::new(0);
+    /// Of the late pairs: the frame's first pair; the latest (µs past its
+    /// deadline). The refresh each paced frame was planned for (0: the
+    /// current, 1: the next, 2: the one after). Frames, torn and late
+    /// pairs of frames of every row (`whole`) and of the rows changed
+    /// under the look between its frames (`part`).
+    pub static STREAM_LATE_FIRST: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_LATE_MAX_US: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_TARGETS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+    pub static STREAM_WHOLE: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+    pub static STREAM_PART: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 }
 
 /// The panel's refresh as measured off its scan at start-up (the shim's
@@ -207,7 +217,7 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
         return "null".into();
     }
     format!(
-        r#"{{"row_us":{row_us},"sync":{},"blits":{},"torn":{},"in_pair":{},"waited":{},"wait_us":{},"wait_max_us":{},"gave_up":{},"split_on":{},"split":{},"split_ok":{},"unsplit":{},"spin_us":{},"retimed":{},"beam":{},"stream":{{"frames":{},"torn":{},"late_pairs":{},"gave_up":{},"planned_pair_us":{},"pair_us":{},"pair_max_us":{}}}}}"#,
+        r#"{{"row_us":{row_us},"sync":{},"blits":{},"torn":{},"in_pair":{},"waited":{},"wait_us":{},"wait_max_us":{},"gave_up":{},"split_on":{},"split":{},"split_ok":{},"unsplit":{},"spin_us":{},"retimed":{},"beam":{},"stream":{{"frames":{},"torn":{},"late_pairs":{},"gave_up":{},"planned_pair_us":{},"pair_us":{},"pair_max_us":{},"late_first":{},"late_max_us":{},"targets":[{},{},{}],"whole":[{},{},{}],"part":[{},{},{}]}}}}"#,
         SYNC_ON.load(Relaxed) != 0,
         BLITS.load(Relaxed),
         TORN.load(Relaxed),
@@ -230,6 +240,17 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
         STREAM_PLANNED_US.load(Relaxed),
         STREAM_PAIR_US.load(Relaxed),
         STREAM_PAIR_MAX_US.load(Relaxed),
+        STREAM_LATE_FIRST.load(Relaxed),
+        STREAM_LATE_MAX_US.load(Relaxed),
+        STREAM_TARGETS[0].load(Relaxed),
+        STREAM_TARGETS[1].load(Relaxed),
+        STREAM_TARGETS[2].load(Relaxed),
+        STREAM_WHOLE[0].load(Relaxed),
+        STREAM_WHOLE[1].load(Relaxed),
+        STREAM_WHOLE[2].load(Relaxed),
+        STREAM_PART[0].load(Relaxed),
+        STREAM_PART[1].load(Relaxed),
+        STREAM_PART[2].load(Relaxed),
     )
 }
 
@@ -615,6 +636,9 @@ impl Panel {
             cost_us: 0,
             costed: 0,
             late: 0,
+            first: 0,
+            whole: true,
+            late_max: 0,
             pacer: None,
             last: 0,
             judge: Judge::new(row_us),
@@ -1196,6 +1220,11 @@ pub struct Stream<'a> {
     cost_us: u32,
     costed: u32,
     late: u32,
+    /// The frame's first pair, whether it is of every row, its latest
+    /// pair's lateness (µs).
+    first: usize,
+    whole: bool,
+    late_max: u32,
 }
 
 #[cfg_attr(not(feature = "psi"), allow(dead_code))]
@@ -1208,7 +1237,7 @@ impl Stream<'_> {
 
 #[cfg(feature = "psi")]
 impl opendmd_core::fx_psi::PairOut for Stream<'_> {
-    fn begin(&mut self, pairs: u32, pair_us: u32) {
+    fn begin(&mut self, pairs: u32, pair_us: u32, whole: bool) {
         #[cfg(esp32s3)]
         {
             self.waited += crate::s3panel::wait_back();
@@ -1217,6 +1246,8 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         let tinted = self.panel.look != Look::Colour;
         self.pacer = None;
         self.last = 31usize.saturating_sub((pairs & 0xFFFF).leading_zeros() as usize);
+        self.first = (pairs & 0xFFFF).trailing_zeros() as usize;
+        self.whole = whole;
         self.pair_end = now_us();
         if sync.row_us > 0 && sync.on && self.budget.sync {
             // A pair's allowance: a blit's pair write and the pair's
@@ -1235,10 +1266,19 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
             // (No reading of the scan: written at once, as a blit then is,
             // and not counted as given up.)
             if let Some(now) = read_scan() {
+                // A pair's slot in hand at every deadline: with an
+                // allowance under a slot, the pair the plan only just fits
+                // is the first, when the scan is about to come round to
+                // it, and it alone running over (an interrupt as the
+                // refresh ends) wrote it as the scan reached it (gif.5:
+                // 0.45% of frames, all inside a pair).
                 self.pacer = (fit > 0)
-                    .then(|| Pacer::plan(sync.row_us, now, pairs, write_us, SYNC_MARGIN_US, fit))
+                    .then(|| Pacer::plan_room(sync.row_us, now, pairs, write_us, SYNC_MARGIN_US, sync.row_us, fit))
                     .flatten()
                     .map(|(p, _)| p);
+                if let Some(p) = &self.pacer {
+                    counters::STREAM_TARGETS[p.target().min(2) as usize].fetch_add(1, Relaxed);
+                }
                 if self.pacer.is_none() {
                     counters::GAVE_UP.fetch_add(1, Relaxed);
                     counters::STREAM_GAVE_UP.fetch_add(1, Relaxed);
@@ -1265,7 +1305,14 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         self.costed += 1;
         self.pair_end = end;
         if let Some(pacer) = &self.pacer {
-            self.late += u32::from((end.wrapping_sub(pacer.due_at(p)) as i32) > 0);
+            let over = end.wrapping_sub(pacer.due_at(p)) as i32;
+            if over > 0 {
+                self.late += 1;
+                self.late_max = self.late_max.max(over as u32);
+                if p == self.first {
+                    counters::STREAM_LATE_FIRST.fetch_add(1, Relaxed);
+                }
+            }
         }
         // (The wait and the write: the panel's time, not the look's.)
         end.wrapping_sub(t)
@@ -1283,6 +1330,11 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         counters::STREAM_FRAMES.fetch_add(1, Relaxed);
         counters::STREAM_TORN.fetch_add(u32::from(self.judge.straddled), Relaxed);
         counters::STREAM_LATE.fetch_add(self.late, Relaxed);
+        counters::STREAM_LATE_MAX_US.fetch_max(self.late_max, Relaxed);
+        let split = if self.whole { &counters::STREAM_WHOLE } else { &counters::STREAM_PART };
+        split[0].fetch_add(1, Relaxed);
+        split[1].fetch_add(u32::from(self.judge.straddled), Relaxed);
+        split[2].fetch_add(self.late, Relaxed);
         if self.panel.sync.row_us > 0 && (self.judge.refresh().is_some() || self.judge.straddled) {
             counters::BLITS.fetch_add(1, Relaxed);
             counters::TORN.fetch_add(u32::from(self.judge.straddled), Relaxed);
