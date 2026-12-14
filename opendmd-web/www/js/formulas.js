@@ -989,7 +989,7 @@ function editor() {
   // name in place (`naming`: the frame it was asked on), `hit` (hit2, …) to start with.
   let cueSaid = '', naming = null;
   const heldK = () => (pv?.hold != null && gifOn() ? G.clock(U.d, pv.hold).k : null);
-  const freeName = (cs) => { const used = new Set([...cs.map((x) => x[0]), ...ta.value.match(/[A-Za-z_]\w*/g) || []]); let n = 'hit'; for (let i = 2; used.has(n); i++) n = 'hit' + i; return n; };
+  const cueFree = (cs) => { const used = new Set([...cs.map((x) => x[0]), ...ta.value.match(/[A-Za-z_]\w*/g) || []]); let n = 'hit'; for (let i = 2; used.has(n); i++) n = 'hit' + i; return n; };
   // Why a name won't do as a new cue's ('' when it will).
   const badName = (n, cs) => !/^[A-Za-z_]\w*$/.test(n) ? 'Letters, digits and _, not starting with a digit' : /^[abc]$/.test(n) ? 'a, b and c are the controls’ letters' : cs.some((c) => c[0] === n) || new RegExp(`(^|[^.\\w])${n}\\b`).test(ta.value.replace(/(--|\/\/).*$/gm, '')) ? `${n} is a name already` : '';
   function cueMarks() {
@@ -1005,7 +1005,7 @@ function editor() {
     cueRow.hidden = !on;
     if (!on) return;
     if (naming != null) {
-      const inp = h('input', { id: 'psi-cue-name', value: freeName(cs), 'aria-label': `The new cue’s name (frame ${k} in it)`, maxlength: 24, size: 10, spellcheck: false, autocapitalize: 'off',
+      const inp = h('input', { id: 'psi-cue-name', value: cueFree(cs), 'aria-label': `The new cue’s name (frame ${k} in it)`, maxlength: 24, size: 10, spellcheck: false, autocapitalize: 'off',
         oninput: () => { const w = badName(inp.value.trim(), cs); inp.setCustomValidity(w); inp.title = w; ok.disabled = !!w; },
         // (Its own keys: `,` and `.` step the preview elsewhere in it.)
         onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (!ok.disabled) ok.click(); } else if (e.key === 'Escape') { e.preventDefault(); naming = null; cueMarks(); } } });
