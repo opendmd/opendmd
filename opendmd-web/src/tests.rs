@@ -330,8 +330,9 @@ fn over_draws_on_every_tick_before_the_look() {
     player.tick(ms(0)).unwrap();
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let n = calls.clone();
-    player.set_over(Some(Box::new(move |px: &mut [u8]| {
+    player.set_over(Some(Box::new(move |px: &mut [u8], pos: f64| {
         assert_eq!(px.len(), WIDTH * HEIGHT * 3);
+        assert!(pos >= 0.0, "where the frame is: {pos}");
         px[3..6].copy_from_slice(&[1, 2, 3]);
         n.set(n.get() + 1);
     })));

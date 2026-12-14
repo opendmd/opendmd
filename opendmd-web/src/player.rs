@@ -202,8 +202,10 @@ fn engine_for(path: &str, bytes: &Bytes, dwell: DwellPolicy, transition: Transit
     engine
 }
 
-/// What [`Player::set_over`] draws with: the frame's RGB888 bytes, in place.
-pub type Over = Box<dyn FnMut(&mut [u8])>;
+/// What [`Player::set_over`] draws with: the frame's RGB888 bytes, in place,
+/// and where in the file that frame is (ms, as [`Player::position_at`]
+/// says; NaN with nothing loaded): a GIF's own Formula keeps in step with it.
+pub type Over = Box<dyn FnMut(&mut [u8], f64)>;
 
 /// One file, the engine over it, the canvas, the renderer and the
 /// `0x00RRGGBB` framebuffer plus the RGBA copy the browser wants.
@@ -685,10 +687,11 @@ impl Player {
             Some(e) => e.display(&self.canvas),
             None => &self.canvas,
         };
+        let pos = self.position_at(ms_of(self.now)).unwrap_or(f64::NAN);
         if let Some((f, c)) = self.over.as_mut() {
             let (px, dirty) = c.bytes_and_dirty_mut();
             px.copy_from_slice(shown.as_bytes());
-            f(px);
+            f(px, pos);
             dirty.mark_all();
             shown = c;
         }

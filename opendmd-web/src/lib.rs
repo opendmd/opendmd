@@ -492,13 +492,15 @@ impl Preview {
     /// Draw over every frame, before the tint and glow (the panel's Formula
     /// look; the web demo draws it with Psi): `f(rgb)` gets the 128 × 32
     /// RGB888 frame as a `Uint8Array` and changes it in place, every tick
-    /// while it is set. `undefined` stops.
+    /// while it is set, and `pos`, where that frame is in the file (ms, as
+    /// `positionAt` says; a GIF's own Formula keeps in step with it: the
+    /// Preview can't be asked from inside `f`). `undefined` stops.
     #[wasm_bindgen(js_name = setOver)]
     pub fn set_over(&mut self, f: Option<js_sys::Function>) {
         self.player.set_over(f.map(|f| -> player::Over {
-            Box::new(move |px: &mut [u8]| {
+            Box::new(move |px: &mut [u8], pos: f64| {
                 let a = js_sys::Uint8Array::from(&*px);
-                if f.call1(&JsValue::NULL, &a).is_ok() {
+                if f.call2(&JsValue::NULL, &a, &JsValue::from_f64(pos)).is_ok() {
                     a.copy_to(px);
                 }
             })
