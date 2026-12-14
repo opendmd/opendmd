@@ -120,6 +120,10 @@ pub struct Panel {
     sync: ScanSync,
     /// What the last blit waited for the scan, µs.
     last_wait_us: u32,
+    /// A streamed look's measured cost a pair (µs: drawing, write and
+    /// their overheads; `Stream`), what its pacing allows at least.
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))]
+    pair_cost_us: u32,
 }
 
 /// The scan, for refresh-synchronised blits ([`opendmd_core::scan`]):
@@ -159,6 +163,19 @@ mod counters {
     pub static SPLIT_ON: AtomicU32 = AtomicU32::new(0);
     pub static ROW_US: AtomicU32 = AtomicU32::new(0);
     pub static SYNC_ON: AtomicU32 = AtomicU32::new(0);
+    /// Formula looks streamed to the panel (`Stream`): frames paced and
+    /// written, of them torn, pairs whose write ended past their deadline
+    /// (`Pacer::due_at`), frames not paced for want of time; the last
+    /// frame's allowance a pair (µs, what the plan counted) and the
+    /// measured cost a pair (drawing, write and its overheads: the mean,
+    /// rising at once, falling slowly; and the highest frame's mean).
+    pub static STREAM_FRAMES: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_TORN: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_LATE: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_GAVE_UP: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_PLANNED_US: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_PAIR_US: AtomicU32 = AtomicU32::new(0);
+    pub static STREAM_PAIR_MAX_US: AtomicU32 = AtomicU32::new(0);
 }
 
 /// The panel's refresh as measured off its scan at start-up (the shim's
@@ -190,7 +207,7 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
         return "null".into();
     }
     format!(
-        r#"{{"row_us":{row_us},"sync":{},"blits":{},"torn":{},"in_pair":{},"waited":{},"wait_us":{},"wait_max_us":{},"gave_up":{},"split_on":{},"split":{},"split_ok":{},"unsplit":{},"spin_us":{},"retimed":{},"beam":{}}}"#,
+        r#"{{"row_us":{row_us},"sync":{},"blits":{},"torn":{},"in_pair":{},"waited":{},"wait_us":{},"wait_max_us":{},"gave_up":{},"split_on":{},"split":{},"split_ok":{},"unsplit":{},"spin_us":{},"retimed":{},"beam":{},"stream":{{"frames":{},"torn":{},"late_pairs":{},"gave_up":{},"planned_pair_us":{},"pair_us":{},"pair_max_us":{}}}}}"#,
         SYNC_ON.load(Relaxed) != 0,
         BLITS.load(Relaxed),
         TORN.load(Relaxed),
@@ -206,6 +223,13 @@ pub fn scan_json() -> String { #[cfg(esp32s3)] if let Some(j) = crate::s3panel::
         SPIN_US.load(Relaxed),
         opendmd_core::engine::FX_RETIMED.load(Relaxed),
         beam::json(),
+        STREAM_FRAMES.load(Relaxed),
+        STREAM_TORN.load(Relaxed),
+        STREAM_LATE.load(Relaxed),
+        STREAM_GAVE_UP.load(Relaxed),
+        STREAM_PLANNED_US.load(Relaxed),
+        STREAM_PAIR_US.load(Relaxed),
+        STREAM_PAIR_MAX_US.load(Relaxed),
     )
 }
 
@@ -350,6 +374,7 @@ impl Panel {
             repaint: false,
             glow_stats: GlowStats::default(),
             last_wait_us: 0,
+            pair_cost_us: 0,
             sync: ScanSync {
                 on: true,
                 split: true,
@@ -586,6 +611,10 @@ impl Panel {
             panel: self,
             budget,
             start: now_us(),
+            pair_end: 0,
+            cost_us: 0,
+            costed: 0,
+            late: 0,
             pacer: None,
             last: 0,
             judge: Judge::new(row_us),
@@ -1160,6 +1189,13 @@ pub struct Stream<'a> {
     /// µs waited for the scan this frame, pixels written.
     waited: u32,
     pushed: u32,
+    /// When the last pair's write ended (or the frame began), µs clock;
+    /// the frame's pairs' cost (drawing and write, waits left out) and
+    /// how many.
+    pair_end: u32,
+    cost_us: u32,
+    costed: u32,
+    late: u32,
 }
 
 #[cfg_attr(not(feature = "psi"), allow(dead_code))]
@@ -1181,16 +1217,21 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         let tinted = self.panel.look != Look::Colour;
         self.pacer = None;
         self.last = 31usize.saturating_sub((pairs & 0xFFFF).leading_zeros() as usize);
+        self.pair_end = now_us();
         if sync.row_us > 0 && sync.on && self.budget.sync {
-            // What is left of the budget once the frame's drawing is
-            // counted too (its steps so far, its pairs to come): the
-            // waits must still leave the next frame on time.
-            let drawing = now_us().wrapping_sub(self.start) + pairs.count_ones() * pair_us;
+            // A pair's allowance: a blit's pair write and the pair's
+            // drawing, or what pairs have really cost (drawing, write and
+            // their overheads, measured), with an eighth to spare, if
+            // more. (The racer's 180 µs write left it short: gif.4.)
+            let model = Pacing::new(sync.row_us).blit_write_us(tinted) + pair_us;
+            let write_us = model.max(self.panel.pair_cost_us + self.panel.pair_cost_us / 8);
+            counters::STREAM_PLANNED_US.store(write_us, Relaxed);
+            // What is left of the budget after the frame so far and its
+            // last pair's write (the pairs before it are drawn during the
+            // waits the plan counts): the next frame stays on time.
+            let spent = self.pair_end.wrapping_sub(self.start) + write_us;
             let fit = opendmd_core::scan::blit_fit_us(self.budget.fit_us(), false, sync.row_us)
-                .saturating_sub(drawing);
-            // A pair's write as a raced pair's (the stream writes a pair
-            // as the racer does), and its drawing.
-            let write_us = Pacing::new(sync.row_us).race_write_us(tinted) + pair_us;
+                .saturating_sub(spent);
             // (No reading of the scan: written at once, as a blit then is,
             // and not counted as given up.)
             if let Some(now) = read_scan() {
@@ -1200,6 +1241,7 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
                     .map(|(p, _)| p);
                 if self.pacer.is_none() {
                     counters::GAVE_UP.fetch_add(1, Relaxed);
+                    counters::STREAM_GAVE_UP.fetch_add(1, Relaxed);
                 }
             }
         }
@@ -1215,12 +1257,32 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
         if let (Some(before), Some(after)) = (before, scan.then(read_scan).flatten()) {
             self.judge.pair(p, before, after);
         }
+        let end = now_us();
         self.waited += w;
+        // What the pair cost: its drawing since the last pair's write and
+        // its own write (the wait left out); late past its deadline.
+        self.cost_us += end.wrapping_sub(self.pair_end).saturating_sub(w);
+        self.costed += 1;
+        self.pair_end = end;
+        if let Some(pacer) = &self.pacer {
+            self.late += u32::from((end.wrapping_sub(pacer.due_at(p)) as i32) > 0);
+        }
         // (The wait and the write: the panel's time, not the look's.)
-        now_us().wrapping_sub(t)
+        end.wrapping_sub(t)
     }
 
     fn end(&mut self) {
+        if let Some(mean) = self.cost_us.checked_div(self.costed) {
+            // Up at once, down slowly: the allowance must cover the
+            // frames that cost the most.
+            let m = self.panel.pair_cost_us;
+            self.panel.pair_cost_us = if mean >= m { mean } else { m - m / 16 + mean / 16 };
+            counters::STREAM_PAIR_US.store(self.panel.pair_cost_us, Relaxed);
+            counters::STREAM_PAIR_MAX_US.fetch_max(mean, Relaxed);
+        }
+        counters::STREAM_FRAMES.fetch_add(1, Relaxed);
+        counters::STREAM_TORN.fetch_add(u32::from(self.judge.straddled), Relaxed);
+        counters::STREAM_LATE.fetch_add(self.late, Relaxed);
         if self.panel.sync.row_us > 0 && (self.judge.refresh().is_some() || self.judge.straddled) {
             counters::BLITS.fetch_add(1, Relaxed);
             counters::TORN.fetch_add(u32::from(self.judge.straddled), Relaxed);
