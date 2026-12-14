@@ -300,6 +300,24 @@ impl Pacer {
         margin: u32,
         budget_us: u32,
     ) -> Option<(Pacer, u32)> {
+        Self::plan_room(row_us, now, pairs, write_us, margin, 0, budget_us)
+    }
+
+    /// [`plan`](Self::plan), with each pair's write planned to end at least
+    /// `room` µs before its deadline. Without it, a pair the plan only just
+    /// fits (the first, when the scan is about to come round to it) lands
+    /// late if its own write runs over the allowance at all, however short
+    /// the allowance leaves the others; with it, that target is passed
+    /// over for the next. (A streamed look: one pair's slot.)
+    pub fn plan_room(
+        row_us: u32,
+        now: Reading,
+        pairs: u32,
+        write_us: u32,
+        margin: u32,
+        room: u32,
+        budget_us: u32,
+    ) -> Option<(Pacer, u32)> {
         if pairs & 0xFFFF == 0 {
             return None;
         }
@@ -314,7 +332,7 @@ impl Pacer {
                     t = t.max(clock.slot(target - 1, k) + row_us + margin);
                 }
                 t += write_us;
-                if t + margin > clock.slot(target, k) {
+                if t + margin + room > clock.slot(target, k) {
                     return None;
                 }
             }

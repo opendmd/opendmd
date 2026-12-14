@@ -2513,8 +2513,10 @@ pub trait PairOut {
     /// A frame's rows start: `pairs` (bit `p`: pair `p`, rows `p` and
     /// `p + 16`) will come, in order, each drawn in about `pair_us` (its
     /// rows' time only: the frame's steps and draw stage are done when a
-    /// frame of every row begins). Once a frame, before its first pair.
-    fn begin(&mut self, pairs: u32, pair_us: u32);
+    /// frame of every row begins). Once a frame, before its first pair;
+    /// `whole`: a frame of every row (else the rows changed under it, a
+    /// call a pair).
+    fn begin(&mut self, pairs: u32, pair_us: u32, whole: bool);
     /// Pair `p` drawn: `bytes` ([`psi::PAIR_BYTES`]) its top row then its
     /// bottom row, each to be written if `top` / `bottom`. The µs it took
     /// (the wait for the scan and the write: the panel's time, not the
@@ -3240,7 +3242,7 @@ impl FormulaLook {
             let mut tell = |q: usize, bytes: &[u8], _: u32, _: u32| {
                 if started.is_none() {
                     started = Some(clock.map_or(0, |c| c()));
-                    panel.begin(pairs, rows_pair);
+                    panel.begin(pairs, rows_pair, true);
                 }
                 if q == psi::BEAM_START || q & psi::BEAM_TOP != 0 {
                     return;
@@ -3274,7 +3276,7 @@ impl FormulaLook {
                 };
             }
         } else {
-            panel.begin(pairs, rows_pair + PAIR_CALL_US);
+            panel.begin(pairs, rows_pair + PAIR_CALL_US, false);
             let mut r = pairs;
             while r != 0 {
                 let q = r.trailing_zeros() as usize;
@@ -6910,7 +6912,7 @@ mod tests {
     }
 
     impl PairOut for Panel {
-        fn begin(&mut self, pairs: u32, pair_us: u32) {
+        fn begin(&mut self, pairs: u32, pair_us: u32, _: bool) {
             assert!(pairs != 0 && pairs >> 16 == 0);
             assert!(self.begun.is_none(), "begun once a frame");
             assert!(pair_us > 0);
