@@ -184,6 +184,15 @@ struct Args {
 struct Over {
     #[cfg(feature = "psi")]
     look: Option<opendmd_core::fx_psi::FormulaLook>,
+    /// The GIF on screen's own Formula (`/formulas/gifs/…` under the card
+    /// root), with the ordinal it is for: over the look while it plays, as
+    /// on the panel.
+    #[cfg(feature = "psi")]
+    gif: Option<(opendmd_core::fx_psi::FormulaLook, u64)>,
+    /// The card root GIFs' own Formulas are found under (none: a single GIF
+    /// or a pack).
+    #[cfg(feature = "psi")]
+    root: Option<PathBuf>,
 }
 
 impl Over {
@@ -209,8 +218,59 @@ impl Over {
             look.program().layers(),
             if look.is_animated() { ", animated" } else { "" }
         );
-        Ok(Over { look: Some(look) })
+        Ok(Over { look: Some(look), ..Over::default() })
     }
+
+    /// A file started (`playing`): a GIF with a Formula of its own under
+    /// the card root (`opendmd_core::layout::gif_formula`) has it drawn
+    /// over it, compiled from its text (its `.psb` when there is no text).
+    #[cfg(feature = "psi")]
+    fn started(&mut self, playing: &opendmd_core::engine::NowPlaying) {
+        self.gif = None;
+        let (Some(root), Some(f)) = (&self.root, opendmd_core::layout::gif_formula(&playing.path))
+        else {
+            return;
+        };
+        let psi = root.join(f.trim_start_matches('/'));
+        let psb = match std::fs::read_to_string(&psi) {
+            Ok(src) => match opendmd_core::psi::build(&src) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{}: {}", psi.display(), e.render(&src));
+                    return;
+                }
+            },
+            Err(_) => match std::fs::read(psi.with_extension("psb")) {
+                Ok(b) => b,
+                Err(_) => return,
+            },
+        };
+        match opendmd_core::fx_psi::FormulaLook::for_gif(&psb) {
+            Ok(mut l) => {
+                l.take();
+                println!("    its own Formula: {}", psi.display());
+                self.gif = Some((l, playing.ordinal));
+            }
+            Err(e) => eprintln!("{}: {}", psi.display(), e.msg),
+        }
+    }
+
+    #[cfg(not(feature = "psi"))]
+    fn started(&mut self, _: &opendmd_core::engine::NowPlaying) {}
+
+    /// A frame of the file on screen went up at `now` (the GIF's own
+    /// Formula follows it).
+    #[cfg(feature = "psi")]
+    fn frame(&mut self, playing: &opendmd_core::engine::NowPlaying, now: Duration) {
+        if let Some((l, at)) = &mut self.gif {
+            if *at == playing.ordinal {
+                l.gif_frame(opendmd_core::fx_psi::GifFrame::of(playing), now);
+            }
+        }
+    }
+
+    #[cfg(not(feature = "psi"))]
+    fn frame(&mut self, _: &opendmd_core::engine::NowPlaying, _: Duration) {}
 
     #[cfg(not(feature = "psi"))]
     fn new(_: &Args) -> Result<Over> {
@@ -219,6 +279,10 @@ impl Over {
 
     /// What the panel shows over `display` at `now`.
     fn show<'a>(&'a mut self, now: Duration, display: &'a mut Canvas) -> &'a Canvas {
+        #[cfg(feature = "psi")]
+        if let Some((l, _)) = &mut self.gif {
+            return l.apply(now, display, 0);
+        }
         #[cfg(feature = "psi")]
         if let Some(l) = &mut self.look {
             return l.apply(now, display, 0);
@@ -229,6 +293,10 @@ impl Over {
 
     /// It has a frame of its own due at `now`.
     fn due(&self, now: Duration) -> bool {
+        #[cfg(feature = "psi")]
+        if let Some((l, _)) = &self.gif {
+            return l.due().is_some_and(|d| d <= now);
+        }
         #[cfg(feature = "psi")]
         if let Some(l) = &self.look {
             return l.due().is_some_and(|d| d <= now);
@@ -890,6 +958,10 @@ fn run(#[allow(unused_mut)] mut args: Args) -> Result<()> {
     let mut canvas = Canvas::new();
     canvas.fill(Rgb::BLACK);
     let mut over = Over::new(&args)?;
+    #[cfg(feature = "psi")]
+    {
+        over.root = card.root.join("formulas").is_dir().then(|| card.root.clone());
+    }
     // The panel's tint and glow, as the firmware applies them.
     let mut model = PanelModel::new(args.look, args.glow);
     // Effects hold to 50 fps under the glow, as on the device.
@@ -904,6 +976,11 @@ fn run(#[allow(unused_mut)] mut args: Args) -> Result<()> {
             engine.seek_elapsed(Duration::from_millis(args.screenshot_at), &mut canvas)?;
         }
         println!("screenshot of {path}");
+        // (A GIF's own Formula at the frame on screen.)
+        if let Some(np) = engine.now_playing() {
+            over.started(&np);
+            over.frame(&np, Duration::from_millis(args.screenshot_at));
+        }
         let shown = model.present(
             over.show(Duration::from_millis(args.screenshot_at), &mut canvas),
             Duration::ZERO,
@@ -985,9 +1062,11 @@ fn run(#[allow(unused_mut)] mut args: Args) -> Result<()> {
             } => {
                 if started {
                     println!("[{}/{}] {}", playing.ordinal, total, playing.path);
-                    playing_path = playing.path.into();
+                    over.started(&playing);
+                    playing_path = playing.path.clone().into();
                     window.set_title(&format!("OpenDMD [{}] - {playing_path}", mode.label()));
                 }
+                over.frame(&playing, now);
                 // The compositor's output while a transition runs.
                 draw(
                     mode,
