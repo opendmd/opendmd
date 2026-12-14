@@ -2283,7 +2283,10 @@ def gif_block(data: bytes) -> tuple[bytes, str] | None:
 
 def gif_fx_cues(page: Page, frames: list[bytes], size: str = "laptop") -> None:
     """Cues in the editor (docs/guide/gif-formulas.md "Cues"): a frame held
-    in the strip offers New cue, which writes `cue hit = 3`; the strip says
+    in the strip offers Add to a cue, which asks the cue's name (hit to
+    start with) and writes `cue hit = 3`; the row is always the frame on
+    screen's (stepped on from 3 to 4, it is 4's); a typed name (`a`
+    refused); the strip says
     which frames are in a cue; a tap puts another frame in and takes it out
     again (the line's comment kept); the preview honours the cue in step:
     held on frame 3 since(hit) is 0 (black), on frame 4 it is frame 3's
@@ -2294,12 +2297,16 @@ def gif_fx_cues(page: Page, frames: list[bytes], size: str = "laptop") -> None:
     page.wait_for_timeout(300)
     page.locator("#psi-frames button").nth(3).click()
     page.wait_for_selector("#psi-cues:not([hidden]) #psi-cue-new", timeout=5000)
+    first = page.inner_text("#psi-cues")
     page.click("#psi-cue-new")
+    page.wait_for_selector("#psi-cue-name", timeout=5000)
+    asked = page.input_value("#psi-cue-name")
+    page.press("#psi-cue-name", "Enter")
     page.wait_for_timeout(300)
     made = page.input_value("#psi-src")
     mark = page.inner_text("#psi-frames button[data-k='3'] span")
-    check(made == "cue hit = 3\n-- cues\ngray(0)\n" and mark == "3 hit" and page.locator("#psi-cues [data-cue=hit][aria-pressed=true]").count() == 1,
-          f"gif fx cues ({size}): frame 3 held, New cue writes `cue hit = 3`; the strip marks it ({made!r}, {mark!r})")
+    check(re.sub(r"\s+", " ", first).strip() == "Frame 3: Add to a cue" and asked == "hit" and made == "cue hit = 3\n-- cues\ngray(0)\n" and mark == "3 hit" and page.locator("#psi-cues [data-cue=hit][aria-pressed=true]").count() == 1,
+          f"gif fx cues ({size}): frame 3 held, Add to a cue asks its name (hit) and writes `cue hit = 3`; the strip marks it ({first!r}, {made!r}, {mark!r})")
     page.fill("#psi-src", made.replace("gray(0)", "rgb(0, 0, min(since(hit)*5, 1))").replace("= 3", "= 3  -- the hammer"))
     page.wait_for_timeout(400)
     page.locator("#psi-frames button").nth(3).click()
@@ -2322,6 +2329,28 @@ def gif_fx_cues(page: Page, frames: list[bytes], size: str = "laptop") -> None:
     one = page.input_value("#psi-src")
     check("cue hit = 3, 6  -- the hammer\n" in two and "cue hit = 3  -- the hammer\n" in one and page.locator("#psi-frames button.cue").count() == 1,
           f"gif fx cues ({size}): a tap puts frame 6 in and takes it out, the comment kept ({two.splitlines()[1]!r}, {one.splitlines()[1]!r})")
+    # Held on 3, then stepped on to frame 4: the row is frame 4's (the one on screen), never 3's.
+    page.locator("#psi-frames button").nth(3).click()
+    page.wait_for_selector("#psi-cues [data-cue=hit][aria-pressed=true]", timeout=5000)
+    for _ in range(40):
+        if "frame 4 " in page.inner_text("#psi-t-now"):
+            break
+        page.click("#psi-t-on")
+        page.wait_for_timeout(60)
+    page.wait_for_timeout(200)
+    row4 = re.sub(r"\s+", " ", page.inner_text("#psi-cues")).strip()
+    # New cue, a name typed: `a` is refused (a control's letter), `glow` taken.
+    page.click("#psi-cue-new")
+    page.fill("#psi-cue-name", "a")
+    refused = page.is_disabled("#psi-cue-add")
+    page.fill("#psi-cue-name", "glow")
+    page.click("#psi-cue-add")
+    page.wait_for_timeout(300)
+    glow = page.input_value("#psi-src")
+    check(row4.startswith("Frame 4: Add to hit") and "✓" not in row4 and refused and "\ncue glow = 4\n" in glow and "cue hit = 3  -- the hammer\n" in glow,
+          f"gif fx cues ({size}): stepped on from 3 to 4, the row is frame 4's ({row4!r}); New cue takes a typed name (a refused: {refused}), `cue glow = 4`")
+    page.fill("#psi-src", one)
+    page.wait_for_timeout(300)
     if size == "laptop":
         page.click("#psi-src")
         page.keyboard.press("Control+End")

@@ -7125,6 +7125,11 @@ impl<'s> Parser<'s> {
         const HOW: &str = "a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`";
         debug_assert!(host);
         let nt = self.next();
+        if matches!(self.text(nt), "a" | "b" | "c") {
+            // E985: a, b and c are the controls' slots (read as the
+            // sliders' values even with no `control` line).
+            return self.err(nt, "`a`, `b` and `c` are the controls' letters: give the cue another name");
+        }
         let name = self.new_name(nt, Naming::Control)?;
         self.expect(Tok::Assign, "`=`")?;
         let k = self.decls().cues.n as usize;
@@ -7137,7 +7142,8 @@ impl<'s> Parser<'s> {
         loop {
             let v = self.next();
             let f = match v.tok {
-                Tok::Num(f) if f & 0xffff == 0 && (0..=crate::world::MAX_GIF_FRAME << 16).contains(&f) => (f >> 16) as u16,
+                // (Digits only: `4.0` is no frame's number, though it is 4.)
+                Tok::Num(f) if self.text(v).bytes().all(|c| c.is_ascii_digit()) && (0..=crate::world::MAX_GIF_FRAME << 16).contains(&f) => (f >> 16) as u16,
                 _ => return self.err(v, HOW),
             };
             if frames[..n].contains(&f) {

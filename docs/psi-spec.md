@@ -477,16 +477,25 @@ the tap, and fades. `was(strike)` is the one before.
 - `since` counts in the GIF's own time, from the start of that frame,
   each loop again. Before any of its frames has gone up, `since(strike)`
   reads 32767 and `strike` 0.
-- A cue line is a declaration: it goes in the header, after the
-  controls. A formula has four cues at most, of eight frames each;
-  frames are whole numbers from 0 to 4095, each once (E983, E984).
+- On the panel a cue starts when one of its frames goes up while the
+  Formula is drawing. A Formula that starts after a cue frame (put on
+  the GIF while it plays, or back after waiting for memory) has no cue
+  until that frame comes round again. The previews (the editor, the
+  Library, Now and `psi check --over`) work a cue out from the GIF's
+  position, so they show it from the start.
+- A cue line is a declaration: it goes in the header, among the other
+  declarations (the editor puts a new one after the controls). A formula
+  has four cues at most, of eight frames each; frames are written as
+  whole numbers from 0 to 4095 (`4`, never `4.0`), each once (E983,
+  E984). A cue can't be called `a`, `b` or `c`, the controls' letters
+  (E985).
 - Outside a GIF's own Formula (as a look, in the gallery, in a
   thumbnail) no cue frame ever goes up.
 - `psi check F.psi --over G.gif` draws it over the GIF with its cues,
   and lists them.
 
-Cues, like the `gif.` names, need an OpenDMD newer than 1.1.0 (its
-compiled files are ABI 5). An older panel can't compile a formula with a
+Cues, like the `gif.` names, need an OpenDMD newer than 1.1.0 (one that
+reads compiled files of ABI 5). An older panel can't compile a formula with a
 `cue` line, refuses its compiled `.psb` as another version, and plays the
 GIF plain.
 

@@ -51,12 +51,13 @@ rgb(ur + k, ug + k*(1 - strike)*0.6, ub)
 
 The panel starts the clock on the very refresh it shows the frame, so a flash or a spark leaves as the hammer lands, never a frame late.
 
-You don't have to type the frame numbers. In the editor, tap a frame in the strip: the preview holds on it, and a row under the strip offers **New cue**, which adds a line such as `cue hit = 3`. With a cue already there, the row has a button for it: tap it to put the frame in that cue, tap it again to take it out. Frames in a cue have the cue's name under their number. Rename `hit` in the code to whatever suits; the hints under the code know your cue names as you type.
+You don't have to type the frame numbers. In the editor, tap a frame in the strip: the preview holds on it, and a row under the strip offers **Add to a cue**. It asks for the cue's name, `hit` to start with, and adds a line such as `cue hit = 3`. With a cue already there, the row has a button for it: tap it to put the frame in that cue, tap it again to take it out. Frames in a cue have the cue's name under their number. The row is always for the frame on screen, so you can step through the GIF with ‹ and › and add frames as you go. The hints under the code know your cue names as you type.
 
 A few things to know:
 
 - A Formula can have four cues, each of up to eight frames.
 - Before any of its frames has been on screen, `since` of a cue is very large (32767), so nothing flashes when the GIF comes on.
+- On the panel, a cue counts from the first of its frames the Formula sees. If you put a Formula on a GIF that is already playing, the first flash comes when the hammer next lands. The editor's preview shows the cue from the start.
 - `was(strike)` is the one before the last, should you need it.
 - Cues need an OpenDMD newer than 1.1.0; an older panel plays the GIF without its Formula.
 

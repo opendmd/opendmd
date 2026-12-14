@@ -1577,4 +1577,10 @@ List the GIF's frames by number, counting from 0, with commas between: `cue stri
 
 Use at most 4 `cue` lines of at most 8 frames each; a cue's own value says which of its frames went up.
 
+<h3 id="E985">E985 · a cue named a, b or c</h3>
+
+> `a`, `b` and `c` are the controls' letters: give the cue another name
+
+Name the cue for what happens on its frames: `cue strike = 4, 12`.
+
 <!-- psi-errors end -->

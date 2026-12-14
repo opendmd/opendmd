@@ -1439,6 +1439,21 @@ unsafe fn try_zeroed<T>() -> Option<Box<T>> {
     (!p.is_null()).then(|| unsafe { Box::from_raw(p) })
 }
 
+/// `v` boxed, or `None` when the heap has no block for it.
+fn try_boxed<T>(v: T) -> Option<Box<T>> {
+    let layout = std::alloc::Layout::new::<T>();
+    debug_assert!(layout.size() > 0);
+    // SAFETY: `T` is not zero-sized (the caller's is 36 B); a non-null
+    // block of `layout` from the global allocator, written with `v`
+    // before the `Box` takes it, is what `Box` frees.
+    let p = unsafe { std::alloc::alloc(layout) } as *mut T;
+    if p.is_null() {
+        return None;
+    }
+    unsafe { p.write(v) };
+    Some(unsafe { Box::from_raw(p) })
+}
+
 /// The compile error for an open the heap can't hold just now.
 fn no_memory() -> psi::Error {
     psi::Error {
@@ -2723,7 +2738,8 @@ impl FormulaLook {
         let mut l = Self::from_bytes(psb, "")?;
         l.gif = Some(None);
         if !l.prog.cues().is_empty() {
-            l.cue = Some(Box::default());
+            // (Tried: short of 36 B, it waits for memory as any open does.)
+            l.cue = Some(try_boxed(psi::world::CueClock::default()).ok_or_else(no_memory)?);
         }
         Ok(l)
     }

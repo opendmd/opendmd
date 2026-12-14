@@ -186,7 +186,8 @@ const C = [
   [981, 15, ": read one as `"],
   [982, 22, "has no frames: write `"],
   [983, 29, "a cue names frames of the GIF"],
-  [984, 14, "4 cues at most"]
+  [984, 14, "4 cues at most"],
+  [985, 39, "are the controls' letters: give the cue"]
 ];
 // psi-errors end
 

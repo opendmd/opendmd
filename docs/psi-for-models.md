@@ -215,7 +215,7 @@ before. Anywhere else (a look, alone, a preview) `gif.frame` and
 
 A GIF's own Formula can name the frames where something happens with a
 **cue**, a header declaration: `cue strike = 0, 4` (up to 4 cues of up
-to 8 frames, whole numbers 0..4095, each once; E983, E984). `strike`
+to 8 frames, whole numbers 0..4095 written without a point, each once; E983, E984; not named a, b or c: E985). `strike`
 reads which of its frames went up last (0 for frame 0, 1 for frame 4, in
 list order; 0 before any), `since(strike)` the seconds since that frame
 went up (counted in the GIF's own time from the frame's start, 0 on the

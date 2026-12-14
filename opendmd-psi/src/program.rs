@@ -973,8 +973,8 @@ pub const fn store_words(used: usize) -> usize {
 
 // (The budget: 6.3 KB at P0's limits, `opendmd-notes docs/research/endless-road-v2.md`
 // §5; +1.3 KB for 768 steps, P2; the store out of the fixed part, sized
-// by the formula (ABI 3), and 26 B for the inputs; 68 B for the cues, ABI 5:
-// 6,508 B.)
+// by the formula (ABI 3), and 26 B for the inputs; the cues' 70 B, ABI 5
+// (68 more here, padding taken up): 6,508 B.)
 const _: () = assert!(core::mem::size_of::<ProgramOf<[i32; 0]>>() <= 6_520);
 
 impl Clone for Program {
@@ -1101,6 +1101,7 @@ impl Prog {
         self.paint = src.paint;
         self.pals = src.pals;
         self.ins = src.ins;
+        self.cues = src.cues;
         self.tables.fill(0);
         self.tables[..n].copy_from_slice(&src.tables[..n]);
         true

@@ -618,7 +618,7 @@ fn sizes() {
     // B before P0, 6,156 at 512 steps.)
     // (ABI 3: the store sized by the formula, after the fixed part: a
     // whole `Program`'s 1,024 numbers, a player's `Prog` its own.)
-    // (ABI 5: + 68 B, the cues.)
+    // (ABI 5: the cues, 70 B; + 68 B here, padding taken up.)
     assert_eq!(core::mem::size_of::<Program>(), 10_604);
     assert_eq!(core::mem::size_of::<crate::ProgramOf<[i32; 0]>>(), 6_508);
     assert_eq!(crate::Prog::layout(256).size(), 6_508 + 1_024);
@@ -4373,7 +4373,7 @@ fn a_cue_names_frames_of_the_gif() {
     i.world.set_cue(1, 0, 0, q(0.5));
     assert_eq!(frame_of(&p, &i), frame_of(&compile("gray(0.25 * x + 0.5 * y + 0.5/64)").unwrap(), &Inputs::default()));
     // Unused cues cost nothing.
-    let p2 = compile("cue a = 1\ncue b = 2, 3\ngray(since(b) * x)").unwrap();
+    let p2 = compile("cue hit = 1\ncue tap = 2, 3\ngray(since(tap) * x)").unwrap();
     assert_eq!(p2.cues().n, 2);
     assert_eq!(p2.ins.n, 1);
     // A Formula without one: none, level below 3.
@@ -4387,20 +4387,25 @@ fn a_cue_names_frames_of_the_gif() {
 fn a_cue_line_refused() {
     let e = |s: &str| compile(s).unwrap_err().msg;
     let how = "a cue names frames of the GIF, whole numbers from 0 to 4095";
-    for bad in ["cue a = 1.5\ngray(a)", "cue a = -1\ngray(a)", "cue a = 4096\ngray(a)", "cue a = 1, 1\ngray(a)", "cue a = x\ngray(a)", "cue a = 1,\ngray(a)", "cue a = 1 2\ngray(a)"] {
+    for bad in ["cue hit = 4.0\ngray(hit)", "cue hit = 1.5\ngray(hit)", "cue hit = -1\ngray(hit)", "cue hit = 4096\ngray(hit)", "cue hit = 1, 1\ngray(hit)", "cue hit = x\ngray(hit)", "cue hit = 1,\ngray(hit)", "cue hit = 1 2\ngray(hit)"] {
         assert!(e(bad).contains(how), "{bad:?}: {}", e(bad));
     }
-    let many = "cue a = 1\ncue b = 2\ncue c2 = 3\ncue d = 4\ncue e = 5\ngray(e)";
+    let many = "cue p = 1\ncue q = 2\ncue r2 = 3\ncue d = 4\ncue e = 5\ngray(e)";
     assert!(e(many).contains("4 cues at most"), "{}", e(many));
-    assert!(e("cue a = 0, 1, 2, 3, 4, 5, 6, 7, 8\ngray(a)").contains("8 frames each"));
+    assert!(e("cue hit = 0, 1, 2, 3, 4, 5, 6, 7, 8\ngray(hit)").contains("8 frames each"));
     // Its name is its own.
-    assert!(e("cue a = 1\ncue a = 2\ngray(a)").contains("already the name of a cue"), "{}", e("cue a = 1\ncue a = 2\ngray(a)"));
-    assert!(e("cue a = 1\na = 2\ngray(a)").contains("already the name of a cue"), "{}", e("cue a = 1\na = 2\ngray(a)"));
+    assert!(e("cue hit = 1\ncue hit = 2\ngray(hit)").contains("already the name of a cue"), "{}", e("cue hit = 1\ncue hit = 2\ngray(hit)"));
+    assert!(e("cue hit = 1\nhit = 2\ngray(hit)").contains("already the name of a cue"), "{}", e("cue hit = 1\nhit = 2\ngray(hit)"));
     assert!(e("cue fire = 1\ngray(x)").contains("palette's name"));
+    // Not a control's letter (E985): a, b and c read the sliders.
+    for l in ["a", "b", "c"] {
+        let src = format!("cue {l} = 1\ngray({l})");
+        assert!(e(&src).contains("the controls' letters"), "{src}: {}", e(&src));
+    }
     // In the header only, and not inside a function.
-    let late = "cue a = 1\nv = 2\ncue b = 2\ngray(v)";
+    let late = "cue hit = 1\nv = 2\ncue tap = 2\ngray(v)";
     assert!(e(late).contains("goes in the formula's header"), "{}", e(late));
-    assert!(compile("fn f(x, y) {\n  cue a = 1\n  gray(x)\n}\nf(x, y)").is_err());
+    assert!(compile("fn f(x, y) {\n  cue hit = 1\n  gray(x)\n}\nf(x, y)").is_err());
     // `cue` is still a name otherwise.
     assert!(compile("cue = 0.5\ngray(cue)").is_ok());
 }
@@ -4418,6 +4423,10 @@ fn cues_in_the_psb() {
     assert_eq!((c.n, c.frames(0), c.frames(1)), (2, &[0u16, 4][..], &[4095u16, 7, 3][..]));
     let p = crate::psb::load_boxed(&b, crate::psb::Which::Play).unwrap();
     assert_eq!(*p.cues(), c);
+    // A copy (the player's try_boxed_copy, copy_from) keeps them.
+    let q = p.try_boxed_copy().unwrap();
+    assert_eq!(*q.cues(), c);
+    assert!(*q == *p, "a copy is its source");
     // Without cues: no flag, no list.
     let plain = crate::build("gray(x)").unwrap();
     assert_eq!(plain[4] & 8, 0);

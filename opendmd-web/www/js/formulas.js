@@ -110,7 +110,8 @@ const isOver = (f) => !!(info(f.src)[5] & 32);
 const readsT = (src) => /(^|[^.\w])(t|phase)\b/m.test(src.replace(/--.*$/gm, '').replace(/"[^"\n]*"/g, ''));
 // `src` with its loop line saying `ms` (put in at the top when it has none).
 // A `cue` line (`cue strike = 4, 12  -- …`): its start to the `=`, its name, its frames (js/formulas.js cueTap).
-const CUE = /^([ \t]*cue[ \t]+([A-Za-z_]\w*)[ \t]*=)((?:[^\n;/-]|-(?!-)|\/(?!\/))*?)(?=[ \t]*(?:--|\/\/|;|$))/gm;
+// (At a line's start or after a `;`, as the compiler reads a header.)
+const CUE = /(?<=^|;)([ \t]*cue[ \t]+([A-Za-z_]\w*)[ \t]*=)((?:[^\n;/-]|-(?!-)|\/(?!\/))*?)(?=[ \t]*(?:--|\/\/|;|$))/gm;
 const loopTo = (src, ms) => { const l = `loop ${+(ms / 1000).toFixed(3)}`, re = /^[ \t]*loop\b.*$/m; return re.test(src) ? src.replace(re, l) : l + '\n' + src; };
 
 // --- What is under: the GIF picked (`U`: its name, RGB frames and when each
@@ -961,9 +962,8 @@ function editor() {
     kick();
     tick();
   }
-  // Held on the GIF's frame `k`, this time round (the strip's tap); its cues offered.
+  // Held on the GIF's frame `k`, this time round (the strip's tap); its cues offered (cueMarks).
   function onFrame(k) {
-    frames.sel = k;
     const st = (k ? U.end[k - 1] : 0) + Math.floor(elapsed() / U.total) * U.total;
     seek(st, Math.floor(st / grain()));
   }
@@ -977,7 +977,6 @@ function editor() {
       return h('button', { 'data-k': k, title: `Frame ${k}: hold on it, put it in a cue`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c, h('span', String(k)));
     }) : []);
     frames.hidden = !gifOn();
-    frames.sel = null;
     shown = cueSaid = '';
     loopSay();
     cueMarks();
@@ -985,12 +984,18 @@ function editor() {
   // The cues as written (read from the text, working or not): `[[name, [frames], line's match], …]`.
   // (`CUE`: a cue line, its frames and a comment after them apart.)
   const cuesOf = (src = ta.value) => [...src.matchAll(CUE)].map((m) => [m[2], m[3].split(',').map((f) => f.trim()).filter((f) => /^\d{1,4}$/.test(f)).map(Number), m]);
-  // Each frame in a cue says so under its number (`4 strike`); the held frame's row: a button a cue,
-  // pressed when the frame is in it, and New cue.
-  let cueSaid = '';
+  // Each frame in a cue says so under its number (`4 strike`). Held (a frame tapped, paused, stepped): the
+  // frame on screen's row, a button a cue (pressed when the frame is in it) and New cue, which asks for its
+  // name in place (`naming`: the frame it was asked on), `hit` (hit2, …) to start with.
+  let cueSaid = '', naming = null;
+  const heldK = () => (pv?.hold != null && gifOn() ? G.clock(U.d, pv.hold).k : null);
+  const freeName = (cs) => { const used = new Set([...cs.map((x) => x[0]), ...ta.value.match(/[A-Za-z_]\w*/g) || []]); let n = 'hit'; for (let i = 2; used.has(n); i++) n = 'hit' + i; return n; };
+  // Why a name won't do as a new cue's ('' when it will).
+  const badName = (n, cs) => !/^[A-Za-z_]\w*$/.test(n) ? 'Letters, digits and _, not starting with a digit' : /^[abc]$/.test(n) ? 'a, b and c are the controls’ letters' : cs.some((c) => c[0] === n) || new RegExp(`(^|[^.\\w])${n}\\b`).test(ta.value.replace(/(--|\/\/).*$/gm, '')) ? `${n} is a name already` : '';
   function cueMarks() {
-    const cs = gifOn() ? cuesOf() : [], k = frames.sel, on = k != null && pv?.hold != null && gifOn();
-    if (cueSaid === (cueSaid = JSON.stringify([cs, on && k]))) return;
+    const cs = gifOn() ? cuesOf() : [], k = heldK(), on = k != null;
+    if (naming != null && naming !== k) naming = null;
+    if (cueSaid === (cueSaid = JSON.stringify([cs, k, naming]))) return;
     for (const b of frames.children) {
       const n = +b.dataset.k, inn = cs.filter((c) => c[1].includes(n)).map((c) => c[0]);
       b.classList.toggle('cue', inn.length > 0);
@@ -999,16 +1004,26 @@ function editor() {
     }
     cueRow.hidden = !on;
     if (!on) return;
-    const full = (c) => c[1].length >= 8;
-    clear(cueRow, h('span.cap', `Frame ${k} in a cue:`), cs.map((c) => {
+    if (naming != null) {
+      const inp = h('input', { id: 'psi-cue-name', value: freeName(cs), 'aria-label': `The new cue’s name (frame ${k} in it)`, maxlength: 24, size: 10, spellcheck: false, autocapitalize: 'off',
+        oninput: () => { const w = badName(inp.value.trim(), cs); inp.setCustomValidity(w); inp.title = w; ok.disabled = !!w; },
+        // (Its own keys: `,` and `.` step the preview elsewhere in it.)
+        onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); if (!ok.disabled) ok.click(); } else if (e.key === 'Escape') { e.preventDefault(); naming = null; cueMarks(); } } });
+      const ok = h('button.sm', { id: 'psi-cue-add', onclick: () => { const n = inp.value.trim(); naming = null; cueTap(n, k); } }, 'Add');
+      clear(cueRow, h('span.cap', `Frame ${k}: a new cue`), inp, ok, h('button.sm', { id: 'psi-cue-cancel', onclick: () => { naming = null; cueMarks(); } }, 'Cancel'));
+      inp.focus({ preventScroll: true });
+      inp.select();
+      return;
+    }
+    const full = (c) => c[1].length >= 8, inAny = cs.some((c) => c[1].includes(k));
+    clear(cueRow, h('span.cap', `Frame ${k}:`), cs.map((c) => {
       const inIt = c[1].includes(k);
-      return h('button.sm', { 'data-cue': c[0], 'aria-pressed': String(inIt), disabled: !inIt && full(c), title: inIt ? `Take frame ${k} out of ${c[0]}` : full(c) ? `${c[0]} has 8 frames, the most a cue has` : `Put frame ${k} in ${c[0]}: since(${c[0]}) starts again when it goes up`, onclick: () => cueTap(c[0], k) }, (inIt ? '✓ ' : '+ ') + c[0]);
-    }), cs.length < 4 && h('button.sm', { id: 'psi-cue-new', title: `A new cue with frame ${k} in it`, onclick: () => cueTap(null, k) }, 'New cue'));
+      return h('button.sm', { 'data-cue': c[0], 'aria-pressed': String(inIt), disabled: !inIt && full(c), title: inIt ? `Take frame ${k} out of ${c[0]}` : full(c) ? `${c[0]} has 8 frames, the most a cue has` : `Put frame ${k} in ${c[0]}: since(${c[0]}) starts again when it goes up`, onclick: () => cueTap(c[0], k) }, inIt ? '✓ ' + c[0] : (cs.length > 1 || inAny ? '+ ' : 'Add to ') + c[0]);
+    }), cs.length < 4 && h('button.sm', { id: 'psi-cue-new', title: `A new cue with frame ${k} in it`, onclick: () => { naming = k; cueMarks(); } }, cs.length ? 'New cue' : 'Add to a cue'));
   }
-  // Frame `k` into cue `name` (out, when it is in; a new cue when `name` is null: hit, hit2, …).
+  // Frame `k` into cue `name` (out, when it is in; a cue of its own when there is none of that name).
   function cueTap(name, k) {
-    const cs = cuesOf(), c = cs.find((x) => x[0] === name), used = new Set([...cs.map((x) => x[0]), ...ta.value.match(/[A-Za-z_]\w*/g) || []]);
-    if (!name) { name = 'hit'; for (let i = 2; used.has(name); i++) name = 'hit' + i; }
+    const cs = cuesOf(), c = cs.find((x) => x[0] === name);
     const fs = c ? (c[1].includes(k) ? c[1].filter((x) => x !== k) : [...c[1], k]) : [k];
     // (A cue's frames in its line, the comment after them kept; a new one, or one with none left, by P.declare: in among the declarations.)
     const v = ta.value, m = c?.[2], line = `cue ${name} = ${fs.join(', ')}`;

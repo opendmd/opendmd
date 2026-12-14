@@ -191,7 +191,7 @@ PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-recompile emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
-	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb emu-look emu-gif emu-gif-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
+	connect-vectors fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb emu-look emu-gif emu-gif-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
 	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release refresh-tools-test
 
 # No request URL the web app makes may match EasyPrivacy or EasyList (uBlock
@@ -591,6 +591,17 @@ gallery-sign: gallery-out
 	@test -f $(GALLERY_KEY) || { echo "no gallery key at $(GALLERY_KEY): uv run --locked tools/gallery-sign.py keygen (once), or GALLERY_KEY=..."; exit 2; }
 	uv run --locked --quiet tools/gallery-sign.py sign --formulas $(GALLERY_OUT) --key $(GALLERY_KEY)
 	@$(MAKE) --no-print-directory gallery-check-only
+# Connect's shared vectors (opendmd-core/tests/connect-vectors.json) made
+# again from the core, after the gallery is signed again (`make
+# gallery-sign`: its ok-formula-add case is a published Formula with its
+# signature from $(WEB)/formulas/signatures.json, compiled for the panel's
+# ABI). Review the diff before committing it; tools/connect/odc.py is
+# checked against the new file (vectors_check.py).
+connect-vectors:
+	cd $(CORE) && CONNECT_VECTORS=write RUSTUP_TOOLCHAIN=stable cargo test -q --features tween,names,ota,tags,connect,connect-formula-add,panel-id --test connect_vectors vectors_are_pinned
+	cd $(CORE) && RUSTUP_TOOLCHAIN=stable cargo test -q --features tween,names,ota,tags,connect,connect-formula-add,panel-id --test connect_vectors
+	uv run --quiet tools/connect/vectors_check.py
+	git diff --stat -- $(CORE)/tests/connect-vectors.json
 gallery-check: gallery-out
 	@$(MAKE) --no-print-directory gallery-check-only
 gallery-check-only:

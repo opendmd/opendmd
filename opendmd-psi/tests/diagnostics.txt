@@ -1136,10 +1136,15 @@ gray(since(strike))
 --- 1:17 a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`
 
 === E984
-cue a = 1
-cue b = 2
-cue c2 = 3
+cue p = 1
+cue q = 2
+cue r2 = 3
 cue d = 4
 cue e = 5
 gray(since(e))
 --- 5:1 a formula has 4 cues at most, of 8 frames each at most
+
+=== E985
+cue b = 4
+gray(since(b))
+--- 1:5 `a`, `b` and `c` are the controls' letters: give the cue another name

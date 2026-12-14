@@ -1287,6 +1287,13 @@ pub const ERRORS: &[ErrorDoc] = &[
         fix: "Use at most 4 `cue` lines of at most 8 frames each; a cue's own value says which of its frames went up.",
         matches: &["4 cues at most"],
     },
+    ErrorDoc {
+        code: 985,
+        title: "a cue named a, b or c",
+        sentence: "`a`, `b` and `c` are the controls' letters: give the cue another name",
+        fix: "Name the cue for what happens on its frames: `cue strike = 4, 12`.",
+        matches: &["are the controls' letters: give the cue"],
+    },
 ];
 
 /// The code of an error message: of the entries whose fragments all occur
