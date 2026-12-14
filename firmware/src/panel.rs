@@ -1190,6 +1190,7 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
     }
 
     fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32 {
+        let t = now_us();
         let w = self.pacer.as_ref().map_or(0, |pacer| pace(pacer, p, p == self.last));
         let scan = self.panel.sync.row_us > 0;
         let before = if scan { read_scan() } else { None };
@@ -1198,7 +1199,8 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
             self.judge.pair(p, before, after);
         }
         self.waited += w;
-        w
+        // (The wait and the write: the panel's time, not the look's.)
+        now_us().wrapping_sub(t)
     }
 
     fn end(&mut self) {

@@ -2509,8 +2509,9 @@ pub trait PairOut {
     /// `p + 16`) will come, in order, each drawn in about `pair_us`.
     fn begin(&mut self, pairs: u32, pair_us: u32);
     /// Pair `p` drawn: `bytes` ([`psi::PAIR_BYTES`]) its top row then its
-    /// bottom row, each to be written if `top` / `bottom`. The µs it
-    /// waited for the scan (not the look's own time).
+    /// bottom row, each to be written if `top` / `bottom`. The µs it took
+    /// (the wait for the scan and the write: the panel's time, not the
+    /// look's, which its governor steers by).
     fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32;
     /// The frame's last pair went.
     fn end(&mut self);
@@ -3058,7 +3059,7 @@ impl FormulaLook {
         }
         let clock = clock();
         let t_start = clock.map_or(0, |c| c());
-        // The µs spent waiting for the scan while streamed (not its own).
+        // The µs the panel took while streamed (not its own).
         let mut waited = 0u32;
         if let (true, Some(o)) = (streamed, panel) {
             waited = self.stream_rows(rows, under.as_bytes(), o, clock, t_start);
@@ -3177,7 +3178,7 @@ impl FormulaLook {
     /// order: one call; some rows, a call a pair). The kernel draws when
     /// it may, the VM otherwise, as [`apply`](Self::apply); a kernel not
     /// yet checked is checked against the VM's [`psi::jit::CHECK_ROWS`],
-    /// kept as they go by. The µs waited for the scan.
+    /// kept as they go by. The µs the panel took ([`PairOut::pair`]).
     #[allow(unused_variables)]
     fn stream_rows(
         &mut self,
