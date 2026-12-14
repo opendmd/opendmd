@@ -654,11 +654,12 @@ function build(root) {
     }
     if (!B.editing) tiles();
   }).catch(() => {});
-  on('gifpsi', () => { if (B && !B.editing) tiles(); });
+  // (Once loaded: before, there is nothing to draw them with.)
+  on('gifpsi', () => { if (B?.live && !B.editing) tiles(); });
   B = { root, ed, tiles, pick, editing: false, draft: null };
   B.ready = Promise.all([psi(), app.device && import('./psishow.js').then((m) => { PS = m; m.init(shows, isOver, ctlOf); }), new Promise((res) => document.head.append(h('link', { rel: 'stylesheet', href: './formulas.css', onload: res, onerror: res }))), fetch('formulas.json').then((r) => r.json()).then((x) => { EX = Array.isArray(x) ? x.filter((f) => typeof f?.src == 'string') : []; }), S.load().then(async () => { await psi(); B.copied = await S.copyUp(); const bad = await S.prepare(() => toast('Getting your Formulas ready for the panel…')); if (bad.length) toast(`Couldn’t get ${bad.length == 1 ? '“' + bad[0] + '”' : bad.length + ' of your Formulas'} ready for the panel`, 'bad'); }, (e) => toast('Couldn’t read your Formulas on the panel: ' + (e.message || e), 'bad'))])
     // (Each says its own name: `[{src}]`.)
-    .then(() => { EX = EX.map((f) => ({ ...f, name: nameOf(f) })); tiles(); copied(B.copied); gifs(); })
+    .then(() => { EX = EX.map((f) => ({ ...f, name: nameOf(f) })); B.live = true; tiles(); copied(B.copied); gifs(); })
     .catch((e) => { clear(gal, h('div.card', h('p.bad', 'Formulas could not be loaded: ' + (e.message || e)))); });
 }
 
