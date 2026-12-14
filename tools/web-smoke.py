@@ -2440,6 +2440,15 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     page.wait_for_selector(f"#lib-list .vrow[data-path={json.dumps(to)}] .gfx", timeout=20000)
     check(not psi(cp).exists() and not psb(cp).exists() and psi(to).read_text() == test and psb(to).exists()
           and page.is_visible("#lib-d-fx"), f"gif fx: renamed to {to}: its Formula went with it, the mark too")
+    # Formulas (mounted before the rename): On a GIF still lists it, at its new name.
+    open_formulas(page)
+    tsel = f"#psi-ongif [data-gif={json.dumps(to)}]"
+    page.wait_for_selector(tsel, timeout=20000)
+    page.locator(tsel).scroll_into_view_if_needed()
+    page.wait_for_function(f"(document.querySelector({json.dumps(tsel)}) || {{}}).textContent?.includes('Smoke Fx')", timeout=20000)
+    page.wait_for_timeout(500)
+    check(page.locator(tsel).count() == 1 and page.locator(f"#psi-ongif [data-gif={json.dumps(cp)}]").count() == 0,
+          f"gif fx: renamed, its On a GIF tile is still there, at {to}")
     # Renamed while the panel was busy with its Formula ("left"): the app moves it itself.
     get_json(base + "/mock/formula-busy?n=1")
     lib_row(page, to)
