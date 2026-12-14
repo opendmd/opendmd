@@ -1056,6 +1056,10 @@ fn main() -> Result<()> {
     let mut cx_redraw = false;
     #[cfg(feature = "connect-test")]
     let mut cx_logged: Option<(u32, u8, opendmd_core::look::Look)> = None;
+    // A file that started and is not in the status yet: kept until a
+    // publish takes the lock (a skipped one, `PUBLISH_SKIPPED`, left the
+    // status on the file before until the next start).
+    let mut new_file: Option<opendmd_core::engine::NowPlaying> = None;
 
     loop {
         // 0. Safe start: extended once when the network comes up, then the
@@ -2530,7 +2534,6 @@ fn main() -> Result<()> {
         // anyway, published with the fields below in the lock step 4 already
         // takes. The browser's preview syncs its clock to these.
         let mut shown = None;
-        let mut new_file = None;
         let mut exhausted = false;
         let mut judged = None;
         // The next frame's due time, when this iteration may step the next
@@ -2954,7 +2957,7 @@ fn main() -> Result<()> {
             s.deadline_misses = deadline_misses;
             s.worst_lateness_ms = worst_lateness_ms;
             s.misses = misses;
-            if let Some(playing) = new_file {
+            if let Some(playing) = new_file.take() {
                 s.recent.started(&playing.path);
                 // Any other start ends what was kept (`opendmd_core::keep`).
                 use opendmd_core::keep::{Event, Fate};
