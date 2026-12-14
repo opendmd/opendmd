@@ -182,6 +182,9 @@ const NO_ENTRIES: &str = "matched no entries";
 static TRANSITIONS_CUT: AtomicU32 = AtomicU32::new(0);
 /// Transitions it cut for an upload instead (`heap.transitions_cut_upload`).
 static TRANSITIONS_CUT_UPLOAD: AtomicU32 = AtomicU32::new(0);
+/// Transitions cut because a formula look was held while several downloads
+/// ran at once (`heap.transitions_cut_look`).
+static TRANSITIONS_CUT_LOOK: AtomicU32 = AtomicU32::new(0);
 
 /// Safe start: from boot until [`config::SAFE_START`] has passed — counted
 /// from the later of boot and the network first coming up (`state::NET_UP`)
@@ -297,7 +300,7 @@ fn transition_gate(need: usize) -> bool {
     // downloads beside a dissolve and a held look took the heap to 4.9 KB).
     // Without a look, or one file at a time, dissolves run as ever.
     if !fallback && look > 0 && crate::stream::several_at_once() {
-        TRANSITIONS_CUT.fetch_add(1, Ordering::Relaxed);
+        TRANSITIONS_CUT_LOOK.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     let ok = free_heap() as usize >= need + config::TRANSITION_HEAP_RESERVE + look
@@ -320,6 +323,11 @@ const _: () = {
 /// Transitions cut for an upload since boot.
 pub(crate) fn transitions_cut_upload() -> u32 {
     TRANSITIONS_CUT_UPLOAD.load(Ordering::Relaxed)
+}
+
+/// Transitions cut for a formula look held beside several downloads.
+pub(crate) fn transitions_cut_look() -> u32 {
+    TRANSITIONS_CUT_LOOK.load(Ordering::Relaxed)
 }
 
 /// Whether a formula's still cache may take `take` more bytes of the heap
@@ -2451,7 +2459,7 @@ fn main() -> Result<()> {
         if eng.is_transitioning() && (look_crowded || crate::stream::uploads_within(config::UPLOAD_QUIET_S)) {
             eng.finish_transition(&mut canvas);
             if look_crowded {
-                TRANSITIONS_CUT.fetch_add(1, Ordering::Relaxed);
+                TRANSITIONS_CUT_LOOK.fetch_add(1, Ordering::Relaxed);
             } else {
                 TRANSITIONS_CUT_UPLOAD.fetch_add(1, Ordering::Relaxed);
             }
@@ -2874,26 +2882,28 @@ fn main() -> Result<()> {
         if off {
             looks.release(eng.display_mut(&mut canvas));
         }
-        // And for a cause (an upload, the heap under the line with
-        // several downloads at once or for a while, or under the floor,
-        // `opendmd_core::heap_hold`): the network side comes first. A
-        // passing dip (a status read) is ridden out.
-        let upload = crate::stream::uploads_within(config::HOLD_UPLOAD_S);
-        let download = crate::stream::several_at_once();
-        if let Some((cause, was)) = panel.glow_yield(looks.shown(eng.display(&canvas)), upload, download) {
+        // And whenever the heap runs low: the network side comes first.
+        if panel.glow_yield(looks.shown(eng.display(&canvas))) {
             log::info!(
-                "glow: given back for {} ({} B free, {} B after, largest {} B)",
-                cause.name(),
-                was,
-                free_heap(),
-                state::largest_free_block()
+                "glow: heap low ({} B free), its copy given back",
+                free_heap()
             );
         }
         state::GLOW_HELD.store(panel.glow_bytes() > 0, Ordering::Relaxed);
         // Then the formula look's buffers.
         let transitioning = eng.is_transitioning();
         state::TRANSITIONING.store(transitioning, Ordering::Relaxed);
-        if let Some((cause, was, low)) = looks.yield_heap(eng.display_mut(&mut canvas), transitioning, upload, download) {
+        // The formula look's for a cause (an upload, a refusal for heap,
+        // the heap under the line with a download under way or for a
+        // while, or under the floor, `opendmd_core::heap_hold`): the
+        // network side comes first. A passing dip (a status read) is
+        // ridden out.
+        let net = opendmd_core::heap_hold::Net {
+            upload: crate::stream::uploads_within(config::HOLD_UPLOAD_S),
+            download: crate::stream::transfers() > 0,
+            refused: crate::stream::refused_within(config::HOLD_UPLOAD_S),
+        };
+        if let Some((cause, was, low)) = looks.yield_heap(eng.display_mut(&mut canvas), transitioning, net) {
             log::info!(
                 "formula look: given back for {} ({} B free, {} B after, largest {} B; lowest while held {} B); back {} s after the last cause",
                 cause.name(),
@@ -4527,11 +4537,12 @@ fn heartbeat(
     log::info!(
         "heartbeat: heap {free} B free (largest {largest} B, floor {sampled_min} B{}, idf-min {min_free} B), refresh {refresh_real} Hz, \
          {started} GIFs started, {deadline_misses} deadline misses (worst {worst_lateness_ms} ms; {}), \
-         transitions cut {} (for uploads {}), streams aborted {}, main stack {} B unused, wifi {wifi} {ip} ({activity}{}), {schedule}{}{}{}{}{}{}{}; buffers{}",
+         transitions cut {} (for uploads {}, for a look {}), streams aborted {}, main stack {} B unused, wifi {wifi} {ip} ({activity}{}), {schedule}{}{}{}{}{}{}{}; buffers{}",
         floor.heartbeat(),
         misses.heartbeat(),
         TRANSITIONS_CUT.load(Ordering::Relaxed),
         TRANSITIONS_CUT_UPLOAD.load(Ordering::Relaxed),
+        TRANSITIONS_CUT_LOOK.load(Ordering::Relaxed),
         httpd::streams_aborted(),
         frametime::stack_unused(),
         ShortBeats(short),

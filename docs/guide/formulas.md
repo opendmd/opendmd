@@ -65,7 +65,7 @@ A Formula that draws over a GIF starts at Over, 100 %. One that covers the whole
 
 Settings › Panel has the look under **Formula over every GIF**: your Formulas and the bundled ones that can be a look, **Change…** for the chosen one's settings, and **None** to turn it off. A Formula that would take more than about 12 ms a frame over every GIF is listed as too heavy. The look moves about 50 times a second, or 25 if it takes more than 8 ms a frame, and the GIFs under it play at their own speed.
 
-The look is read from your saved Formulas, so a change you save reaches the panel a moment later. Delete the Formula and the look goes with it, as the app warns before you do. While you upload files, and for about 10 seconds after, the panel shows the GIFs without the look: the upload needs the memory. It does the same if memory runs short for another reason.
+The look is read from your saved Formulas, so a change you save reaches the panel a moment later. Delete the Formula and the look goes with it, as the app warns before you do. While you upload files, and for 10 to 12 seconds after, the panel shows the GIFs without the look: the upload needs the memory. It does the same if memory runs short for another reason.
 
 ## Open on my panel
 

@@ -155,6 +155,26 @@ pub fn note_upload() {
     UPLOAD_AT_S.store(s.max(1), Ordering::Relaxed);
 }
 
+/// The uptime second a request was last refused for want of heap (0: none
+/// yet): `http::admitted`, `files::affordable`.
+static REFUSED_AT_S: AtomicU32 = AtomicU32::new(0);
+
+/// A heavy request or a transfer was refused for want of heap now: the
+/// formula look gives way (`opendmd_core::heap_hold::Cause::Refused`).
+pub fn note_refused() {
+    // SAFETY: a read of the system timer.
+    let s = (unsafe { esp_idf_sys::esp_timer_get_time() } / 1_000_000) as u32;
+    REFUSED_AT_S.store(s.max(1), Ordering::Relaxed);
+}
+
+/// A request was refused for want of heap within the last `secs` seconds.
+pub fn refused_within(secs: u32) -> bool {
+    let at = REFUSED_AT_S.load(Ordering::Relaxed);
+    // SAFETY: a read of the system timer.
+    let now = (unsafe { esp_idf_sys::esp_timer_get_time() } / 1_000_000) as u32;
+    at != 0 && now.wrapping_sub(at) <= secs
+}
+
 /// An upload is in hand, or one was asked for, taken or finished within
 /// the last `secs` seconds: uploads come in runs (a folder, a client's
 /// retries), and the next one's peak may come at any moment
@@ -173,10 +193,8 @@ pub fn uploads_within(secs: u32) -> bool {
 static WAITING: AtomicU32 = AtomicU32::new(0);
 
 /// A transfer under way and another waiting behind it: several downloads
-/// at once (three from a script, a page of thumbnails), the network's big
-/// need the formula look and the glow make room for
-/// (`opendmd_core::heap_hold::Cause::Download`). One file at a time (the
-/// Now preview's fetch at each GIF) is not.
+/// at once (three from a script, a page of thumbnails). With a formula
+/// look held, a dissolve is cut then (`main::transition_gate`).
 pub fn several_at_once() -> bool {
     BUSY.load(Ordering::Relaxed) && WAITING.load(Ordering::Relaxed) > 0
 }

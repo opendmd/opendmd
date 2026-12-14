@@ -24,8 +24,8 @@
 //! after a refusal, at each file, and between frames once it may). They
 //! are given back for a cause, not for a passing dip
 //! (`opendmd_core::heap_hold`, `config::HOLD_FLOOR` and after): an upload,
-//! the free heap under the line with several downloads at once or for
-//! half a second on end, or under the floor (after the glow's copy; never during a transition: the
+//! a request refused for heap, the free heap under the line with a
+//! download under way or for half a second on end, or under the floor (after the glow's copy; never during a transition: the
 //! transition gate counts the look instead, `config::LOOK_TRANSITION_MARGIN`,
 //! and cuts the dissolve); and taken again 10 s after the last cause. They
 //! also go in night mode's dark, for the panel test, while paused (the
@@ -216,7 +216,7 @@ mod with_psi {
     use super::*;
     use crate::state::free_heap;
     use opendmd_core::fx_psi::FormulaLook;
-    use opendmd_core::heap_hold::{Cause, Hold};
+    use opendmd_core::heap_hold::{Cause, Hold, Net};
     use std::time::Instant;
 
     /// A refused take is asked again no sooner than this.
@@ -250,7 +250,7 @@ mod with_psi {
                 saved: None,
                 over: None,
                 refused: None,
-                hold: Hold::new(config::hold_rules(config::LOOK_TAKE_MARGIN)),
+                hold: Hold::new(config::hold_rules()),
                 retry_at: None,
             }
         }
@@ -521,6 +521,9 @@ mod with_psi {
             if let Some(l) = self.active().filter(|l| l.is_held()) {
                 l.release(display);
             }
+            // (Not a give-back: taken again at once when it draws next,
+            // whatever caused the last one.)
+            self.hold.reset();
             self.publish();
         }
 
@@ -531,6 +534,7 @@ mod with_psi {
         pub fn let_go(&mut self) {
             if let Some(l) = self.active().filter(|l| l.is_held()) {
                 l.let_go();
+                self.hold.reset();
                 self.publish();
             }
         }
@@ -543,8 +547,9 @@ mod with_psi {
             }
         }
 
-        /// The pass's step of the hold policy (`upload`: one in hand or a
-        /// moment ago; `download`: several downloads at once): for a cause, the buffers go back (not while a
+        /// The pass's step of the hold policy (`net`: an upload in hand or
+        /// a moment ago, a download under way, a refusal for heap a moment
+        /// ago): for a cause, the buffers go back (not while a
         /// transition runs: during one, the gate counts the look instead).
         /// The cause, the free heap just before and the lowest free heap
         /// seen while they were held, if they went.
@@ -553,8 +558,7 @@ mod with_psi {
             &mut self,
             display: &mut Canvas,
             transitioning: bool,
-            upload: bool,
-            download: bool,
+            net: Net,
         ) -> Option<(Cause, u32, u32)> {
             let (need, held) = {
                 let l = self.active_ref()?;
@@ -562,7 +566,7 @@ mod with_psi {
             };
             let now = since_boot();
             let free = free_heap();
-            let cause = self.hold.step(now, free, need, held, upload, download);
+            let cause = self.hold.step(now, free, need, held, net);
             let gave = match cause {
                 Some(c) if held && !transitioning => {
                     if let Some(l) = self.active() {
@@ -634,8 +638,7 @@ mod without {
             &mut self,
             _: &mut Canvas,
             _: bool,
-            _: bool,
-            _: bool,
+            _: opendmd_core::heap_hold::Net,
         ) -> Option<(opendmd_core::heap_hold::Cause, u32, u32)> {
             let _ = (config::GLOW_YIELD_HEAP, &SOURCE, &HELD, &ERROR, &NOTE, Ordering::Relaxed);
             None

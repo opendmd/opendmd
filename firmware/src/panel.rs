@@ -10,8 +10,7 @@
 use anyhow::{bail, Result};
 use esp_idf_sys::hub75;
 use opendmd_core::canvas::{Canvas, DirtyMap, Rgb, HEIGHT, WIDTH};
-use opendmd_core::heap_hold::{Cause, Hold};
-use opendmd_core::look::{tint, Glow, GlowLevel, Look, GLOW_BYTES, GLOW_STEP};
+use opendmd_core::look::{tint, Glow, GlowLevel, Look, GLOW_STEP};
 use opendmd_core::panel_timing::PanelTiming;
 use opendmd_core::scan::{Budget, Judge, Pacer, Pacing, Reading};
 use std::sync::atomic::Ordering::Relaxed;
@@ -19,15 +18,6 @@ use std::time::{Duration, Instant};
 
 use crate::config;
 use crate::state::free_heap;
-
-/// The glow's margin at a take over its copy and the yield line: the take
-/// stays at `config::GLOW_TAKE_HEAP` (40 KB).
-const GLOW_MARGIN: usize = config::GLOW_TAKE_HEAP - GLOW_BYTES - config::GLOW_YIELD_HEAP;
-
-/// The hold policy's clock: the time since boot.
-fn since_boot() -> Duration {
-    Duration::from_micros(crate::uclock::now_us())
-}
 
 /// Panel geometry, pin map and timing, as Rust-side plain data.
 #[derive(Clone, Copy, Debug)]
@@ -117,9 +107,6 @@ pub struct Panel {
     look: Look,
     /// Phosphor glow: what the panel shows, while it is held (12 KB).
     glow: Glow,
-    /// When the glow's copy may be taken and when it goes back
-    /// ([`Panel::glow_yield`], `opendmd_core::heap_hold`).
-    glow_hold: Hold,
     /// When the glow last stepped.
     stepped: Instant,
     /// The tint changed: the next blit pushes every pixel (with glow on,
@@ -359,7 +346,6 @@ impl Panel {
             shown_brightness: None,
             look: Look::Colour,
             glow: Glow::new(GlowLevel::Off),
-            glow_hold: Hold::new(config::hold_rules(GLOW_MARGIN)),
             stepped: Instant::now(),
             repaint: false,
             glow_stats: GlowStats::default(),
@@ -514,12 +500,10 @@ impl Panel {
         if canvas.dirty().is_clean() && !self.glow.is_decaying() {
             return 0;
         }
-        // Glow takes its copy only with the heap to spare and no cause to
-        // give it back in the last `HOLD_CALM` (and keeps it until
-        // `glow_yield` sees one).
+        // Glow takes its copy only with the heap to spare (and keeps it
+        // until `glow_yield` sees the heap low).
         let glowing = self.glow.level() != GlowLevel::Off
-            && (self.glow.is_held()
-                || self.glow_hold.may_take(since_boot(), free_heap(), GLOW_BYTES as u32));
+            && (self.glow.is_held() || free_heap() as usize >= config::GLOW_TAKE_HEAP);
         let (pushed, waited) = if !glowing {
             // (The caller marked everything for a new tint.)
             self.repaint = false;
@@ -675,25 +659,15 @@ impl Panel {
         }
     }
 
-    /// A cause to give the glow's copy back (`opendmd_core::heap_hold`: an
-    /// upload, the free heap under `config::GLOW_YIELD_HEAP` with several
-    /// downloads at once or for a while, or under `config::HOLD_FLOOR`; `upload` and
-    /// `download` say whether one is in hand):
-    /// give it back now, pushing the rows that were still fading as
-    /// `canvas` (the picture on display) so nothing is left half-faded. The
-    /// cause and the free heap just before, if it let go. Called by the
-    /// main loop every iteration: a heap read and the policy's step.
-    pub fn glow_yield(&mut self, canvas: &Canvas, upload: bool, download: bool) -> Option<(Cause, u32)> {
-        let now = since_boot();
-        let free = free_heap();
-        let held = self.glow.is_held();
-        let cause = self.glow_hold.step(now, free, GLOW_BYTES as u32, held, upload, download);
-        let gave = cause.filter(|_| held).map(|c| {
-            self.glow_hold.gave_back(now, c, free);
-            (c, free)
-        });
-        crate::state::GLOW_NOTE.note(&self.glow_hold, now);
-        gave?;
+    /// The heap is low (under `config::GLOW_YIELD_HEAP`): give the glow's
+    /// copy back now, pushing the rows that were still fading as `canvas`
+    /// (the picture on display) so nothing is left half-faded. True if it
+    /// let go. Called by the main loop every iteration; a heap read while
+    /// the copy is held, nothing otherwise.
+    pub fn glow_yield(&mut self, canvas: &Canvas) -> bool {
+        if !self.glow.is_held() || free_heap() as usize >= config::GLOW_YIELD_HEAP {
+            return false;
+        }
         let rows = self.glow.release();
         let mut map = DirtyMap::default();
         for y in 0..HEIGHT {
@@ -711,7 +685,7 @@ impl Panel {
         );
         self.glow_stats.releases += 1;
         self.glow_stats.yields += 1;
-        gave
+        true
     }
 
     /// The glow's heartbeat piece (empty while off): what it holds, and the

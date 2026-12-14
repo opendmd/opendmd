@@ -10,7 +10,13 @@ a passing dip (firmware formula_look.rs, opendmd_core::heap_hold):
           look may go; then held > 0 again within 15 s (device time) of the load's end
   heap    the status's heap floor before and after the load, the look's lowest free heap while
           held (formula_look.low) and its give-backs (formula_look.yielded, the console's
-          `formula look: given back for` lines), reported for the comparison with an older image
+          `formula look: given back for` lines); with EMU_LOOK_BASE_FLOOR (B, the same lane's floor
+          under load on the image before) it fails if the floor under load is lower than that by
+          more than EMU_LOOK_FLOOR_TOL (default 4096 B)
+
+The floor is a weak judge in the emulator: its network alone takes the heap to ~5-10 KB under
+this load with no look held, run to run, and its network can stall under the load (no answer
+at all; seen on 1.1.0 in four runs of four), which fails the lane as "network stall".
 
 Prints EMU_LOOK_OK. `--look-formula` picks the look (default @formula:glitter). Correctness only,
 never timing: the emulator's heap is not a test board's.
@@ -110,7 +116,10 @@ def run(a, sim, rom, fail_rx) -> int:
             print(f"      api-load: {l}", flush=True)
         if r.returncode != 0:
             bad("load", f"api-load exited {r.returncode}: {(r.stderr or r.stdout)[-300:]}")
-        st = api.status()
+        try:
+            st = api.status()
+        except LaneFail as e:
+            raise LaneFail(f"network stall: the device no longer answers after the load ({e})")
         load_end = st["uptime_secs"]
         during = fl(st)
         back_at = None
@@ -137,6 +146,14 @@ def run(a, sim, rom, fail_rx) -> int:
               f"yielded {fl(st).get('yielded')}; low now {fl(st).get('low')}", flush=True)
         for _, g in gave[:5]:
             print(f"      {g.group(0)}", flush=True)
+        base = os.environ.get("EMU_LOOK_BASE_FLOOR")
+        if base:
+            tol = int(os.environ.get("EMU_LOOK_FLOOR_TOL", "4096"))
+            got = st["heap"]["floor"]
+            if got < int(base) - tol:
+                bad("floor", f"{got} B under load, lower than the image before's {base} B by more than {tol} B")
+            else:
+                ok("floor", f"{got} B under load, the image before's {base} B (tolerance {tol} B)")
         emu.check()
     except LaneFail as e:
         print(f"EMU_LOOK_FAIL: {e}")

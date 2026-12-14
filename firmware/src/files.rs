@@ -48,6 +48,8 @@ pub fn affordable(req: &mut Req) -> Result<bool> {
     let Err(r) = opendmd_core::admit::admit(ask, heap) else {
         return Ok(true);
     };
+    // The formula look gives way (`opendmd_core::heap_hold`).
+    crate::stream::note_refused();
     log::warn!(
         "refusing {}: {} ({free} B free, largest block {largest} B; a response needs {} B to start)",
         req.path(),

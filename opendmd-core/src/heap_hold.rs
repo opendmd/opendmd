@@ -1,24 +1,25 @@
 //! When the panel may hold a buffer it can do without (the Formula look's
-//! working memory and picture, the Phosphor glow's copy) beside the
-//! network's needs, and when it gives one back.
+//! working memory and picture) beside the network's needs, and when it
+//! gives it back.
 //!
 //! - **Take by need.** A buffer is taken only with its own bytes, the
 //!   yield line and a margin free ([`Rules::take_at`]).
 //! - **Give back for a cause, not a sample.** The causes ([`Cause`]): an
-//!   upload in hand (or just asked for or finished); the free heap under
-//!   the line while several downloads run at once (files sent from the
-//!   card, one after another; not a status reply, nor one file); the free heap under the line on every pass for
-//!   [`Rules::sustain`] (a real shortage, not a status reply's 25 ms); the
-//!   free heap under [`Rules::floor`] at any pass. A dip that is none of
-//!   these is ridden out.
+//!   upload in hand (or just asked for or finished); a request refused for
+//!   want of heap a moment ago; the free heap under the line while a
+//!   download runs (a file sent from the card; not a status reply); the
+//!   free heap under the line on every pass for [`Rules::sustain`] (a real
+//!   shortage, not a status reply's 25 ms); the free heap under
+//!   [`Rules::floor`] at any pass. A dip that is none of these is ridden
+//!   out.
 //! - **Come back [`Rules::calm`] after the last cause.** The wait restarts
 //!   only on a cause. While a buffer is not held its causes are read on the
 //!   heap as it would be with it held (the free heap less its bytes), so
 //!   three downloads that would take a held look under the floor keep it
 //!   waiting, and a status read that would not, does not.
 //!
-//! The firmware steps one [`Hold`] per buffer each pass of its main loop
-//! (`formula_look::Looks`, `Panel`'s glow), on its own clock (`now`: any
+//! The firmware steps a [`Hold`] each pass of its main loop
+//! (`formula_look::Looks`), on its own clock (`now`: any
 //! monotonic `Duration`).
 
 use core::time::Duration;
@@ -28,8 +29,10 @@ use core::time::Duration;
 pub enum Cause {
     /// An upload in hand, or asked for, taken or finished a moment ago.
     Upload,
-    /// The free heap under the line with several downloads at once.
+    /// The free heap under the line with a download under way.
     Download,
+    /// A request was refused for want of heap a moment ago.
+    Refused,
     /// The free heap under the line for [`Rules::sustain`] on end.
     Low,
     /// The free heap under [`Rules::floor`].
@@ -42,6 +45,7 @@ impl Cause {
         match self {
             Cause::Upload => "upload",
             Cause::Download => "download",
+            Cause::Refused => "refused",
             Cause::Low => "low",
             Cause::Floor => "floor",
         }
@@ -54,6 +58,7 @@ impl Cause {
             Cause::Low => 2,
             Cause::Floor => 3,
             Cause::Download => 4,
+            Cause::Refused => 5,
         }
     }
 
@@ -63,6 +68,7 @@ impl Cause {
             2 => Some(Cause::Low),
             3 => Some(Cause::Floor),
             4 => Some(Cause::Download),
+            5 => Some(Cause::Refused),
             _ => None,
         }
     }
@@ -88,6 +94,16 @@ impl Rules {
     pub fn take_at(&self, need: u32) -> u32 {
         need.saturating_add(self.line).saturating_add(self.margin)
     }
+}
+
+/// What the network is doing at a step: an upload in hand (or a moment
+/// ago), a download under way, a request refused for want of heap a
+/// moment ago.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Net {
+    pub upload: bool,
+    pub download: bool,
+    pub refused: bool,
 }
 
 /// A give-back: why, the free heap then (before the buffer went) and when.
@@ -137,28 +153,18 @@ impl Hold {
     }
 
     /// One pass at `now`: the free heap `free`, the buffer's bytes `need`,
-    /// whether it is `held`, whether an upload is in hand (or a moment
-    /// ago), whether several downloads run at once (`download`). The cause, if any; the caller gives a held buffer back for it
-    /// (when it can: not during a transition) and says so ([`gave_back`]).
-    /// A cause the caller could not act on is given again at every step
-    /// while the buffer is held: a floor met during a transition gives the
-    /// buffer back as soon as the transition is over.
+    /// whether it is `held`, what the network is doing (`net`). The cause,
+    /// if any; the caller gives a held buffer back for it (when it can: not
+    /// during a transition) and says so ([`gave_back`]). A cause the caller
+    /// could not act on is given again at every step while the buffer is
+    /// held: a floor met during a transition gives the buffer back as soon
+    /// as the transition is over.
     ///
     /// [`gave_back`]: Self::gave_back
-    pub fn step(
-        &mut self,
-        now: Duration,
-        free: u32,
-        need: u32,
-        held: bool,
-        upload: bool,
-        download: bool,
-    ) -> Option<Cause> {
+    pub fn step(&mut self, now: Duration, free: u32, need: u32, held: bool, net: Net) -> Option<Cause> {
         // Not held: the heap as it would be with it.
         let seen = if held { free } else { free.saturating_sub(need) };
-        if held {
-            self.low = Some(self.low.map_or(free, |l| l.min(free)));
-        }
+        self.low = held.then(|| self.low.map_or(free, |l| l.min(free)));
         let sustained = if seen < self.rules.line {
             let since = *self.under_since.get_or_insert(now);
             now.saturating_sub(since) >= self.rules.sustain
@@ -166,11 +172,13 @@ impl Hold {
             self.under_since = None;
             false
         };
-        let cause = if upload {
+        let cause = if net.upload {
             Some(Cause::Upload)
+        } else if net.refused {
+            Some(Cause::Refused)
         } else if seen < self.rules.floor {
             Some(Cause::Floor)
-        } else if download && seen < self.rules.line {
+        } else if net.download && seen < self.rules.line {
             Some(Cause::Download)
         } else if sustained {
             Some(Cause::Low)
@@ -248,17 +256,20 @@ mod tests {
     const KB: u32 = 1024;
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
-    /// The firmware's look: the 20 KB line, a 12 KB floor, 500 ms, 10 s,
-    /// a 4 KB margin.
+    /// The firmware's look: the 20 KB line, a 13 KB floor (`admit::FLOOR`),
+    /// 500 ms, 10 s, an 8 KB margin.
     fn look_rules() -> Rules {
         Rules {
             line: 20 * KB,
-            floor: 12 * KB,
+            floor: crate::admit::FLOOR,
             sustain: MS(500),
             calm: Duration::from_secs(10),
-            margin: 4 * KB,
+            margin: 8 * KB,
         }
     }
+
+    /// The documented status read's dip: ~13 KB for ~30 ms.
+    const STATUS_DIP: u32 = 13 * KB;
 
     /// A look that does not draw (scratch, picture, box: ~21.5 KB).
     const PLAIN: u32 = 21_500;
@@ -300,7 +311,8 @@ mod tests {
             }
             let f = free(held);
             r.floor = r.floor.min(f);
-            if let Some(c) = hold.step(now, f, need, held, upload(t), download(t)) {
+            let net = Net { upload: upload(t), download: download(t), refused: false };
+            if let Some(c) = hold.step(now, f, need, held, net) {
                 if held {
                     hold.gave_back(now, c, f);
                     held = false;
@@ -358,7 +370,7 @@ mod tests {
     fn polled(t: u64) -> u32 {
         let base = 54_500;
         if t % 2000 < 30 {
-            base - 13 * KB
+            base - STATUS_DIP
         } else {
             base
         }
@@ -373,7 +385,7 @@ mod tests {
         // (Taken at the first pass clear of a poll.)
         assert!(held_from(&r, 100, 60_000));
         // The dips were seen: the lowest while held is the poll's.
-        assert_eq!(h.low(), Some(54_500 - 13 * KB - PLAIN));
+        assert_eq!(h.low(), Some(54_500 - STATUS_DIP - PLAIN));
         // Red: the old rule held it until the first poll after its take
         // (2 s), and never took it again.
         let old = old_policy(PLAIN, 60_000, 10, polled);
@@ -389,9 +401,11 @@ mod tests {
         let mut h = Hold::new(look_rules());
         let r = run(&mut h, PAINTS, 30_000, 10, |_| 49_152 + 1024, |_| false, |_| false);
         assert_eq!((r.takes, r.yields.len()), (0, 0));
-        // ... and with 54 KB it is, and holds under polls.
+        // ... and taken at its threshold (its bytes, the line, the margin)
+        // it holds under status reads that each take 13 KB.
+        let at = look_rules().take_at(PAINTS);
         let mut h = Hold::new(look_rules());
-        let r = run(&mut h, PAINTS, 30_000, 10, |t| if t % 2000 < 30 { 54 * KB - 6 * KB } else { 54 * KB }, |_| false, |_| false);
+        let r = run(&mut h, PAINTS, 30_000, 10, |t| if t % 2000 < 30 { at - STATUS_DIP } else { at }, |_| false, |_| false);
         assert_eq!((r.takes, r.yields.len()), (1, 0));
         assert!(held_from(&r, 100, 30_000));
     }
@@ -465,6 +479,54 @@ mod tests {
     }
 
     #[test]
+    fn a_status_read_beside_one_download_gives_it_back() {
+        // A look held with 12 KB over the line. One download takes 5 KB
+        // (still over the line): held. A status read beside it takes the
+        // heap under the line (but over the floor): with the download
+        // under way that is a cause at once, not a dip ridden out for
+        // 500 ms close to `admit::FLOOR`. (Taken at its threshold, 8 KB
+        // over, the same read would meet the floor: a cause too.)
+        let at = look_rules().take_at(PLAIN) + 4 * KB;
+        let one = |t: u64| (5_000..15_000).contains(&t);
+        let base = move |t: u64| at - if one(t) { 5 * KB } else { 0 } - if t % 2000 < 30 { STATUS_DIP } else { 0 };
+        let mut h = Hold::new(look_rules());
+        let r = run(&mut h, PLAIN, 30_000, 5, base, |_| false, one);
+        assert_eq!(r.yields.len(), 1, "{:?}", r.yields);
+        assert_eq!((r.yields[0].0, r.yields[0].1), (6_000, Cause::Download));
+        // The heap with it held never went under the floor.
+        assert!(r.floor >= crate::admit::FLOOR, "{}", r.floor);
+        // The download alone (no status read beside it) is not a cause.
+        let alone = move |t: u64| at - if one(t) { 5 * KB } else { 0 };
+        let mut h = Hold::new(look_rules());
+        let r = run(&mut h, PLAIN, 30_000, 5, alone, |_| false, one);
+        assert!(r.yields.is_empty());
+        // Nor the status read alone.
+        let reads = move |t: u64| at - if t % 2000 < 30 { STATUS_DIP } else { 0 };
+        let mut h = Hold::new(look_rules());
+        let r = run(&mut h, PLAIN, 30_000, 5, reads, |_| false, |_| false);
+        assert!(r.yields.is_empty());
+    }
+
+    #[test]
+    fn a_refused_request_gives_it_back() {
+        let mut h = Hold::new(look_rules());
+        let net = Net { refused: true, ..Net::default() };
+        assert_eq!(h.step(MS(0), 40 * KB, PLAIN, true, net), Some(Cause::Refused));
+        h.gave_back(MS(0), Cause::Refused, 40 * KB);
+        assert!(!h.may_take(MS(9_999), 80 * KB, PLAIN));
+        assert!(h.may_take(MS(10_000), 80 * KB, PLAIN));
+    }
+
+    #[test]
+    fn low_is_none_when_not_held() {
+        let mut h = Hold::new(look_rules());
+        h.step(MS(0), 30 * KB, PLAIN, true, Net::default());
+        assert_eq!(h.low(), Some(30 * KB));
+        h.step(MS(10), 60 * KB, PLAIN, false, Net::default());
+        assert_eq!(h.low(), None);
+    }
+
+    #[test]
     fn an_upload_gives_it_back_and_it_is_back_ten_seconds_after() {
         // An upload from 5 s to 12 s (in hand, or a moment ago); the heap
         // itself fine throughout.
@@ -523,26 +585,26 @@ mod tests {
         let mut h = Hold::new(look_rules());
         let t = |ms| MS(ms);
         // In a transition: under the floor, not given back by the caller.
-        assert_eq!(h.step(t(0), 5 * KB, PLAIN, true, false, false), Some(Cause::Floor));
+        assert_eq!(h.step(t(0), 5 * KB, PLAIN, true, Net::default()), Some(Cause::Floor));
         // Still in it, the heap back up: the cause stands.
-        assert_eq!(h.step(t(10), 30 * KB, PLAIN, true, false, false), Some(Cause::Floor));
+        assert_eq!(h.step(t(10), 30 * KB, PLAIN, true, Net::default()), Some(Cause::Floor));
         // Over: given back now.
-        assert_eq!(h.step(t(400), 30 * KB, PLAIN, true, false, false), Some(Cause::Floor));
+        assert_eq!(h.step(t(400), 30 * KB, PLAIN, true, Net::default()), Some(Cause::Floor));
         h.gave_back(t(400), Cause::Floor, 30 * KB);
         // Back 10 s after the cause itself (the heap fine since).
         assert!(!h.may_take(t(9_999), 60 * KB, PLAIN));
         assert!(h.may_take(t(10_000), 60 * KB, PLAIN));
         // A cause met while not held is not carried into the next hold.
         let mut h = Hold::new(look_rules());
-        assert_eq!(h.step(t(0), 5 * KB, PLAIN, false, false, false), Some(Cause::Floor));
+        assert_eq!(h.step(t(0), 5 * KB, PLAIN, false, Net::default()), Some(Cause::Floor));
         h.took();
-        assert_eq!(h.step(t(10_000), 60 * KB, PLAIN, true, false, false), None);
+        assert_eq!(h.step(t(10_000), 60 * KB, PLAIN, true, Net::default()), None);
     }
 
     #[test]
     fn a_new_look_does_not_inherit_the_wait() {
         let mut h = Hold::new(look_rules());
-        assert_eq!(h.step(MS(0), 8 * KB, PLAIN, true, false, false), Some(Cause::Floor));
+        assert_eq!(h.step(MS(0), 8 * KB, PLAIN, true, Net::default()), Some(Cause::Floor));
         h.gave_back(MS(0), Cause::Floor, 8 * KB);
         assert!(!h.may_take(MS(1_000), 60 * KB, PLAIN));
         h.reset();
@@ -553,10 +615,10 @@ mod tests {
 
     #[test]
     fn cause_bytes_round_trip() {
-        for c in [Cause::Upload, Cause::Download, Cause::Low, Cause::Floor] {
+        for c in [Cause::Upload, Cause::Download, Cause::Refused, Cause::Low, Cause::Floor] {
             assert_eq!(Cause::from_u8(c.as_u8()), Some(c));
         }
         assert_eq!(Cause::from_u8(0), None);
-        assert_eq!(look_rules().take_at(PLAIN), PLAIN + 24 * KB);
+        assert_eq!(look_rules().take_at(PLAIN), PLAIN + 28 * KB);
     }
 }

@@ -192,9 +192,6 @@ pub fn largest_free_block() -> usize {
 /// the settings.
 pub static GLOW_HELD: AtomicBool = AtomicBool::new(false);
 
-/// The glow copy's give-backs (`/api/status` `glow_yielded`).
-pub static GLOW_NOTE: HoldNote = HoldNote::new();
-
 /// What a held buffer's [`opendmd_core::heap_hold::Hold`] says, for
 /// `/api/status` (written by the main loop, read by the handlers): its last
 /// give-back (why, the free heap just before, when), how many, the lowest

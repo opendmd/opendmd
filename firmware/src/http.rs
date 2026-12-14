@@ -2488,6 +2488,8 @@ pub(crate) fn admitted(req: &mut Req, ask: Ask) -> Result<bool> {
                 heap.free,
                 heap.largest
             );
+            // The formula look gives way (`opendmd_core::heap_hold`).
+            crate::stream::note_refused();
             refuse_heavy(req, "")?;
             Ok(false)
         }
@@ -3336,15 +3338,16 @@ fn main_stack_json() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let cut = crate::TRANSITIONS_CUT.load(Relaxed);
     let up = crate::transitions_cut_upload();
+    let look = crate::transitions_cut_look();
     #[cfg(feature = "probe")]
     return format!(
-        r#","transitions_cut":{cut},"transitions_cut_upload":{up},"main_stack":{},"pushed":{}"#,
+        r#","transitions_cut":{cut},"transitions_cut_upload":{up},"transitions_cut_look":{look},"main_stack":{},"pushed":{}"#,
         crate::state::MAIN_STACK_UNUSED.load(Relaxed),
         crate::state::PIXELS_PUSHED.load(Relaxed)
     ) + &rtc_heap_json();
     #[cfg(not(feature = "probe"))]
     {
-        format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up}"#) + &rtc_heap_json()
+        format!(r#","transitions_cut":{cut},"transitions_cut_upload":{up},"transitions_cut_look":{look}"#) + &rtc_heap_json()
     }
 }
 
@@ -3419,13 +3422,13 @@ fn boot_formula_json() -> String {
     }
 }
 
-/// The end of the status object: `"look","glow","glow_held","glow_yielded","formula_look",
+/// The end of the status object: `"look","glow","glow_held","formula_look",
 /// "boot_formula","max_brightness","brightness_safe_max","safe_start_until","scan"`
 /// (see the API table), from the settings and the main loop's flags.
 fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLevel, max_brightness: u8) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
-        r#""look":"{}","glow":"{}","glow_held":{},"glow_yielded":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
+        r#""look":"{}","glow":"{}","glow_held":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
         look.name(),
         glow.name(),
         if crate::state::GLOW_HELD.load(Relaxed) {
@@ -3433,7 +3436,6 @@ fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLeve
         } else {
             0
         },
-        crate::state::GLOW_NOTE.yielded_json(),
         formula_look_json(),
         boot_formula_json(),
         max_brightness,
