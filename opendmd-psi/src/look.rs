@@ -17,6 +17,7 @@
 
 use crate::{Error, Program};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 pub use crate::meta::BLENDS;
 
@@ -275,10 +276,10 @@ pub fn set(src: &str, blend: &str, amount: u8) -> Option<String> {
 }
 
 /// `src` with its `nth` declaration whose first word is `word` (`name`,
-/// `about`, `control`, `look`; `nth` counts `control`s) replaced by
-/// `line`, taken out when `line` is empty, or — when there is none —
-/// `line` put in among the declarations at the top, in their usual order
-/// (`psi`, `name`, `about`, `control`, `look`). Text only: the result is
+/// `about`, `control`, `cue`, `look`; `nth` counts `control`s and `cue`s)
+/// replaced by `line`, taken out when `line` is empty, or — when there is
+/// none — `line` put in among the declarations at the top, in their usual
+/// order (`psi`, `name`, `about`, `control`, `cue`, `look`). Text only: the result is
 /// not compiled (the caller does), and `line` is written as given. The
 /// declarations are the statements at the formula's top whose first word
 /// is one (blank lines and comments between them skipped), as the
@@ -287,8 +288,8 @@ pub fn set(src: &str, blend: &str, amount: u8) -> Option<String> {
 #[inline(never)]
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
 pub fn declare(src: &str, word: &str, nth: usize, line: &str) -> String {
-    const ORDER: [&str; 5] = ["psi", "name", "about", "control", "look"];
-    let rank = |w: &str| ORDER.iter().position(|&o| o == w).unwrap_or(5);
+    const ORDER: [&str; 6] = ["psi", "name", "about", "control", "cue", "look"];
+    let rank = |w: &str| ORDER.iter().position(|&o| o == w).unwrap_or(6);
     let me = rank(word);
     // (Bytes and `get`, never `[a..b]` of a str: a slice's panic brings
     // core::fmt, ~8 KB gz of the web module.)
@@ -337,7 +338,7 @@ pub fn declare(src: &str, word: &str, nth: usize, line: &str) -> String {
             at = next;
             continue;
         }
-        if i >= b.len() || rank(w) == 5 || b.get(k) == Some(&b'=') {
+        if i >= b.len() || rank(w) == 6 || b.get(k) == Some(&b'=') {
             break;
         }
         first.get_or_insert(i);
@@ -423,5 +424,107 @@ fn decimal(s: &mut String, whole: u32, frac: u32, places: u32) {
     }
     for &c in &b[n..end] {
         s.push(char::from(c));
+    }
+}
+
+/// A formula's `cue` lines as written ([`cue_set`]'s): each cue's name and
+/// frames, in order, read from the text (a formula that does not compile
+/// yet has them too), and where its statement is: (start, end of its code
+/// before a comment, end, past its `;` or line break).
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn cue_lines(src: &str) -> Vec<(String, Vec<u16>, [usize; 4])> {
+    let b = src.as_bytes();
+    let part = |a: usize, e: usize| src.get(a..e).unwrap_or("");
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        while at < b.len() && matches!(b[at], b' ' | b'\t' | b'\r' | b'\n' | b';') {
+            at += 1;
+        }
+        let i = at;
+        let mut e = i;
+        while e < b.len() && word(b[e]) {
+            e += 1;
+        }
+        let w = part(i, e);
+        let mut k = e;
+        while k < b.len() && matches!(b[k], b' ' | b'\t') {
+            k += 1;
+        }
+        // Its end, and its code's end (before a comment, spaces off).
+        let (mut end, mut quote, mut code) = (i, false, None);
+        while end < b.len() && b[end] != b'\n' && (quote || b[end] != b';') {
+            if !quote && matches!(b[end], b'-' | b'/') && b.get(end + 1) == Some(&b[end]) {
+                code = Some(end);
+                while end < b.len() && b[end] != b'\n' {
+                    end += 1;
+                }
+                break;
+            }
+            quote ^= b[end] == b'"';
+            end += 1;
+        }
+        let mut c = code.unwrap_or(end);
+        while c > i && matches!(b[c - 1], b' ' | b'\t' | b'\r') {
+            c -= 1;
+        }
+        let next = (end + 1).min(b.len());
+        if e == i && end > i && matches!(b[i], b'-' | b'/') && b.get(i + 1) == Some(&b[i]) {
+            at = next;
+            continue;
+        }
+        let decl = matches!(w, "psi" | "name" | "about" | "control" | "look" | "cue" | "loop" | "fps" | "smooth");
+        if i >= b.len() || !decl || b.get(k) == Some(&b'=') {
+            break;
+        }
+        if w == "cue" {
+            let mut n = k;
+            while n < b.len() && word(b[n]) {
+                n += 1;
+            }
+            let name = part(k, n);
+            let frames = part(n, c)
+                .trim_start()
+                .strip_prefix('=')
+                .unwrap_or("")
+                .split(',')
+                .filter_map(|f| f.trim().parse::<u16>().ok())
+                .collect();
+            if !name.is_empty() {
+                out.push((String::from(name), frames, [i, c, end, next]));
+            }
+        }
+        at = next;
+    }
+    out
+}
+
+/// `src` with cue `name`'s frames set to `frames` (`cue name = 4, 12`; a
+/// comment after it kept), its line taken out when `frames` is empty, or
+/// put in after the other cues when it has none: the editor's frame strip.
+/// Text only, as [`declare`].
+#[cfg_attr(target_arch = "xtensa", optimize(size))]
+pub fn cue_set(src: &str, name: &str, frames: &[u16]) -> String {
+    let mut line = String::from("cue ");
+    line.push_str(name);
+    line.push_str(" =");
+    for (k, &f) in frames.iter().enumerate() {
+        line.push_str(if k == 0 { " " } else { ", " });
+        decimal(&mut line, u32::from(f), 0, 0);
+    }
+    let found = cue_lines(src).into_iter().position(|c| c.0 == name);
+    match (found, frames.is_empty()) {
+        (Some(k), false) => {
+            let [a, c, ..] = cue_lines(src)[k].2;
+            let mut o = String::with_capacity(src.len() + 8);
+            o.push_str(src.get(..a).unwrap_or(""));
+            o.push_str(&line);
+            o.push_str(src.get(c..).unwrap_or(""));
+            o
+        }
+        (Some(k), true) => declare(src, "cue", k, ""),
+        (None, false) => declare(src, "cue", usize::MAX, &line),
+        (None, true) => String::from(src),
     }
 }

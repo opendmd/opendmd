@@ -8946,7 +8946,7 @@ def formulas_newer_panel_checks(browser, errors: list[str]) -> None:
     (ov / "formulas").mkdir()
     (ov / "formulas" / "kept-new.psi").write_text('name "Kept new"\ngray(x)\n')
     psb_file = ov / "formulas" / "kept-new.psb"
-    psb_file.write_bytes(b"PSB\x04\x00\x08Kept new" + bytes(40))
+    psb_file.write_bytes(b"PSB\x05\x00\x08Kept new" + bytes(40))
     before = psb_file.read_bytes()
     proc, b2 = start_mock(["--root", str(CARD), "--overlay", str(ov), "--psi-abi", "99"])
     try:
@@ -9218,7 +9218,7 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
     enc = page.evaluate("(s) => import('./js/psishow.js').then(m => m.fpath({src: s, a: 0.5}))", src)
     psb = enc[len("@formula?psb="):-len("&a=0.5")] if enc.startswith("@formula?psb=") and enc.endswith("&a=0.5") else ""
     raw = base64.urlsafe_b64decode(psb + "=" * (-len(psb) % 4)) if psb else b""
-    check(raw[:4] == b"PSB\x04" and raw[6:6 + raw[5]].decode() == "Ü", f"formulas panel: the formula's path as the device reads it ({enc[:60]})")
+    check(raw[:4] == b"PSB\x05" and raw[6:6 + raw[5]].decode() == "Ü", f"formulas panel: the formula's path as the device reads it ({enc[:60]})")
     clear_toasts(page)
     page.click("#psi-show")
     t = last_toast(page, "ok")
@@ -9562,7 +9562,7 @@ def looks_checks(browser, base: str, errors: list[str]) -> None:
           and t.startswith("“Matrix glow” is the panel’s look now") and (st.get("formula_look") or {}).get("source") == "setting",
           f"looks: Set as the panel’s look saves it on the panel and names its file ('{t}'; {c5['look_formula']!r})")
     compiled = urllib.request.urlopen(base + "/formulas/matrix-glow.psb", timeout=30).read() if saved else b""
-    check(compiled[:4] == b"PSB\x04", "looks: the saved Formula's compiled file is beside it")
+    check(compiled[:4] == b"PSB\x05", "looks: the saved Formula's compiled file is beside it")
     # Off: the line goes.
     page.click("#psi-set-btn")
     page.wait_for_selector("#psi-set #psi-set-look", timeout=10000)

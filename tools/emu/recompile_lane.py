@@ -41,7 +41,9 @@ REPO = HERE.parents[1]
 # Emulated seconds the boot runs for, and by when the eight must be prepared.
 SECONDS = 600
 PREPARE_S = 240
-OLD_ABI = 3
+OLD_ABI = 4
+# This version's (opendmd-psi psb::ABI).
+NEW_ABI = 5
 EIGHT = ["neon-city", "neon-city-2", "rift-patrol", "road-v2", "storm-front", "waterfall", "copper-sky", "big-clock-remix"]
 RED = "too-big"
 FILLER = b'name "Filler"\nrgb(frac(x + t / 3), y, 0.5)\n'
@@ -202,7 +204,7 @@ class Lane:
 
     def put_back(self, built):
         """Boot C, from boot A's own card: as if the previous version had run since (its files
-        live again, this version's kept in `.abi4` the way the firmware keeps them: moved, their
+        live again, this version's kept in `.abi{NEW_ABI}` the way the firmware keeps them: moved, their
         dates kept, each with its source's sum). Put back without a compile when the source is the
         same text; compiled when it changed (copper-sky: a newer source), or when it is another
         text with an older date (storm-front: a clock-less panel's or a copy's dates)."""
@@ -210,14 +212,14 @@ class Lane:
         shutil.copyfile(src_card, card)
         mt = lambda *a: subprocess.run([*a], env=MT_ENV, capture_output=True, check=True)
         live = [s for s in EIGHT if s != "waterfall"]
-        mt("mmd", "-D", "s", "-i", str(card), "::/formulas/.abi4")
+        mt("mmd", "-D", "s", "-i", str(card), f"::/formulas/.abi{NEW_ABI}")
         for stem in live:
             text = card_read(card, f"/formulas/{stem}.psi", self.work / "s.psi")
-            mt("mmove", "-i", str(card), f"::/formulas/{stem}.psb", f"::/formulas/.abi4/{stem}.psb")
+            mt("mmove", "-i", str(card), f"::/formulas/{stem}.psb", f"::/formulas/.abi{NEW_ABI}/{stem}.psb")
             (self.work / "sum.src").write_bytes(source_sum(text).encode())
-            mt("mcopy", "-o", "-i", str(card), str(self.work / "sum.src"), f"::/formulas/.abi4/{stem}.src")
-            mt("mmove", "-i", str(card), f"::/formulas/.abi3/{stem}.psb", f"::/formulas/{stem}.psb")
-            subprocess.run(["mdel", "-i", str(card), f"::/formulas/.abi3/{stem}.src"], env=MT_ENV, capture_output=True)
+            mt("mcopy", "-o", "-i", str(card), str(self.work / "sum.src"), f"::/formulas/.abi{NEW_ABI}/{stem}.src")
+            mt("mmove", "-i", str(card), f"::/formulas/.abi{OLD_ABI}/{stem}.psb", f"::/formulas/{stem}.psb")
+            subprocess.run(["mdel", "-i", str(card), f"::/formulas/.abi{OLD_ABI}/{stem}.src"], env=MT_ENV, capture_output=True)
         (self.work / "abi.txt").write_bytes(bytes([OLD_ABI, 0x0A]))
         mt("mcopy", "-o", "-i", str(card), str(self.work / "abi.txt"), "::/formulas/.psb-abi")
         # Changed sources: a newer one, and another text dated in the past.
@@ -240,9 +242,9 @@ class Lane:
         time.sleep(1)
         for stem in want_back:
             got = card_read(out, f"/formulas/{stem}.psb", self.work / "x.psb")
-            kept = card_read(out, f"/formulas/.abi3/{stem}.psb", self.work / "y.psb")
-            self.expect(got == built[stem] and kept == old(self.work, stem), "put back", f"/formulas/{stem}.psb not this version's, or the old one not in .abi3")
-        self.ok("put back", f"from boot A's card: {len(want_back)} put back from .abi4 (no compile), the old ones kept in .abi3; "
+            kept = card_read(out, f"/formulas/.abi{OLD_ABI}/{stem}.psb", self.work / "y.psb")
+            self.expect(got == built[stem] and kept == old(self.work, stem), "put back", f"/formulas/{stem}.psb not this version's, or the old one not in .abi{OLD_ABI}")
+        self.ok("put back", f"from boot A's card: {len(want_back)} put back from .abi{NEW_ABI} (no compile), the old ones kept in .abi{OLD_ABI}; "
                 "a changed source (newer) and another text with an older date compiled instead")
 
     def written_behind(self, built):
@@ -392,7 +394,7 @@ class Lane:
         self.expect(not late, "boot pass", f"prepared after the boot's pass (by a retry): {late}")
         self.ok("in the boot's pass", "all eight prepared in the boot's pass, before the network started")
         kept = {m[1] for _, m in e.find(KEPT) if m[2] == str(OLD_ABI)}
-        self.expect(set(EIGHT) <= kept, "kept", f"old files kept in .abi3: {sorted(kept)}")
+        self.expect(set(EIGHT) <= kept, "kept", f"old files kept in .abi{OLD_ABI}: {sorted(kept)}")
         self.expect(c.get("unprepared") == 1, "red", f"unprepared {c.get('unprepared')} (want 1: {RED})")
         shorts = [mm for _, mm in e.find(SHORT) if mm[1] == RED]
         self.expect(shorts, "red", f"no 'short of memory' line for {RED}")
@@ -428,18 +430,18 @@ class Lane:
         self.ok("delete counted", f"sources {st['card_formulas']['sources']} after the delete, no restart")
         e.kill()
         time.sleep(1)
-        # The card written: each .psb the host's build, the old one in .abi3, the redo list once.
+        # The card written: each .psb the host's build, the old one in .abi{OLD_ABI}, the redo list once.
         for stem in EIGHT:
             if stem == "waterfall":
                 continue
             got = card_read(self.out, f"/formulas/{stem}.psb", self.work / f"out-{stem}.psb")
             self.expect(got == built[stem], "same as host", f"/formulas/{stem}.psb is not the host's psi build")
-            kept = card_read(self.out, f"/formulas/.abi3/{stem}.psb", self.work / f"kept-{stem}.psb")
-            self.expect(kept == old(self.work, stem), "kept", f"/formulas/.abi3/{stem}.psb is not the old file")
+            kept = card_read(self.out, f"/formulas/.abi{OLD_ABI}/{stem}.psb", self.work / f"kept-{stem}.psb")
+            self.expect(kept == old(self.work, stem), "kept", f"/formulas/.abi{OLD_ABI}/{stem}.psb is not the old file")
         redo = card_read(self.out, "/formulas/.psb-redo", self.work / "redo.txt")
         lines = (redo or b"").decode().split()
         self.expect(len(lines) == len(set(lines)) <= 1, "noted once", f".psb-redo: {lines}")
-        self.ok("same as host", "each prepared .psb on the card is the host's psi build, the old one kept in .abi3, the redo list without repeats")
+        self.ok("same as host", f"each prepared .psb on the card is the host's psi build, the old one kept in .abi{OLD_ABI}, the redo list without repeats")
 
     def expect(self, cond, name, detail):
         if not cond:

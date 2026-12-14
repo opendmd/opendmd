@@ -579,6 +579,60 @@ pub fn gif_at(frame: u32, t_ms: u32, laps: u32, into_ms: u32, was: u32) {
         .set_gif(frame, Inputs::at_ms(t_ms), laps, Inputs::at_ms(into_ms), was);
 }
 
+/// The drawn Formula's cues (`cue strike = 4, 12`) for the frames drawn
+/// from now on, as the panel holds them `pos_ms` into a GIF whose frames
+/// last `delays` ms (`world::cues_at`; `pos_ms` as [`gif_at`]'s, the
+/// frame's start and its time up). Until [`world_reset`].
+#[cfg_attr(not(feature = "lang"), wasm_bindgen(js_name = cuesAt))]
+pub fn cues_at(delays: &[u32], pos_ms: u32) {
+    let s = state();
+    world::cues_at(s.prog.cues(), delays, pos_ms, &mut s.world);
+}
+
+/// A formula's cues as written (`look::cue_lines`: a formula that doesn't
+/// compile yet has them too), JSON: `[["strike",[0,4]],["glow",[9]]]`.
+#[cfg_attr(not(feature = "lang"), wasm_bindgen(js_name = cueList))]
+pub fn cue_list(src: &str) -> String {
+    let mut o = String::from("[");
+    for (k, (name, frames, _)) in opendmd_psi::look::cue_lines(src).iter().enumerate() {
+        if k > 0 {
+            o.push(',');
+        }
+        o.push_str("[\"");
+        // (A name is letters, digits and `_`: nothing to escape.)
+        o.push_str(name);
+        o.push_str("\",[");
+        for (i, f) in frames.iter().enumerate() {
+            if i > 0 {
+                o.push(',');
+            }
+            let mut b = [0u8; 5];
+            let mut n = b.len();
+            let mut v = *f;
+            loop {
+                n -= 1;
+                b[n] = b'0' + (v % 10) as u8;
+                v /= 10;
+                if v == 0 {
+                    break;
+                }
+            }
+            o.push_str(core::str::from_utf8(&b[n..]).unwrap_or("0"));
+        }
+        o.push_str("]]");
+    }
+    o.push(']');
+    o
+}
+
+/// `src` with cue `name`'s frames set to `frames` (`look::cue_set`: added
+/// after the other cues when it has none, its line taken out when `frames`
+/// is empty): the editor's frame strip. Nothing is compiled.
+#[cfg_attr(not(feature = "lang"), wasm_bindgen(js_name = cueSet))]
+pub fn cue_set(src: &str, name: &str, frames: &[u16]) -> String {
+    opendmd_psi::look::cue_set(src, name, frames)
+}
+
 /// Built-in input `id` as the frames read it: `[value, was, since]`
 /// (Q16.16, before the range).
 #[cfg_attr(not(feature = "lang"), wasm_bindgen)]
