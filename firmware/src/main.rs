@@ -63,6 +63,7 @@ mod files;
 mod follow;
 mod formula_look;
 mod formulas;
+mod gif_formulas;
 mod frametime;
 mod heapmap;
 mod http;
@@ -2548,7 +2549,9 @@ fn main() -> Result<()> {
                     panel.glow_retry();
                     // The editor's formula goes once the playlist moves on,
                     // and the one it sent with it.
-                    looks.started(playing.ordinal, eng.display_mut(&mut canvas));
+                    // (And whether the GIF has a Formula of its own: read
+                    // once this frame is up, `load_gif` below.)
+                    looks.started(playing.ordinal, &playing.path, eng.display_mut(&mut canvas));
                     if !opendmd_core::synth::is_sent(&playing.path) {
                         opendmd_core::synth::set_sent(None);
                     }
@@ -2569,6 +2572,10 @@ fn main() -> Result<()> {
                 };
                 #[cfg(feature = "psi-probe")]
                 let look_on = looks.avg_us() > 0;
+                // A GIF's own Formula follows the GIF's frames (a
+                // transition's steps are not the file's frames: the same
+                // frame count, ignored).
+                looks.frame(&playing, epoch.at(look_start));
                 let pic = looks.apply(epoch.at(look_start), eng.display_mut(&mut canvas), decode_us);
                 tick_us += uclock::since(look_start) + std::mem::take(&mut look_us);
                 // With `panel_sync` the blit may wait for the scan, as
@@ -2860,6 +2867,14 @@ fn main() -> Result<()> {
         };
 
         let judged = judged.unwrap_or_else(uclock::now_us);
+
+        // A GIF's own Formula, read now that the GIF's frame is up (its
+        // first frame never waits for it; the Formula joins at the GIF's
+        // position, in step), or found again after its files changed.
+        if looks.gif_pending() && !off {
+            let np = eng.now_playing();
+            looks.load_gif(np.as_ref().map(|p| (p.ordinal, p.path.as_str())), eng.display_mut(&mut canvas));
+        }
 
         // The next file, ahead: a held copy let go on a card error or low
         // heap; then the steps that fit before the next frame (`ahead.rs`).

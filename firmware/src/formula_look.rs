@@ -6,7 +6,16 @@
 //! - **Show on panel, over the GIF** from the Formulas editor (`POST
 //!   /api/play` with `"over":true`): over the file on screen until the
 //!   playlist moves on to another (the same lifetime as Show on panel),
-//!   in place of the setting's meanwhile, followed by live edits.
+//!   in place of the setting's meanwhile, followed by live edits;
+//! - **a GIF's own Formula** (`/formulas/gifs/<folder>/<name>.psi` for
+//!   `/gifs/<folder>/<name>.gif`, `opendmd_core::layout::gif_formula`):
+//!   over that GIF whenever it plays, on the GIF's clock
+//!   (`FormulaLook::for_gif`), in place of the setting's (whose program is
+//!   let go meanwhile: no room for two on the classic ESP32; built again
+//!   at the next file). Found in memory (`gif_formulas`), read from the
+//!   card just after the GIF's first frame goes up (so that frame is never
+//!   late for it): it joins at the GIF's position, in step. The editor's
+//!   formula over the GIF wins over it. The same hold policy and floors.
 //!
 //! Where it goes in the frame: decode (or a transition's step) → **the
 //! formula** → `Panel::blit` (the tint at the push, then the glow). Before
@@ -47,7 +56,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 /// What is drawn over the picture (`/api/status`, the still gate): 0
-/// nothing, 1 the setting's formula, 2 the editor's (over the GIF). A
+/// nothing, 1 the setting's formula, 2 the editor's (over the GIF), 3 the
+/// GIF's own ([`GIF`]). A
 /// saved formula that does not build (an `@fx:` value from before no-fx,
 /// or one a later build refuses) is 0: nothing is drawn, so nothing holds
 /// the heap or keeps a Formula from its still cache (consolea-a: such a
@@ -65,6 +75,15 @@ pub static NOTE: crate::state::HoldNote = crate::state::HoldNote::new();
 /// Why the setting's formula is not drawn (it no longer compiles, e.g.
 /// after a firmware change): `/api/status` `formula_look.error`.
 pub static ERROR: Mutex<String> = Mutex::new(String::new());
+
+/// [`SOURCE`] of a GIF's own Formula.
+pub const GIF: u8 = 3;
+
+/// Why the GIF on screen's own Formula is not drawn (it does not build:
+/// not prepared, from another firmware, too heavy, covers the GIF): the
+/// GIF plays plain; `/api/status` `formula_look.gif_error`. Empty when it
+/// is drawn, or the GIF has none.
+pub static GIF_ERROR: Mutex<String> = Mutex::new(String::new());
 
 /// The card file the setting's formula names changed under it
 /// ([`file_changed`], from the handlers on CPU0): the main loop builds the
@@ -230,6 +249,21 @@ mod with_psi {
     pub struct Looks {
         /// The setting's.
         saved: Option<FormulaLook>,
+        /// The setting's `look_formula` (its program is let go while a
+        /// GIF's own Formula plays, and built again after).
+        saved_path: String,
+        /// The setting's program was let go for a GIF's own Formula: built
+        /// again at the next file without one.
+        saved_off: bool,
+        /// The GIF's own Formula, and the ordinal of the file it is the
+        /// Formula of.
+        gif: Option<(FormulaLook, u64)>,
+        /// A file started that has one: read once its first frame is up
+        /// ([`load_gif`](Self::load_gif)): its ordinal and path.
+        gif_due: Option<(u64, String)>,
+        /// The file on screen's last frame: its ordinal, its frame count,
+        /// where it is, when it went up (a Formula read late joins it).
+        last: Option<(u64, u64, opendmd_core::fx_psi::GifFrame, Duration)>,
         /// The editor's, and the ordinal of the file it was shown over.
         over: Option<(FormulaLook, u64)>,
         /// When the buffers were last refused (the heap short).
@@ -248,6 +282,11 @@ mod with_psi {
         pub fn new() -> Looks {
             Looks {
                 saved: None,
+                saved_path: String::new(),
+                saved_off: false,
+                gif: None,
+                gif_due: None,
+                last: None,
                 over: None,
                 refused: None,
                 hold: Hold::new(config::hold_rules()),
@@ -258,6 +297,8 @@ mod with_psi {
         fn publish(&self) {
             let s = if self.over.is_some() {
                 2
+            } else if self.gif.is_some() {
+                GIF
             } else if self.saved.is_some() {
                 1
             } else {
@@ -268,16 +309,16 @@ mod with_psi {
         }
 
         fn active(&mut self) -> Option<&mut FormulaLook> {
-            match &mut self.over {
-                Some((l, _)) => Some(l),
-                None => self.saved.as_mut(),
+            match (&mut self.over, &mut self.gif) {
+                (Some((l, _)), _) | (None, Some((l, _))) => Some(l),
+                _ => self.saved.as_mut(),
             }
         }
 
         fn active_ref(&self) -> Option<&FormulaLook> {
-            match &self.over {
-                Some((l, _)) => Some(l),
-                None => self.saved.as_ref(),
+            match (&self.over, &self.gif) {
+                (Some((l, _)), _) | (None, Some((l, _))) => Some(l),
+                _ => self.saved.as_ref(),
             }
         }
 
@@ -298,12 +339,25 @@ mod with_psi {
         /// short of memory is built again a second later ([`retry_due`]).
         #[inline(never)]
         pub fn set_saved(&mut self, path: &str, display: &mut Canvas) {
+            path.clone_into(&mut self.saved_path);
+            self.build_saved(display, true);
+        }
+
+        /// The setting's look built from [`saved_path`](Self::saved_path)
+        /// (`fresh`: a new setting, the hold's wait starts again; else the
+        /// same look back after a GIF's own Formula, the wait kept).
+        #[inline(never)]
+        fn build_saved(&mut self, display: &mut Canvas, fresh: bool) {
             if let Some(mut l) = self.saved.take() {
                 l.release(display);
             }
+            let path = std::mem::take(&mut self.saved_path);
+            let path = path.as_str();
             let mut why = String::new();
             self.retry_at = None;
-            if !path.is_empty() {
+            // (A GIF's own Formula on screen: built at the next file.)
+            self.saved_off = self.gif.is_some() && !path.is_empty();
+            if !path.is_empty() && !self.saved_off {
                 match super::build(path) {
                     Ok(l) => self.saved = Some(l),
                     Err(e) => {
@@ -322,8 +376,11 @@ mod with_psi {
             if let Ok(mut e) = ERROR.lock() {
                 *e = why;
             }
+            path.clone_into(&mut self.saved_path);
             self.refused = None;
-            self.hold.reset();
+            if fresh {
+                self.hold.reset();
+            }
             display.dirty_mut().mark_all();
             self.publish();
         }
@@ -399,6 +456,9 @@ mod with_psi {
                         if let Some(s) = &mut self.saved {
                             s.release(display);
                         }
+                        if let Some((g, _)) = &mut self.gif {
+                            g.release(display);
+                        }
                         self.publish();
                         super::build(path)
                     }
@@ -407,9 +467,12 @@ mod with_psi {
                 if let Some((mut old, _)) = self.over.take() {
                     old.release(display);
                 }
-                // Its buffers in place of the setting's.
+                // Its buffers in place of the setting's (or the GIF's own).
                 if let Some(s) = &mut self.saved {
                     s.release(display);
+                }
+                if let Some((g, _)) = &mut self.gif {
+                    g.release(display);
                 }
                 self.over = Some((l, ordinal));
                 self.refused = None;
@@ -423,16 +486,120 @@ mod with_psi {
         /// playlist has moved on; the file's first frames do not steer the
         /// look's governor; buffers refused before are asked again.
         #[inline(never)]
-        pub fn started(&mut self, ordinal: u64, display: &mut Canvas) {
+        pub fn started(&mut self, ordinal: u64, path: &str, display: &mut Canvas) {
             if self.over.as_ref().is_some_and(|(_, at)| *at != ordinal) {
                 if let Some((mut l, _)) = self.over.take() {
                     l.release(display);
                 }
                 log::info!("formula look: the editor's formula is off (the playlist moved on)");
             }
+            // The GIF before's own Formula goes with it.
+            // (The hold's wait carries over: the same heap, the same
+            // network.)
+            if self.gif.as_ref().is_some_and(|(_, at)| *at != ordinal) {
+                if let Some((mut l, _)) = self.gif.take() {
+                    l.release(display);
+                }
+            }
+            if let Ok(mut e) = GIF_ERROR.lock() {
+                e.clear();
+            }
+            self.last = None;
+            self.gif_due = crate::gif_formulas::has(path).then(|| (ordinal, path.to_string()));
+            // The setting's look back for a file without one.
+            if self.gif_due.is_none() && self.saved_off {
+                self.build_saved(display, false);
+            }
             if let Some(l) = self.active() {
                 l.new_file();
             }
+            self.refused = None;
+            self.publish();
+        }
+
+        /// A GIF's own Formula is to be read, or found again
+        /// ([`load_gif`](Self::load_gif)).
+        pub fn gif_pending(&self) -> bool {
+            self.gif_due.is_some() || crate::gif_formulas::CHANGED.load(Ordering::Relaxed)
+        }
+
+        /// A frame of the file on screen went up at `now` (its own frame,
+        /// not a transition's step): a GIF's own Formula follows it.
+        pub fn frame(&mut self, p: &opendmd_core::engine::NowPlaying, now: Duration) {
+            if self.last.is_some_and(|(o, f, ..)| o == p.ordinal && f == p.frame) {
+                return;
+            }
+            let f = opendmd_core::fx_psi::GifFrame::of(p);
+            self.last = Some((p.ordinal, p.frame, f, now));
+            if let Some((l, at)) = &mut self.gif {
+                if *at == p.ordinal {
+                    l.gif_frame(f, now);
+                }
+            }
+        }
+
+        /// The GIF on screen's own Formula, if one is due (a file started
+        /// that has one; or its files changed over the API,
+        /// `gif_formulas::CHANGED`, for `playing`, the file on screen): read
+        /// from the card and built, in place of the setting's look, its
+        /// clock set to the GIF's frame on screen. One that does not build
+        /// leaves the GIF plain and says why ([`GIF_ERROR`]). After the
+        /// frame's blit, on the main task, as any file the player opens.
+        #[inline(never)]
+        pub fn load_gif(&mut self, playing: Option<(u64, &str)>, display: &mut Canvas) {
+            if crate::gif_formulas::CHANGED.swap(false, Ordering::Relaxed) {
+                if let Some((o, p)) = playing {
+                    // (Gone or changed: let go, then found again.)
+                    if let Some((mut l, _)) = self.gif.take() {
+                        l.release(display);
+                    }
+                    if let Ok(mut e) = GIF_ERROR.lock() {
+                        e.clear();
+                    }
+                    self.gif_due = crate::gif_formulas::has(p).then(|| (o, p.to_string()));
+                    if self.gif_due.is_none() && self.saved_off {
+                        self.build_saved(display, false);
+                    }
+                    self.publish();
+                }
+            }
+            let Some((ordinal, path)) = self.gif_due.take() else { return };
+            if playing.is_some_and(|(o, _)| o != ordinal) {
+                return;
+            }
+            let Some(file) = opendmd_core::layout::gif_formula(&path) else { return };
+            let t = std::time::Instant::now();
+            let built = crate::formulas::read_card(&file).and_then(|b| FormulaLook::for_gif(&b));
+            let mut l = match built {
+                Ok(l) => l,
+                Err(e) => {
+                    log::warn!("formula look: {}'s own Formula does not build, so it plays plain: {}", crate::short(&path), e.msg);
+                    if let Ok(mut g) = GIF_ERROR.lock() {
+                        *g = e.msg;
+                    }
+                    // (The setting's look, if it was let go for the one before.)
+                    if self.saved_off {
+                        self.build_saved(display, false);
+                    }
+                    self.publish();
+                    return;
+                }
+            };
+            // In the setting's place: its buffers and its program let go.
+            if let Some(mut s) = self.saved.take() {
+                s.release(display);
+                self.saved_off = true;
+            }
+            if let Some((_, _, f, at)) = self.last.filter(|(o, ..)| *o == ordinal) {
+                l.gif_frame(f, at);
+            }
+            log::info!(
+                "formula look: {} has its own Formula ({} B, read in {} ms)",
+                crate::short(&path),
+                l.program_bytes(),
+                t.elapsed().as_millis()
+            );
+            self.gif = Some((l, ordinal));
             self.refused = None;
             self.publish();
         }
@@ -606,7 +773,14 @@ mod without {
         ) -> Result<(), PlayError> {
             Err(PlayError::Unplayable(crate::state::NO_FORMULAS.into()))
         }
-        pub fn started(&mut self, _: u64, _: &mut Canvas) {}
+        pub fn started(&mut self, _: u64, _: &str, _: &mut Canvas) {}
+        pub fn frame(&mut self, _: &opendmd_core::engine::NowPlaying, _: Duration) {}
+        pub fn load_gif(&mut self, _: Option<(u64, &str)>, _: &mut Canvas) {
+            let _ = (&GIF_ERROR, GIF);
+        }
+        pub fn gif_pending(&self) -> bool {
+            false
+        }
         pub fn apply<'a>(
             &'a mut self,
             _: Duration,

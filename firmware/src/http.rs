@@ -2587,6 +2587,8 @@ fn put_file(up: &mut Upload, c: &Ctx, rel: &str, create_new: bool) -> Result<()>
         crate::cache_builder::drop_failed(&format!("/{}", rel.trim_start_matches('/')));
         // The look's own Formula compiled anew: it is built again.
         crate::formula_look::file_changed(&c.settings, &format!("/{}", rel.trim_start_matches('/')), false);
+        // A GIF's own Formula written: the list the player keeps follows.
+        crate::gif_formulas::file_changed(&format!("/{}", rel.trim_start_matches('/')), false);
     }
     up.json(&format!(
         r#"{{"ok":true,"path":{},"bytes":{written}}}"#,
@@ -3362,7 +3364,8 @@ fn rtc_heap_json() -> String {
 }
 
 /// `formula_look` in the status: `null`, or what is drawn over the picture
-/// (`"setting"`, or `"over_gif"`: the editor's) with the heap its buffers
+/// (`"setting"`, `"over_gif"`: the editor's, or `"gif"`: the GIF on
+/// screen's own Formula; with `gif_error` when that does not build) with the heap its buffers
 /// hold (0: no room, the picture goes up as it is), the lowest free heap
 /// while they are held (0: not held), their last give-back to the network
 /// (`null`, or why, the free heap then, how long ago, how many), the
@@ -3374,9 +3377,13 @@ fn formula_look_json() -> String {
     // (A saved formula that does not build draws nothing, source 0, but
     // the status still says why, as the setting's.)
     let broken = crate::formula_look::ERROR.lock().is_ok_and(|e| !e.is_empty());
+    let gif_broken = crate::formula_look::GIF_ERROR.lock().is_ok_and(|e| !e.is_empty());
     let source = match crate::formula_look::SOURCE.load(Relaxed) {
         1 => "setting",
         2 => "over_gif",
+        crate::formula_look::GIF => "gif",
+        // (The GIF on screen's own Formula does not build: why, below.)
+        _ if gif_broken => "gif",
         _ if broken => "setting",
         _ => return "null".to_string(),
     };
@@ -3394,11 +3401,17 @@ fn formula_look_json() -> String {
         .ok()
         .filter(|e| !e.is_empty())
         .map_or(String::new(), |e| format!(r#","error":{}"#, json_string(&e)));
+    // The GIF on screen's own Formula does not build: why (it plays plain).
+    let gif_error = crate::formula_look::GIF_ERROR
+        .lock()
+        .ok()
+        .filter(|e| !e.is_empty())
+        .map_or(String::new(), |e| format!(r#","gif_error":{}"#, json_string(&e)));
     // The hold policy: the lowest free heap while held, the last
     // give-back, the wait before the next take.
     let note = &crate::formula_look::NOTE;
     format!(
-        r#"{{"source":"{source}","held":{held},"low":{},"yielded":{},"back_in_s":{},"frame_us":{us},"frame_ms":{ms}{jit}{error}}}"#,
+        r#"{{"source":"{source}","held":{held},"low":{},"yielded":{},"back_in_s":{},"frame_us":{us},"frame_ms":{ms}{jit}{error}{gif_error}}}"#,
         note.low(),
         note.yielded_json(),
         note.back_in_s()

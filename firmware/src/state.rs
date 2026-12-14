@@ -219,6 +219,7 @@ impl HoldNote {
     }
 
     /// From `hold` at `now` (since boot).
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))] // (no look without Formulas)
     pub fn note(&self, hold: &opendmd_core::heap_hold::Hold, now: Duration) {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(y) = hold.last_yield() {

@@ -2657,6 +2657,11 @@ impl FormulaLook {
         self.key
     }
 
+    /// The heap its program holds (B).
+    pub fn program_bytes(&self) -> usize {
+        self.prog.bytes()
+    }
+
     /// Its mean render time, µs (the governor's).
     pub fn avg_us(&self) -> u32 {
         self.gov.avg_us()

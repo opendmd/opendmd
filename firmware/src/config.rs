@@ -424,6 +424,7 @@ pub const GLOW_YIELD_HEAP: usize = 20 * 1024;
 /// held, the look never sits under it for a pass.
 pub const HOLD_FLOOR: usize = opendmd_core::admit::FLOOR as usize;
 const _: () = assert!(HOLD_FLOOR >= opendmd_core::admit::FLOOR as usize);
+#[cfg_attr(not(feature = "psi"), allow(dead_code))] // (the look's: no look without Formulas)
 pub const HOLD_SUSTAIN: Duration = Duration::from_millis(500);
 pub const HOLD_CALM: Duration = Duration::from_secs(10);
 /// An upload or a refusal counts as a cause while it is in hand and this
@@ -441,6 +442,7 @@ pub const LOOK_TAKE_MARGIN: usize = 8 * 1024;
 const _: () = assert!(GLOW_YIELD_HEAP + LOOK_TAKE_MARGIN >= HOLD_FLOOR + 13 * 1024 + 2 * 1024);
 
 /// The formula look's rules.
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
 pub const fn hold_rules() -> opendmd_core::heap_hold::Rules {
     opendmd_core::heap_hold::Rules {
         line: GLOW_YIELD_HEAP as u32,

@@ -275,13 +275,26 @@ pub fn note_added(refill: bool) {
 /// `,"card_formulas":{…}` for `/api/status` (null before a card mounted).
 #[optimize(size)]
 pub fn status_json() -> String {
+    // GIFs' own Formulas (`gifs`): the GIFs the panel knows have one, the
+    // list full, and those of them it could not prepare at the start.
+    let gifs = {
+        let (known, full) = crate::gif_formulas::counts();
+        let g = GIF_LAST.lock().map(|g| g.unwrap_or_default()).unwrap_or_default();
+        format!(
+            r#","gifs":{{"known":{known},"full":{full},"sources":{},"prepared":{},"failed":{},"unprepared":{}}}"#,
+            g.sources,
+            g.prepared,
+            g.failed,
+            g.short + g.queued + g.write_failed
+        )
+    };
     match *LAST.lock().unwrap_or_else(|p| p.into_inner()) {
         None => r#","card_formulas":null"#.into(),
         // `unprepared`: Formulas on the card the panel can't play until they
         // are prepared (the web app does it when it sees any); `retrying`:
         // the panel tries again by itself.
         Some(c) => format!(
-            r#","card_formulas":{{"sources":{},"current":{},"prepared":{},"failed":{},"short_of_memory":{},"queued":{},"write_failed":{},"unprepared":{},"retrying":{}}}"#,
+            r#","card_formulas":{{"sources":{},"current":{},"prepared":{},"failed":{},"short_of_memory":{},"queued":{},"write_failed":{},"unprepared":{},"retrying":{}{gifs}}}"#,
             c.sources,
             c.current,
             c.prepared,
@@ -292,6 +305,104 @@ pub fn status_json() -> String {
             c.short + c.queued + c.write_failed,
             RETRY.try_lock().map_or(true, |r| r.is_some())
         ),
+    }
+}
+
+/// The start's counts of GIFs' own Formulas ([`gif_pass`]).
+static GIF_LAST: Mutex<Option<Counts>> = Mutex::new(None);
+
+/// Folders under `/formulas/gifs/` walked at most, and how deep.
+const GIF_DIRS: usize = 64;
+const GIF_DEPTH: u8 = 4;
+
+/// Every folder in `card_dir` (card-absolute), in one pass; none whose
+/// name starts with a dot (the kept versions' `.abiN`).
+fn dirs(card_dir: &str) -> Vec<String> {
+    use esp_idf_sys as sys;
+    let mut out = Vec::new();
+    let Ok(path) = std::ffi::CString::new(format!("0:{card_dir}")) else {
+        return out;
+    };
+    // SAFETY: plain data FatFs fills, the directory closed before return.
+    unsafe {
+        let mut d: sys::FF_DIR = std::mem::zeroed();
+        if sys::f_opendir(&mut d, path.as_ptr()) != sys::FRESULT_FR_OK {
+            return out;
+        }
+        let mut fi: sys::FILINFO = std::mem::zeroed();
+        while sys::f_readdir(&mut d, &mut fi) == sys::FRESULT_FR_OK && fi.fname[0] != 0 {
+            if fi.fattrib as u32 & sys::AM_DIR != 0 {
+                if let Ok(name) = std::ffi::CStr::from_ptr(fi.fname.as_ptr()).to_str() {
+                    if !name.starts_with('.') {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+            if out.len() >= GIF_DIRS {
+                break;
+            }
+        }
+        sys::f_closedir(&mut d);
+    }
+    out
+}
+
+/// GIFs' own Formulas (`/formulas/gifs/<the GIF's folder>/<name>.psi`,
+/// `layout::gif_formula`), once a start: one walk of `/formulas/gifs/`
+/// (a listing a folder, no lookup a file) fills the list the player finds
+/// them by (`gif_formulas`), whatever else this start does; then, when
+/// `compile` allows, each folder's sources with a missing or stale `.psb`
+/// are compiled as the Formulas list's are ([`pass_dir`], within the same
+/// time). Their counts are their own (`card_formulas.gifs`): the web app's
+/// count of Formulas to prepare is the list's only.
+#[optimize(size)]
+#[inline(never)]
+fn gif_pass(settings: &Arc<Mutex<crate::nvs_config::Settings>>, opts: Option<Opts>) {
+    let t0 = Instant::now();
+    let mut known = opendmd_core::gif_formulas::Known::new();
+    let mut c = Counts::default();
+    let mut shorts = Vec::new();
+    let mut todo: Vec<(String, u8)> = vec![(opendmd_core::layout::GIF_FORMULAS.to_string(), 0)];
+    let mut walked = 0usize;
+    while let Some((d, depth)) = todo.pop() {
+        walked += 1;
+        if depth < GIF_DEPTH && walked + todo.len() < GIF_DIRS {
+            todo.extend(dirs(&d).into_iter().map(|n| (format!("{d}/{n}"), depth + 1)));
+        }
+        let mut any = false;
+        for e in list(&d) {
+            if stem(&e.name, ".psi").is_some() {
+                if let Some(gif) = opendmd_core::layout::formula_gif(&format!("{d}/{}", e.name)) {
+                    known.add(&gif);
+                    any = true;
+                }
+            }
+        }
+        if let (true, Some(o)) = (any, opts) {
+            let (cc, _) = pass_dir(&d, settings, &mut shorts, o, &[], &[]);
+            c.sources += cc.sources;
+            c.current += cc.current;
+            c.prepared += cc.prepared;
+            c.failed += cc.failed;
+            c.short += cc.short;
+            c.queued += cc.queued;
+            c.write_failed += cc.write_failed;
+        }
+    }
+    let n = known.len();
+    let full = known.is_full();
+    crate::gif_formulas::replace(known);
+    *GIF_LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(c);
+    if n > 0 || full {
+        log::info!(
+            "formulas: {n} GIFs with a Formula of their own{} ({walked} folders, in {} ms): {} prepared now, {} do not compile, {} not ready{}",
+            if full { ", the list full: the rest play plain" } else { "" },
+            t0.elapsed().as_millis(),
+            c.prepared,
+            c.failed,
+            c.short + c.queued + c.write_failed,
+            if shorts.is_empty() { String::new() } else { format!(" ({})", shorts.join(", ")) }
+        );
     }
 }
 
@@ -1107,6 +1218,8 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
     let n = CRASHES.load(Relaxed);
     if n >= config::CARD_COMPILE_CRASHES_OFF {
         log::warn!("formulas: {n} starts in a row crashed while the card's Formulas were prepared: not prepared this start (until a power-on or an update)");
+        // (GIFs' own Formulas are still found: a listing, no compile.)
+        gif_pass(settings, None);
         return Counts::default();
     }
     let _ = SETTINGS.set(settings.clone());
@@ -1121,6 +1234,8 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
     let mut shorts = Vec::new();
     let (c, left) = pass(settings, &mut shorts, opts, &[], &[]);
     publish(c);
+    // GIFs' own Formulas: found, and compiled in what is left of the time.
+    gif_pass(settings, Some(opts));
     if c.short as usize + c.queued as usize > left.heavy.len() && tries > 0 && !WRITES_STOPPED.load(Relaxed) {
         // The retries are the network worker's ([`tick`]): the boot task
         // ends now and its stack goes back to the heap.
@@ -1452,10 +1567,18 @@ fn redo_keys(path: &str) -> Vec<u32> {
 #[optimize(size)]
 #[inline(never)]
 fn pass(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
+    pass_dir("/formulas", settings, shorts, opts, skip, unwritten)
+}
+
+/// [`pass`] over one folder of Formulas (card-absolute): `/formulas`, or a
+/// folder of GIFs' own Formulas under `/formulas/gifs/` ([`gif_pass`]).
+#[optimize(size)]
+#[inline(never)]
+fn pass_dir(card_dir: &str, settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
     // In flight from the listing to the last write: a crash in between
     // counts against the next start ([`boot`]); none outside it.
     guard(0).store(GUARD_MAGIC, Relaxed);
-    let r = pass_in(settings, shorts, opts, skip, unwritten);
+    let r = pass_in(card_dir, settings, shorts, opts, skip, unwritten);
     guard(0).store(0, Relaxed);
     guard(1).store(crashes_word(0), Relaxed);
     r
@@ -1463,8 +1586,9 @@ fn pass(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<Str
 
 #[optimize(size)]
 #[inline(never)]
-fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
-    let card_dir = "/formulas";
+fn pass_in(card_dir: &str, settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
+    // (The Formulas list's own folder: its remote adds' leftovers.)
+    let top = card_dir == "/formulas";
     let dir = format!("{}{card_dir}", config::SD_MOUNT);
     let entries = list(card_dir);
     let n_sources = entries.iter().filter(|e| stem(&e.name, ".psi").is_some()).count();
@@ -1596,8 +1720,8 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         // memory every time; `zlate*` short at the first pass.)
         #[cfg(feature = "emu-census")]
         if force_short > 0 && name.starts_with("heavy") {
-            log::info!("formulas: /formulas/{name} taken as short of memory after its compile (a test image)");
-            shorts.push(format!("/formulas/{name}"));
+            log::info!("formulas: {card_dir}/{name} taken as short of memory after its compile (a test image)");
+            shorts.push(format!("{card_dir}/{name}"));
             c.short += 1;
             budget = budget.saturating_sub(1);
             left.compiled = true;
@@ -1607,9 +1731,9 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
         #[cfg(feature = "emu-census")]
         if force_short > 0 && name.starts_with("zlate") {
             force_short -= 1;
-            log::info!("formulas: /formulas/{name} taken as short of memory (a test image), for a retry");
+            log::info!("formulas: {card_dir}/{name} taken as short of memory (a test image), for a retry");
             c.min_need = 1;
-            shorts.push(format!("/formulas/{name}"));
+            shorts.push(format!("{card_dir}/{name}"));
             c.short += 1;
             continue;
         }
@@ -1674,7 +1798,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     // only: a retry's must not take an add under way; and none while an
     // add is held or landing now, asked again just before each removal:
     // the listing may be minutes old).
-    for e in entries.iter().filter(|e| opts.wait && e.name.starts_with(".add-") && e.name.ends_with(".part")) {
+    for e in entries.iter().filter(|e| top && opts.wait && e.name.starts_with(".add-") && e.name.ends_with(".part")) {
         if add_under_way() {
             break;
         }
@@ -1686,7 +1810,7 @@ fn pass_in(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<
     // the boot's pass, on a whole listing only, its source looked for again
     // just before each removal: the listing is minutes old).
     #[cfg(feature = "connect-formula-add")]
-    if opts.wait && entries.len() < 4 * MAX_FILES {
+    if top && opts.wait && entries.len() < 4 * MAX_FILES {
         for e in &entries {
             if let Some(st) = stem(&e.name, ".psb") {
                 if entries.iter().any(|x| stem(&x.name, ".psi").is_some_and(|b| b.eq_ignore_ascii_case(st))) {
@@ -1741,8 +1865,11 @@ fn write_failed(psb_path: &str, name: &str, compiled: bool, c: &mut Counts) -> D
     let gone = fs::remove_file(psb_path).is_ok() || fs::metadata(psb_path).is_err();
     c.write_failed += 1;
     WRITES_STOPPED.store(true, Relaxed);
+    let card_dir = psb_path
+        .rsplit_once('/')
+        .map_or("", |(d, _)| d.strip_prefix(config::SD_MOUNT).unwrap_or(d));
     log::warn!(
-        "formulas: /formulas/{name}: the card would not take {what} (a card write failure){}; no more compiles this start",
+        "formulas: {card_dir}/{name}: the card would not take {what} (a card write failure){}; no more compiles this start",
         if gone { ": prepared again at the next start" } else { "; what was written could not be removed either" }
     );
     Done::WriteFailed { compiled }
@@ -1776,13 +1903,13 @@ fn compile_one(
         // (No block for the text itself: short of memory, as the compile's.)
         Err(e) if e.is_empty() => {
             c.min_need = low(c.min_need, (psi_entry.size as usize + STACK_SMALL + RESERVE) as u32);
-            shorts.push(format!("/formulas/{name}"));
+            shorts.push(format!("{card_dir}/{name}"));
             c.short += 1;
             return Done::Short { compiled: false };
         }
         Err(e) => {
             // Marked, so it is not read again every start.
-            log::warn!("formulas: /formulas/{name} {e}: not prepared");
+            log::warn!("formulas: {card_dir}/{name} {e}: not prepared");
             put(&psb_path, &mark_bytes(psi_entry));
             c.failed += 1;
             return Done::Resolved;
@@ -1790,12 +1917,12 @@ fn compile_one(
     };
     if let Err((free, need, block)) = fits(&src, STACK_SMALL) {
         log::info!(
-            "formulas: /formulas/{name}: short of memory for now ({free} B free, {need} B needed; largest block {block} B, needs {} B and {} B)",
+            "formulas: {card_dir}/{name}: short of memory for now ({free} B free, {need} B needed; largest block {block} B, needs {} B and {} B)",
             STACK_SMALL + 512,
             psi::compile_largest_block(psi::source_tokens(&src)) + 64
         );
         c.min_need = if c.min_need == 0 { need as u32 } else { c.min_need.min(need as u32) };
-        shorts.push(format!("/formulas/{name}"));
+        shorts.push(format!("{card_dir}/{name}"));
         c.short += 1;
         return Done::Short { compiled: false };
     }
@@ -1841,19 +1968,19 @@ fn compile_one(
     let mut built = build(STACK_SMALL);
     if matches!(built, Some(((Err(_), true), _))) {
         if fits(&src, STACK).is_ok() {
-            log::info!("formulas: /formulas/{name} is nested past the small compile stack: compiled again on {} KB", STACK / 1024);
+            log::info!("formulas: {card_dir}/{name} is nested past the small compile stack: compiled again on {} KB", STACK / 1024);
             built = build(STACK);
         } else {
-            log::info!("formulas: /formulas/{name} is nested past the small compile stack, and the heap can't hold the big one now");
+            log::info!("formulas: {card_dir}/{name} is nested past the small compile stack, and the heap can't hold the big one now");
         }
     }
     let built = built.map(|((r, _), left)| (r, left));
     let took = started.elapsed().as_millis();
     drop(src);
     let Some((built, left)) = built else {
-        log::warn!("formulas: /formulas/{name} not prepared: no task to compile on ({} B free)", crate::state::free_heap());
+        log::warn!("formulas: {card_dir}/{name} not prepared: no task to compile on ({} B free)", crate::state::free_heap());
         let _ = fs::remove_file(&psb_path);
-        shorts.push(format!("/formulas/{name}"));
+        shorts.push(format!("{card_dir}/{name}"));
         c.short += 1;
         return Done::Short { compiled: false };
     };
@@ -1869,30 +1996,30 @@ fn compile_one(
             // work, is tried again.
             let slow = GUARD_TIMED_OUT.load(Relaxed) && took >= COMPILE_MAX.as_millis() && BOOTING.load(Relaxed);
             if GUARD_TIMED_OUT.load(Relaxed) && !slow {
-                log::warn!("formulas: /formulas/{name} not prepared: its compile was stopped at its time ({took} ms); tried again later");
+                log::warn!("formulas: {card_dir}/{name} not prepared: its compile was stopped at its time ({took} ms); tried again later");
             } else if slow {
                 // (Noted beside its source, so the next starts don't spend
                 // the time again: until the source changes.)
-                log::warn!("formulas: /formulas/{name} not prepared: its compile took too long ({took} ms), stopped; not tried again until it changes");
+                log::warn!("formulas: {card_dir}/{name} not prepared: its compile took too long ({took} ms), stopped; not tried again until it changes");
                 let mut m = [0u8; MARK_LEN as usize + 1];
                 m[..12].copy_from_slice(&mark_bytes(psi_entry));
                 m[12] = MARK_SLOW;
                 if put(&psb_path, &m) {
-                    shorts.push(format!("/formulas/{name}"));
+                    shorts.push(format!("{card_dir}/{name}"));
                     c.short += 1;
                     return Done::Short { compiled: true };
                 }
             } else {
-                log::warn!("formulas: /formulas/{name} not prepared: the compile ran short of memory (it keeps the heap's reserve)");
+                log::warn!("formulas: {card_dir}/{name} not prepared: the compile ran short of memory (it keeps the heap's reserve)");
             }
             let _ = fs::remove_file(&psb_path);
-            shorts.push(format!("/formulas/{name}"));
+            shorts.push(format!("{card_dir}/{name}"));
             c.short += 1;
             return Done::Short { compiled: true };
         }
         Err(e) => {
             // (The mark written before stays: it says so.)
-            log::warn!("formulas: /formulas/{name} does not compile ({}); it is skipped where it plays", e.msg);
+            log::warn!("formulas: {card_dir}/{name} does not compile ({}); it is skipped where it plays", e.msg);
             c.failed += 1;
             return Done::Resolved;
         }
@@ -1901,7 +2028,7 @@ fn compile_one(
     // `<stem>.wfail` beside it has this write fail once, the marker taken.)
     #[cfg(feature = "emu-census")]
     if name.starts_with("wfail") && fs::remove_file(format!("{dir}/{base}.wfail")).is_ok() {
-        log::info!("formulas: /formulas/{name}: its .psb write taken as failed (a test image)");
+        log::info!("formulas: {card_dir}/{name}: its .psb write taken as failed (a test image)");
         return write_failed(&psb_path, name, true, c);
     }
     if !put(&psb_path, &bytes) {
@@ -1911,7 +2038,7 @@ fn compile_one(
     drop(_writing);
     c.prepared += 1;
     log::info!(
-        "formulas: /formulas/{name} prepared for the panel ({why}): {} B in {took} ms; heap {before} B free before, {heap_low} B at the lowest; compile stack {left} B left",
+        "formulas: {card_dir}/{name} prepared for the panel ({why}): {} B in {took} ms; heap {before} B free before, {heap_low} B at the lowest; compile stack {left} B left",
         bytes.len()
     );
     // A look (or the start-up show) that names it builds again now.
