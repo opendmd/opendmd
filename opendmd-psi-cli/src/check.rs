@@ -190,7 +190,8 @@ pub fn run(args: Vec<String>) -> i32 {
     .filter(|e| inputs & e.0 != 0)
     .map(|e| e.1)
     .collect();
-    // The built-in inputs, as written (`since(sun.alt)`).
+    // The built-in inputs, as written (`since(sun.alt)`); a cue by its
+    // number (its name in the line above).
     let builtins: Vec<String> = prog
         .builtins()
         .map(|(k, what)| match what {
@@ -198,6 +199,7 @@ pub fn run(args: Vec<String>) -> i32 {
             opendmd_psi::world::WAS => format!("was({})", k.name),
             _ => k.name.to_string(),
         })
+        .chain((prog.inputs() & 128 != 0 && !prog.cues().is_empty()).then(|| "its cues".to_string()))
         .collect();
     let mut reads: Vec<&str> = reads;
     for b in &builtins {
@@ -245,6 +247,16 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         if let Some((b, k)) = prog.meta().look() {
             parts.push(format!("look: {b} {k}"));
+        }
+        // Its cues: `strike = 0, 4`.
+        let cues: Vec<String> = (0..opendmd_psi::world::MAX_CUES)
+            .filter_map(|k| {
+                let f: Vec<String> = prog.cues().frames(k).iter().map(u16::to_string).collect();
+                Some(format!("{} = {}", text(d.cues[k]?), f.join(", ")))
+            })
+            .collect();
+        if !cues.is_empty() {
+            parts.push(format!("cues: {}", cues.join("; ")));
         }
         if !parts.is_empty() {
             println!("{}", parts.join(" · "));
@@ -511,6 +523,9 @@ pub fn run(args: Vec<String>) -> i32 {
                 opendmd_psi::Inputs::at_ms((in_loop - start) as u32),
                 was as u32,
             );
+            // Its cues, as the panel keeps them fed every frame.
+            let delays: Vec<u32> = g.frames.iter().map(|f| f.1).collect();
+            opendmd_psi::world::cues_at(prog.cues(), &delays, ms, &mut inp.world);
             under = Some(g.frames[f].0.clone());
         }
         let look = under.is_some();

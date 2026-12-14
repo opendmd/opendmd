@@ -2430,6 +2430,10 @@ pub struct FormulaLook {
     /// A GIF's own Formula ([`FormulaLook::for_gif`]): its clock is the
     /// GIF's, and the GIF's frame on screen (`None` until the first).
     gif: Option<Option<GifAt>>,
+    /// A GIF's own Formula with cues (`cue strike = 4, 12`): when each
+    /// last went up ([`psi::world::CueClock`], 36 B, only for one with
+    /// cues).
+    cue: Option<Box<psi::world::CueClock>>,
     /// Streamed ([`set_stream`](Self::set_stream)): no picture of its own;
     /// each pair of rows goes to the panel as it is drawn ([`PairOut`]).
     stream: bool,
@@ -2639,6 +2643,7 @@ impl FormulaLook {
             vm_only: q.vm_only,
             key: jit_key(q.bytes()),
             gif: None,
+            cue: None,
             stream: false,
             rows_us: 0,
             #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -2717,6 +2722,9 @@ impl FormulaLook {
     pub fn for_gif(psb: &[u8]) -> Result<FormulaLook, psi::Error> {
         let mut l = Self::from_bytes(psb, "")?;
         l.gif = Some(None);
+        if !l.prog.cues().is_empty() {
+            l.cue = Some(Box::default());
+        }
         Ok(l)
     }
 
@@ -2741,6 +2749,11 @@ impl FormulaLook {
             None => f.frame,
         };
         *g = Some(GifAt { f, at: now, was, new: true });
+        // Its cues: a compare per cue frame, the frame's start its time.
+        if let Some(c) = self.cue.as_mut() {
+            let pos = f.pos.as_millis().min(u128::from(u32::MAX)) as u32;
+            c.frame(self.prog.cues(), f.laps, f.frame, pos);
+        }
     }
 
     /// The JIT's key for it ([`jit_key`] of its compiled bytes).
@@ -3046,6 +3059,9 @@ impl FormulaLook {
                         psi::Inputs::at_ms(into_ms),
                         g.was,
                     );
+                }
+                if let (Some(c), Some((_, _, pos_ms, _))) = (self.cue.as_deref(), gif) {
+                    c.write(self.prog.cues(), &mut self.inputs.world, pos_ms.min(u64::from(u32::MAX)) as u32);
                 }
             }
             // The next frame of its own: on its grid, held as the governor
