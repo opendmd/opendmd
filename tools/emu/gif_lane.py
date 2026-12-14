@@ -7,6 +7,9 @@ up, as the API lane's). A GIF with a Formula of its own (`/formulas/gifs/<folder
   upload  the blacksmith GIF (art/Blacksmith.gif) to /gifs/EmuGif/, its Formula (--gif-formula,
           a painting one: sparks with pset, firelight) and its .psb (--gif-psb) to
           /formulas/gifs/EmuGif/: card_formulas.gifs.known >= 1
+  reboot  POST /api/reboot (a copy of the card written through): the start-up walk of
+          /formulas/gifs/ finds it (card_formulas.gifs: known 1, sources 1, current or prepared
+          1) and the console's `GIFs with a Formula of their own` line
   play    POST /api/play the GIF: formula_look.source "gif" and held > 0 (a painting Formula's
           buffers taken), the console's `has its own Formula` line; then held at every read, 2 s
           apart, for 30 s (a status read is no cause to give it back)
@@ -21,6 +24,7 @@ Prints EMU_GIF_OK. Correctness only, never timing: the emulator's heap is not a 
 """
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -31,6 +35,7 @@ GIF = re.compile(r"\] /gifs/\S+\.gif <- ")
 OWN = re.compile(r"formula look: (\S+) has its own Formula \((\d+) B, read in (\d+) ms\)")
 NOT_BUILT = re.compile(r"formula look: (\S+)'s own Formula does not build")
 GAVE = re.compile(r"formula look: given back for (\w+)")
+WALK = re.compile(r"formulas: (\d+) GIFs with a Formula of their own.*")
 HERE = Path(__file__).resolve().parents[2]
 DIR, NAME = "/gifs/EmuGif", "Blacksmith"
 POLL_S, POLL_FOR_S = 2.0, 30
@@ -59,9 +64,11 @@ def run(a, sim, rom, fail_rx) -> int:
         print(f"FAIL  {name}: {detail}", flush=True)
         failed.append(name)
 
+    card = logs / f"gif-{time.strftime('%Y%m%d-%H%M%S')}-card.img"
     try:
         image = seeded_image(a.image, a.emu_dir / "gif")
-        cmd = [*machine(sim, "esp32", image, rom, ["--sd", str(a.card)]), "--max-seconds", str(a.seconds or 1800),
+        subprocess.run(["cp", "--sparse=always", str(a.card), str(card)], check=True)
+        cmd = [*machine(sim, "esp32", image, rom, ["--sd-rw", str(card)]), "--max-seconds", str(a.seconds or 1800),
                "--console", "uart0", "--wifi", WIFI, "--net", "nat", "--hostfwd", f"tcp:127.0.0.1:{PORT}-:80", "--no-dump"]
         emu = Emulator(cmd, dict(os.environ), log, fail_rx, "gif")
         emu.start()
@@ -98,6 +105,21 @@ def run(a, sim, rom, fail_rx) -> int:
                          "card_formulas.gifs.known >= 1")
         ok("upload", f"{gif} and its Formula ({len(src.read_bytes())} B, {psb.stat().st_size} B compiled): "
                      f"card_formulas.gifs {st['card_formulas']['gifs']}")
+
+        # reboot
+        m = emu.mark()
+        _, r = api.json("POST", "/api/reboot")
+        if r.get("rebooting") is not True:
+            raise LaneFail(f"POST /api/reboot answered {r}")
+        emu.wait_for(CONNECTED, 600, m, what="WiFi connected after the reboot")
+        walk = emu.find(WALK, m)
+        g = lambda s: ((s.get("card_formulas") or {}).get("gifs") or {})
+        st = wait_status(lambda s: g(s).get("sources") == 1, 300, "card_formulas.gifs.sources 1 after the reboot")
+        gg = g(st)
+        if not walk or gg.get("known") != 1 or gg.get("current", 0) + gg.get("prepared", 0) != 1:
+            bad("reboot", f"card_formulas.gifs {gg}; walk line {[w[1].group(0) for w in walk]}")
+        else:
+            ok("reboot", f"card_formulas.gifs {gg}; `{walk[0][1].group(0)[:160]}`")
 
         # play
         m = emu.mark()
@@ -167,6 +189,8 @@ def run(a, sim, rom, fail_rx) -> int:
         if emu and not emu.done:
             emu.kill()
     print(f"emu: log {log}")
+    if not failed:
+        card.unlink(missing_ok=True)
     if failed:
         print(f"EMU_GIF_FAIL: {', '.join(failed)} ({time.time() - t0:.0f} s wall)")
         return 1
