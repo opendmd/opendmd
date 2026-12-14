@@ -6,20 +6,56 @@
 //! whether it has one (`formula_look::Looks::started`).
 
 use opendmd_core::gif_formulas::Known;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 static KNOWN: Mutex<Known> = Mutex::new(Known::new());
 
-/// A GIF's own Formula was written or deleted over the API since the main
-/// loop last looked: the GIF on screen's is found again
-/// (`formula_look::Looks::load_gif`).
-pub static CHANGED: AtomicBool = AtomicBool::new(false);
+/// Which GIF's own Formula was written or deleted over the API since the
+/// main loop last looked ([`changed`]): its key ([`key`]); 0 none,
+/// `u32::MAX` more than one (or the list replaced). Only the GIF on
+/// screen's is found again (`formula_look::Looks::load_gif`).
+static CHANGED: AtomicU32 = AtomicU32::new(0);
+
+/// A GIF path's key for [`CHANGED`] (FNV-1a, lower case; never 0 or MAX;
+/// two GIFs alike only find theirs again for nothing).
+fn key(gif: &str) -> u32 {
+    let h = gif.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193));
+    h.clamp(1, u32::MAX - 1)
+}
+
+fn note(k: u32) {
+    let _ = CHANGED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |was| Some(if was == 0 || was == k { k } else { u32::MAX }));
+}
+
+/// Some GIF's own Formula changed since [`changed`] was last asked.
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+pub fn any_changed() -> bool {
+    CHANGED.load(Ordering::Relaxed) != 0
+}
+
+/// Whether `gif`'s own Formula changed since the last ask (the note
+/// cleared either way).
+#[cfg_attr(not(feature = "psi"), allow(dead_code))]
+pub fn changed(gif: &str) -> bool {
+    match CHANGED.swap(0, Ordering::Relaxed) {
+        0 => false,
+        u32::MAX => true,
+        k => k == key(gif),
+    }
+}
 
 /// Whether the GIF at `path` (a playlist path) has a Formula of its own.
 #[cfg_attr(not(feature = "psi"), allow(dead_code))] // (none drawn without Formulas)
 pub fn has(path: &str) -> bool {
     KNOWN.lock().is_ok_and(|k| k.has(path))
+}
+
+/// Whether the GIF at `path` may have a Formula of its own on the card:
+/// known to, or the list is full (or not kept: a build without Formulas),
+/// so the card is asked. A move or delete looks no further otherwise.
+pub fn may_have(path: &str) -> bool {
+    !cfg!(feature = "psi") || KNOWN.lock().map_or(true, |k| k.has(path) || k.is_full())
 }
 
 /// The list a start's walk found, in place of the one before.
@@ -28,7 +64,7 @@ pub fn replace(known: Known) {
     if let Ok(mut k) = KNOWN.lock() {
         *k = known;
     }
-    CHANGED.store(true, Ordering::Relaxed);
+    note(u32::MAX);
 }
 
 /// (GIFs known to have one, the list full.)
@@ -49,7 +85,7 @@ pub fn file_changed(card: &str, removed: bool) {
             crate::short(&gif),
             if removed { "file deleted" } else { "written" }
         );
-        CHANGED.store(true, Ordering::Relaxed);
+        note(key(&gif));
         crate::wake::kick();
     }
 }

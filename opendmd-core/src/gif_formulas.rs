@@ -92,6 +92,89 @@ impl Known {
     }
 }
 
+/// What the player does with a GIF's own Formula as files start: the
+/// bookkeeping of the firmware's looks (`formula_look`), apart from them so
+/// it is tested on the host.
+///
+/// A file starts ([`started`](Self::started)): the Formula on screen goes,
+/// whatever file it was for (ordinals start again at 1 with every new
+/// engine, so "the same ordinal" says nothing then). If the new file has
+/// one, it is due; if not, the setting's look is due back. Both are done
+/// after the frame is up ([`take`](Self::take)), never while a transition
+/// runs, and a due Formula for a file no longer on screen is dropped.
+#[derive(Debug, Default)]
+pub struct Slot {
+    held: bool,
+    due: Option<u64>,
+    saved_back: bool,
+}
+
+/// What [`Slot::take`] says to do now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Due {
+    /// Nothing.
+    None,
+    /// Read and build the Formula of the file on screen (ordinal).
+    Formula(u64),
+    /// Build the setting's look again (let go for a GIF's own Formula).
+    Saved,
+}
+
+impl Slot {
+    pub const fn new() -> Slot {
+        Slot { held: false, due: None, saved_back: false }
+    }
+
+    /// File `ordinal` started; `has`: it has a Formula of its own;
+    /// `saved_off`: the setting's look was let go for one. True: let the
+    /// Formula held go now (it was the file before's).
+    pub fn started(&mut self, ordinal: u64, has: bool, saved_off: bool) -> bool {
+        let drop = core::mem::take(&mut self.held);
+        self.due = has.then_some(ordinal);
+        self.saved_back = !has && saved_off;
+        drop
+    }
+
+    /// Something is due ([`take`](Self::take)).
+    pub fn pending(&self) -> bool {
+        self.due.is_some() || self.saved_back
+    }
+
+    /// What to do now, after a frame of `playing` (the file on screen's
+    /// ordinal) went up; `transitioning`: a transition runs (nothing now,
+    /// all of it kept).
+    pub fn take(&mut self, playing: Option<u64>, transitioning: bool) -> Due {
+        if transitioning {
+            return Due::None;
+        }
+        if let Some(o) = self.due.take() {
+            if playing == Some(o) {
+                return Due::Formula(o);
+            }
+        }
+        if core::mem::take(&mut self.saved_back) {
+            return Due::Saved;
+        }
+        Due::None
+    }
+
+    /// The Formula of the file on screen was built and is held.
+    pub fn loaded(&mut self) {
+        self.held = true;
+    }
+
+    /// It did not build: the setting's look is due back.
+    pub fn failed(&mut self, saved_off: bool) {
+        self.held = false;
+        self.saved_back = saved_off;
+    }
+
+    /// A Formula is held.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +213,42 @@ mod tests {
         assert!((0..MAX).all(|n| k.has(&format!("/gifs/a/{n}.gif"))));
         k.clear();
         assert!(!k.is_full() && k.is_empty());
+    }
+
+    /// Ordinals start again at 1 with a new engine: the Formula of the
+    /// first engine's file 1 does not stay over the second's file 1.
+    #[test]
+    fn a_new_start_lets_the_formula_go_whatever_its_ordinal() {
+        let mut s = Slot::new();
+        assert!(!s.started(1, true, false));
+        assert_eq!(s.take(Some(1), false), Due::Formula(1));
+        s.loaded();
+        // A new engine: its first file is ordinal 1 again, with none.
+        assert!(s.started(1, false, true));
+        assert!(!s.held());
+        assert_eq!(s.take(Some(1), false), Due::Saved);
+        assert_eq!(s.take(Some(1), false), Due::None);
+    }
+
+    /// Nothing is read during a transition; then the file on screen's
+    /// Formula, and one for a file gone already is dropped.
+    #[test]
+    fn a_transition_holds_what_is_due() {
+        let mut s = Slot::new();
+        s.started(4, true, false);
+        assert!(s.pending());
+        assert_eq!(s.take(Some(4), true), Due::None);
+        assert!(s.pending());
+        assert_eq!(s.take(Some(4), false), Due::Formula(4));
+        assert!(!s.pending());
+        // Due for 5, but 6 is on screen by then: dropped.
+        s.started(5, true, false);
+        assert_eq!(s.take(Some(6), false), Due::None);
+        assert!(!s.pending());
+        // One that does not build: the setting's look back.
+        s.started(7, true, true);
+        assert_eq!(s.take(Some(7), false), Due::Formula(7));
+        s.failed(true);
+        assert_eq!(s.take(Some(7), false), Due::Saved);
     }
 }

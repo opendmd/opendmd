@@ -1274,6 +1274,11 @@ impl Engine {
         self.current.as_ref().map(Playing::now_playing)
     }
 
+    /// [`now_playing`](Self::now_playing)'s ordinal alone (nothing copied).
+    pub fn ordinal(&self) -> Option<u64> {
+        self.current.as_ref().map(|p| p.ordinal)
+    }
+
     /// The `seed` the Formula on screen was opened with (Q16.16, 0..1;
     /// `None`: no Formula on screen): `/api/status`' `now_playing.seed`.
     /// A live edit keeps it; a new start has its own.

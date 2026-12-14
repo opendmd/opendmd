@@ -2873,10 +2873,13 @@ fn main() -> Result<()> {
 
         // A GIF's own Formula, read now that the GIF's frame is up (its
         // first frame never waits for it; the Formula joins at the GIF's
-        // position, in step), or found again after its files changed.
+        // position, in step), or found again after its files changed; or
+        // the setting's look back for a file without one. Not during a
+        // transition (it waits).
         if looks.gif_pending() && !off {
-            let np = eng.now_playing();
-            looks.load_gif(np.as_ref().map(|p| (p.ordinal, p.path.as_str())), eng.display_mut(&mut canvas));
+            let ordinal = eng.ordinal();
+            let transitioning = eng.is_transitioning();
+            looks.after_frame(ordinal, transitioning, eng.display_mut(&mut canvas));
         }
 
         // The next file, ahead: a held copy let go on a card error or low
