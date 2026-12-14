@@ -1493,3 +1493,67 @@ fn a_short_heap_mid_lowering_refuses_and_recovers() {
     }
     assert!(tried > 100, "only {tried} cuts tried");
 }
+
+/// A kernel into a pair's picture (`crate::PAIR_BYTES`, as a look streamed
+/// to the panel draws): racing, each pair told before the next is drawn
+/// over it, the same bytes as the VM's whole frame.
+#[test]
+fn kernels_draw_a_pair_at_a_time_as_the_vm_draws_at_once() {
+    let u = picture();
+    let mut n = 0;
+    for (name, src) in bundled() {
+        let Ok(prog) = compile(&src) else { continue };
+        if prog.rate().is_some() {
+            continue;
+        }
+        let Ok(low) = lower(&prog) else { continue };
+        let mut inputs = golden::inputs(700);
+        inputs.set_ms(&prog, 700);
+        if !crate::range::inputs_in_range(&prog, &inputs) {
+            continue;
+        }
+        let with = With { under: Some(&u), ink: prog.draws() };
+        let want = vm_frame(&prog, &inputs, None, with);
+        let mut t = EmuTarget::new(&low.code);
+        let mut ctx = vec![0u32; low.words.len()];
+        let mut s = Scratch::<128>::new();
+        let mut words = [0u32; crate::PAIR_BYTES / 4];
+        let pair = bytemuck_bytes(&mut words);
+        let base = pair.as_mut_ptr();
+        // SAFETY: row / 16 < 2: within the pair.
+        let dest = |row: usize| unsafe { base.add((row >> 4) * W * 3) };
+        let mut ink = with.ink.then(Ink::boxed);
+        let mut got = vec![0u8; W * H * 3];
+        let mut told = 0u32;
+        let mut sink = |q: usize, b: &[u8], _: u32, _: u32| {
+            if q == crate::BEAM_START {
+                return;
+            }
+            assert_eq!(b.len(), crate::PAIR_BYTES);
+            told |= 1 << q;
+            got[q * W * 3..(q + 1) * W * 3].copy_from_slice(&b[..W * 3]);
+            got[(q + H / 2) * W * 3..(q + H / 2 + 1) * W * 3].copy_from_slice(&b[W * 3..]);
+        };
+        s.set_beam_tops(false);
+        frame(
+            &mut t,
+            &low,
+            &mut ctx,
+            &prog,
+            &mut s,
+            ink.as_deref_mut(),
+            None,
+            &inputs,
+            &OWN,
+            with.under,
+            u32::MAX,
+            &dest,
+            None,
+            Some(&mut sink),
+        );
+        assert_eq!(told, 0xFFFF, "{name}");
+        assert!(first_diff(&got, &want).is_none(), "{name}: {:?}", first_diff(&got, &want));
+        n += 1;
+    }
+    assert!(n > 10, "{n} formulas");
+}

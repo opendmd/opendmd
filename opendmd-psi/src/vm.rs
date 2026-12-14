@@ -779,6 +779,15 @@ pub fn render_rows_changed<const N: usize>(
 /// told before them, and the old bytes of the rows still to come.
 pub type PairSink<'a> = &'a mut (dyn FnMut(usize, &[u8], u32, u32) + 'a);
 
+/// A pair's picture: the bytes of the panel's rows `p` and `p + 16` (a
+/// row pair, [`pair_row`]), as rows 0 and 1. An `out` of this length, in
+/// place of a whole picture, holds one pair at a time: the rows of one
+/// pair asked, or (racing, [`render_rows_beam`]) every row in pair order,
+/// each pair told to the sink before the next is drawn over it. What a
+/// look streamed to the panel draws into: 768 B, not 12 KB. (Not for a
+/// `rate` formula, nor with `changed`: each row then counts as changed.)
+pub const PAIR_BYTES: usize = 2 * W * 3;
+
 /// What a [`PairSink`] is told once, first, as the rows start (after the
 /// frame's steps and its draw stage, before the first row): `sink(BEAM_START,
 /// out, 0, 0)`. The player plans the race from there, so a heavy draw stage
@@ -994,7 +1003,9 @@ pub(crate) fn frame<const N: usize>(
 ) {
     #[cfg(feature = "stats")]
     stats::stamp(1);
-    assert_eq!(out.len(), W * H * 3);
+    // (A pair's picture: [`PAIR_BYTES`].)
+    let pair_out = out.len() == PAIR_BYTES;
+    assert!(pair_out || out.len() == W * H * 3);
     if let Some(u) = under {
         assert_eq!(u.len(), W * H * 3);
     }
@@ -1082,9 +1093,15 @@ pub(crate) fn frame<const N: usize>(
         if row >= H {
             break;
         }
-        let span = row * W * 3..(row + 1) * W * 3;
+        let at = row * W * 3..(row + 1) * W * 3;
+        let span = if pair_out {
+            let o = row / (H / 2);
+            o * W * 3..(o + 1) * W * 3
+        } else {
+            at.clone()
+        };
         let row_bytes = &mut out[span.clone()];
-        let under_row = under.map(|u| &u[span.clone()]);
+        let under_row = under.map(|u| &u[at]);
         for base in (0..W).step_by(N) {
             if uses_i {
                 for (k, v) in scratch.lanes[0].iter_mut().enumerate() {
@@ -1414,7 +1431,8 @@ impl<'a> Rows<'a> {
     #[inline(never)]
     fn new(changed: Option<&'a mut [u32; H]>, out: &[u8]) -> Self {
         Rows {
-            track: changed.is_some() && (out.as_ptr() as usize).is_multiple_of(4),
+            // (A pair's picture is never compared: each row changed.)
+            track: changed.is_some() && out.len() == W * H * 3 && (out.as_ptr() as usize).is_multiple_of(4),
             changed,
             kept: H,
             before: [0; W * 3 / 4],

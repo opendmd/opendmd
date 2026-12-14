@@ -4295,3 +4295,52 @@ fn a_formula_that_only_paints_takes_one_plane() {
         assert!(crate::Ink::try_boxed_for(&p).unwrap().1.is_some(), "{src}");
     }
 }
+
+/// A pair's picture ([`PAIR_BYTES`]) in place of a whole one: the same
+/// bytes, a pair at a time, racing (every row in pair order, each pair
+/// told) or asked a pair at a time; over a picture, with a canvas that
+/// paints and one that draws lines, with `t` and the clock.
+#[test]
+fn a_pair_at_a_time_draws_the_same_picture() {
+    let under: alloc::vec::Vec<u8> = (0..W * H * 3).map(|k| (k * 7 % 251) as u8).collect();
+    for src in [
+        "loop 2\ndraw { circfill(64, 16, 6 + t*2, #f80)\n  pset(3, 30, #0af) }\nrgb(ur, ug, ub)",
+        "draw { circfill(64, 16, 6, #f80)\n  line(0, 0, 127, 31, 1) }\nrgb(ur + ink*40, ug, ub)",
+        "loop 3\nrgb(ur * (0.5 + 0.5*sin(x/9 + t)), ug, ub*y)",
+        "hsv(x/128 + t, 1, y)",
+    ] {
+        let p = compile(src).unwrap();
+        let mut i = Inputs::default();
+        i.set_ms(&p, 900);
+        let whole = {
+            let mut out = alloc::vec![0u8; W * H * 3];
+            let mut ink = crate::Ink::try_boxed_for(&p);
+            render_rows_ink::<128>(&p, &mut Scratch::new(), ink.as_deref_mut(), &i, &OWN, Some(&under), u32::MAX, &mut out);
+            out
+        };
+        // Racing: each pair told as it is drawn, the next drawn over it.
+        let mut got = alloc::vec![0u8; W * H * 3];
+        let mut told = 0u32;
+        let mut pair = [0u8; PAIR_BYTES];
+        let mut ink = crate::Ink::try_boxed_for(&p);
+        render_rows_beam::<128>(&p, &mut Scratch::new(), ink.as_deref_mut(), None, &i, &OWN, Some(&under), &mut pair, None, &mut |q, b: &[u8], _, _| {
+            if q == BEAM_START {
+                return;
+            }
+            assert_eq!(b.len(), PAIR_BYTES);
+            told |= 1 << q;
+            got[q * W * 3..(q + 1) * W * 3].copy_from_slice(&b[..W * 3]);
+            got[(q + H / 2) * W * 3..(q + H / 2 + 1) * W * 3].copy_from_slice(&b[W * 3..]);
+        });
+        assert_eq!(told, 0xFFFF, "{src}");
+        assert!(got == whole, "{src}: raced a pair at a time");
+        // Asked a pair at a time (its canvas drawn by the whole call above).
+        let mut s = Scratch::new();
+        for q in 0..H / 2 {
+            let mut pair = [0u8; PAIR_BYTES];
+            render_rows_ink::<128>(&p, &mut s, ink.as_deref_mut(), &i, &OWN, Some(&under), (1 << q) | (1 << (q + H / 2)), &mut pair);
+            assert!(pair[..W * 3] == whole[q * W * 3..(q + 1) * W * 3], "{src}: pair {q} top");
+            assert!(pair[W * 3..] == whole[(q + H / 2) * W * 3..(q + H / 2 + 1) * W * 3], "{src}: pair {q} bottom");
+        }
+    }
+}

@@ -573,8 +573,10 @@ fn tell_pair(
         return;
     };
     // SAFETY: `dest` maps rows into one W × H × 3 picture (`Kernel::render`'s
-    // `out`), whose start is row 0's.
-    let all = unsafe { core::slice::from_raw_parts(dest(0).cast_const(), W * H * 3) };
+    // `out`), whose start is row 0's, or into a pair's picture
+    // (`crate::PAIR_BYTES`, row 16 its second row): twice row 16's offset.
+    let len = 2 * (dest(H / 2) as usize - dest(0) as usize);
+    let all = unsafe { core::slice::from_raw_parts(dest(0).cast_const(), len) };
     if row == crate::BEAM_START {
         return sink(crate::BEAM_START, all, 0, 0);
     }
@@ -986,7 +988,11 @@ mod device {
             changed: Option<&mut [u32; H]>,
             beam: Option<crate::PairSink<'_>>,
         ) -> bool {
-            assert_eq!(out.len(), W * H * 3);
+            // (A pair's picture, `crate::PAIR_BYTES`: rows p and p + 16 as
+            // its rows 0 and 1; never a `rate` formula's.)
+            let pair_out = out.len() == crate::PAIR_BYTES;
+            assert!(pair_out || out.len() == W * H * 3);
+            assert!(!(pair_out && self.low.rate));
             if !crate::range::inputs_in_range(prog, inputs) {
                 return vm_instead(
                     prog, scratch, ink, still, inputs, tables, under, rows, out, changed, beam,
@@ -1004,8 +1010,10 @@ mod device {
             }
             let mut d = Self::device(self.block, &mut self.guards_on);
             let base = out.as_mut_ptr();
-            // SAFETY: row < 32, within `out` (asserted above).
-            let dest = |row: usize| unsafe { base.add(row * W * 3) };
+            let shift = if pair_out { 4 } else { 0 };
+            // SAFETY: row < 32, within `out` (asserted above; a pair's
+            // picture: row / 16 < 2).
+            let dest = |row: usize| unsafe { base.add((row >> shift) * W * 3) };
             frame(
                 &mut d,
                 &self.low,
@@ -1120,8 +1128,12 @@ mod device {
                 None,
                 None,
             );
+            // (`frame_bytes` the VM's whole frame, or its [`CHECK_ROWS`]
+            // alone, in order: a look streamed keeps no frame.)
+            let compact = frame_bytes.len() == CHECK_ROWS.len() * W * 3;
             for (j, &row) in CHECK_ROWS.iter().enumerate() {
-                let want = &frame_bytes[row * W * 3..(row + 1) * W * 3];
+                let r = if compact { j } else { row };
+                let want = &frame_bytes[r * W * 3..(r + 1) * W * 3];
                 let got = &buf[j * W * 3..(j + 1) * W * 3];
                 if let Some(x) = (0..W).find(|&x| want[x * 3..x * 3 + 3] != got[x * 3..x * 3 + 3]) {
                     return Err((row, x));
