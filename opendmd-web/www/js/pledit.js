@@ -47,7 +47,8 @@ export function editor(se, ctx) {
   // A GIF with a Formula of its own (js/gifpsi.js): its mark, as in the Library.
   let G = null;
   import('./gifpsi.js').then((m) => { G = m; return m.load(); }).then(() => list.refresh(), () => {});
-  on('gifpsi', () => list.refresh());
+  // (As the draft is drawn: a GIF just deleted is out of it, and out of the count.)
+  on('gifpsi', () => refresh());
   // One of the user's Formulas on the card says its name in its `name`
   // line: read once, the row drawn again.
   const fnames = new Map();
