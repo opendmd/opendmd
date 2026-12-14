@@ -191,7 +191,7 @@ PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-recompile emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
-	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb emu-look www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
+	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb emu-look emu-gif emu-gif-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
 	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release refresh-tools-test
 
 # No request URL the web app makes may match EasyPrivacy or EasyList (uBlock
@@ -1729,6 +1729,20 @@ emu-smoke: emu-build emu-card
 emu-look: emu-build emu-card
 	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
 	uv run --quiet tools/emu/run.py look --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
+
+# The GIF's own Formula lane (tools/emu/gif_lane.py): the blacksmith GIF
+# (art/) and its own Formula (opendmd-core/tests/gif-formula/, a painting one)
+# uploaded over the API, played: formula_look.source "gif", its buffers held
+# at every status read for 30 s, the setting's look back at the next file,
+# the Formula's files carried by a move and a delete. The release image (as
+# emu-smoke's). FW_IMAGE=<full.bin> boots that image. EMU_GIF_OK.
+EMU_GIF_PSB = $(EMU_DIR)/gif/Blacksmith.psb
+emu-gif-psb:
+	@mkdir -p $(EMU_DIR)/gif
+	cd $(PSICLI) && RUSTUP_TOOLCHAIN=stable cargo run -q --release -- build $(abspath opendmd-core/tests/gif-formula/Blacksmith.psi) -o $(EMU_GIF_PSB)
+emu-gif: emu-build emu-card emu-gif-psb
+	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
+	uv run --quiet tools/emu/run.py gif --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) --gif-psb $(EMU_GIF_PSB) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
 
 # The recompile lane (tools/emu/recompile_lane.py): an update that changes the
 # compiled format over a card of old compiled Formulas (eight as a test panel
