@@ -357,6 +357,7 @@ import base64
 import filecmp
 import gzip
 import http.server
+import io
 import json
 import os
 import re
@@ -2243,6 +2244,272 @@ def relink_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     else:
         put_text(base + "/api/files/sets/.smooth", smooth0)
     check(tag_lines(overlay) == tags0, "relink: the tags as they were")
+
+
+def gif_frames_rgb(data: bytes) -> list[bytes]:
+    """A GIF's frames as the panel shows them, 128 x 32 RGB, by Pillow."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(data))
+    out = []
+    for k in range(getattr(im, "n_frames", 1)):
+        im.seek(k)
+        out.append(im.convert("RGB").tobytes())
+    return out
+
+
+def gif_block(data: bytes) -> tuple[bytes, str] | None:
+    """A GIF's `OPENDMD1PSI` application extension taken out: (the GIF
+    without it, its text), or None. Walked here on its own, not by the app's
+    code."""
+    i = 13 + (3 << ((data[10] & 7) + 1) if data[10] & 0x80 else 0)
+    while i < len(data) and data[i] != 0x3B:
+        start = i
+        if data[i] == 0x21:
+            j = i + 2
+        elif data[i] == 0x2C:
+            j = i + 10 + (3 << ((data[i + 9] & 7) + 1) if data[i + 9] & 0x80 else 0) + 1
+        else:
+            return None
+        text = b""
+        while data[j]:
+            text += data[j + 1:j + 1 + data[j]]
+            j += data[j] + 1
+        j += 1
+        if data[start] == 0x21 and data[start + 1] == 0xFF and data[start + 2:start + 14] == b"\x0bOPENDMD1PSI":
+            return data[:start] + data[j:], text[11:].decode()
+        i = j
+    return None
+
+
+def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
+    """A GIF's own Formula (docs/guide/gif-formulas.md, js/gifpsi.js), in a
+    fresh browser, over two of OpenDMD's own GIFs (art/) put in a folder of
+    their own: Add a Formula… offers Write a new one and the see-through
+    Formulas only; the editor opens on the GIF with the starter (comments,
+    its loop the GIF's length) and a strip of its frames, nothing written
+    until Save, which writes the text and its compiled form; the ƒ mark in
+    the Library, the playlist editor and the On a GIF group; the Library's
+    preview draws it in step with the GIF: what is under it is the GIF's
+    frame on screen (Pillow's), what is drawn is a fresh pkg-psi's over it,
+    and `gif.frame` is that frame; Now draws it too when the panel says so;
+    Edit its Formula; Download GIF with its Formula: the GIF itself with the
+    text in one OPENDMD1PSI block, nothing else changed; Add GIFs of that
+    file: the GIF without the block, its Formula with it; Edit details
+    (a rename) and Delete… carry it (the confirm says so); Remove its
+    Formula; Put on a GIF… from a bundled Formula. Phone: the Details and
+    the editor, no horizontal scroll."""
+    folder = "/gifs/Fx_Smoke"
+    g, g2 = f"{folder}/Blacksmith.gif", f"{folder}/Heron.gif"
+    src_b, src_h = (REPO / "art" / "Blacksmith.gif").read_bytes(), (REPO / "art" / "Heron.gif").read_bytes()
+    put_bytes(base + "/api/files" + g, src_b)
+    put_bytes(base + "/api/files" + g2, src_h)
+    frames = gif_frames_rgb(src_b)
+    fx = lambda p: overlay / "formulas" / "gifs" / p[len("/gifs/"):-4]
+    psi, psb = (lambda p: fx(p).with_suffix(".psi")), (lambda p: fx(p).with_suffix(".psb"))
+    asked: list[str] = []
+    page = new_page(browser, "laptop", errors)
+    page.on("dialog", lambda d: asked.append(d.message))
+    page.goto(base + "/#library")
+    lib_row(page, g)
+    page.click("#lib-d-more")
+    items = page.eval_on_selector_all("#lib-d-menu button", "els => els.map((e) => e.textContent)")
+    page.click("#lib-d-fx-add")
+    page.wait_for_selector("#gfx-pick #gfx-new", timeout=20000)
+    offered = page.eval_on_selector_all("#gfx-pick button.mi:not(#gfx-new)", "els => els.map((e) => e.textContent)")
+    bundled = {(re.search(r'^\s*name\s+"([^"]*)"', f["src"], re.M) or [None, f["stem"]])[1]: f["src"]
+               for f in json.loads((REPO / "opendmd-web" / "www" / "formulas.json").read_text())}
+    over = [n for n in offered if n in bundled]
+    check("Add a Formula…" in items and "Remove its Formula" not in items and "Download GIF" in items
+          and offered and len(over) == len(offered) and "Clock" not in offered,
+          f"gif fx: More has Add a Formula…; it offers Write a new one and see-through Formulas only ({offered})")
+    page.click("#gfx-new")
+    page.wait_for_selector("#psi-ed.gifmode #psi-src", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('#psi-frames button').length > 0", timeout=20000)
+    start = page.input_value("#psi-src")
+    total = sum(max(20, d * 10) if d else 100 for d in gif_delays(src_b))
+    strip = page.locator("#psi-frames button").count()
+    hidden = [s for s in ("#psi-ed-show", "#psi-ed-pl", "#psi-ed-look", "#psi-ed-submit", "#psi-ed-put") if page.locator(s).count() and page.is_visible(s)]
+    check(start.startswith("-- This GIF's own Formula") and f"loop {total / 1000:g}\n" in start and strip == len(frames)
+          and not hidden and page.is_visible("#psi-ed-gplay") and not psi(g).exists(),
+          f"gif fx: Write a new one: the editor on the GIF, the starter (loop {total / 1000:g} s), {strip} frames in the strip, nothing written yet ({hidden})")
+    under = page.inner_text("#psi-ed-under")
+    page.locator("#psi-frames button").nth(5).click()
+    page.wait_for_timeout(300)
+    tnow = page.inner_text("#psi-t-now")
+    check("in step with Blacksmith" in under and tnow.endswith("frame 5"), f"gif fx: in step with the GIF; a frame in the strip holds it ({under!r}, {tnow!r})")
+    shot(page, "gif-fx-editor", "laptop")
+    page.click("#psi-save")
+    wait_until(lambda: psb(g).exists() and psb(g).stat().st_size > 0, 15)
+    compiled = page.evaluate("async (s) => { const m = await import('./js/gifpsi.js'); await m.psi(); return [...(await import('./js/psikit.js')).program(s)]; }", start)
+    check(psi(g).read_text() == start and list(psb(g).read_bytes()) == compiled,
+          "gif fx: Save writes its text and its compiled form beside it")
+    # Edit: a Formula that shows gif.frame (blue: the frame, of 16).
+    test = 'name "Smoke Fx"\nrgb(ur, ug, gif.frame/16)\n'
+    page.fill("#psi-src", test)
+    page.wait_for_timeout(400)
+    page.click("#psi-save")
+    wait_file(psi(g), lambda t: t == test)
+    check(psi(g).read_text() == test, "gif fx: Save again writes the new text")
+    # The Library: the mark, the line, the preview in step.
+    lib_row(page, g)
+    row = page.inner_text(f"#lib-list .vrow[data-path={json.dumps(g)}]")
+    page.wait_for_function("!document.querySelector('#lib-d-fx').hidden && document.querySelector('#lib-d-fx').textContent.includes('Smoke Fx')", timeout=10000)
+    check("ƒ" in row and page.locator(f"#lib-list .vrow[data-path={json.dumps(g2)}] .gfx").count() == 0,
+          f"gif fx: the ƒ mark on its row only; Details: {page.inner_text('#lib-d-fx')!r}")
+
+    def in_step(canvas: str, where: str) -> None:
+        # (After the preview's crossfade from what it showed before.)
+        page.wait_for_function(f"+document.querySelector('{canvas}').dataset.gfx > 60", timeout=20000)
+        seen = set()
+        for _ in range(6):
+            got = page.evaluate("""async (sel) => {
+                const c = document.querySelector(sel), x = c._gfx, G = await import('./js/gifpsi.js'), W = await import('./js/wasm.js');
+                const [m, w] = await W.load('pkg-psi', 'smoke'), P = { ...m, mem: w.memory };
+                P.compile(await G.read(c.preview.path));
+                const mine = x.inp.slice();
+                G.drawOver(P, mine, x.c);
+                return { c: x.c, k: x.c.k, laps: x.c.laps, inp: [...x.inp], out: [...x.out], mine: [...mine] };
+            }""", canvas)
+            k = got["k"]
+            seen.add(k)
+            inp, out = bytes(got["inp"]), bytes(got["out"])
+            off = sum(a != b for a, b in zip(inp, frames[k]))
+            if off:
+                print(f"  ..   under it: {[i for i, f in enumerate(frames) if f == inp]} of {len(frames)} frames, its clock {got['c']}")
+            blue = {out[i] for i in range(2, len(out), 3)}
+            check(off == 0 and out == bytes(got["mine"]) and out[0::3] == inp[0::3] and out[1::3] == inp[1::3]
+                  and all(abs(b - round(k / 16 * 255)) <= 1 for b in blue),
+                  f"gif fx: {where}: under it frame {k} (loop {got['laps']}) as Pillow decodes it ({off} bytes differ), "
+                  f"drawn as a fresh pkg-psi draws it, gif.frame = {k} (blue {sorted(blue)})")
+            page.wait_for_timeout(170)
+        check(len(seen) >= 3, f"gif fx: {where}: the frames go by ({sorted(seen)})")
+
+    in_step("#lib-panel", "Library preview")
+    shot(page, "gif-fx-library", "laptop")
+    # Now, when the panel draws it.
+    post_json(base + "/api/play", {"path": g})
+    wait_playing(base, g)
+    st = get_json(base + "/api/status")
+    goto_view(page, "now")
+    page.wait_for_function(f"document.querySelector('#now-path')?.textContent === {json.dumps(g)}", timeout=20000)
+    check(st["formula_look"]["source"] == "gif" and page.is_hidden("#now-fx"), f"gif fx: Now: the panel draws it ({st['formula_look']})")
+    in_step("#now-panel", "Now")
+    # Formulas: On a GIF.
+    open_formulas(page)
+    page.wait_for_selector(f"#psi-ongif [data-gif={json.dumps(g)}]", timeout=20000)
+    tile = page.inner_text(f"#psi-ongif [data-gif={json.dumps(g)}]")
+    check("Smoke Fx" in tile and "On “Blacksmith”" in tile, f"gif fx: Formulas › On a GIF lists it ({tile!r})")
+    # Download GIF with its Formula: one file.
+    lib_row(page, g)
+    page.click("#lib-d-more")
+    dl_label = page.inner_text("#lib-d-dl")
+    with page.expect_download() as d:
+        page.click("#lib-d-dl")
+    got = Path(d.value.path()).read_bytes()
+    back = gif_block(got)
+    check(dl_label == "Download GIF with its Formula" and d.value.suggested_filename == "Blacksmith.gif"
+          and back is not None and back[0] == src_b and back[1] == test and gif_frames_rgb(got) == frames,
+          f"gif fx: {dl_label!r}: the GIF itself, its Formula in one block, the frames as they were ({len(got) - len(src_b)} B more)")
+    # Add GIFs of that file: the GIF as it was, its Formula with it.
+    add_dir = OUT / "gif-fx-add"
+    shutil.rmtree(add_dir, ignore_errors=True)
+    add_dir.mkdir(parents=True)
+    (add_dir / "Blacksmith.gif").write_bytes(got)
+    add_files(page, [add_dir / "Blacksmith.gif"])
+    page.wait_for_function("(e => e && e.dataset.name)(document.querySelector('#dl .dl-item[data-i=\"0\"]'))", timeout=30000)
+    row_fx = page.inner_text("#dl .dl-item[data-i='0']")
+    ticked = page.is_checked("#dl .dl-item[data-i='0'] .dl-fx")
+    shot(page, "gif-fx-add", "laptop")
+    name = page.get_attribute("#dl .dl-item[data-i='0']", "data-name")
+    page.click("#dl-ok")
+    page.wait_for_function("document.querySelector('#lib-add-progress').textContent.startsWith('1 of 1 added')", timeout=60000)
+    cp = f"{folder}/{name}"
+    wait_until(lambda: psb(cp).exists() and psb(cp).stat().st_size > 0, 15)
+    same = [ticked, re.search(r"Comes with a Formula:\s*Smoke Fx", row_fx) is not None, (overlay / cp.lstrip("/")).read_bytes() == src_b,
+            psi(cp).read_text() == test, psb(cp).read_bytes() == psb(g).read_bytes()]
+    check(all(same), f"gif fx: Add GIFs of it: offered with its Formula, {name} is the GIF without the block, its Formula beside it ({same})")
+    # Edit details: renamed, its Formula goes with it.
+    lib_row(page, cp)
+    details_do(page, "#lib-d-edit")
+    page.wait_for_selector("#dl .dl-item[data-i='0'][data-name]", timeout=20000)
+    page.fill("#dl .dl-item[data-i='0'] .dl-title", "Fx Renamed")
+    page.wait_for_function("(document.querySelector('#dl .dl-item[data-i=\"0\"]').dataset.name || '').includes('Fx_Renamed')", timeout=10000)
+    to = f"{folder}/{page.get_attribute('#dl .dl-item[data-i=\"0\"]', 'data-name')}"
+    page.click("#dl-ok")
+    page.wait_for_function(f"(document.querySelector('#lib-cap').dataset.shown || '') === {json.dumps(to.rsplit('/', 1)[1])}", timeout=60000)
+    page.wait_for_selector(f"#lib-list .vrow[data-path={json.dumps(to)}] .gfx", timeout=20000)
+    check(not psi(cp).exists() and not psb(cp).exists() and psi(to).read_text() == test and psb(to).exists()
+          and page.is_visible("#lib-d-fx"), f"gif fx: renamed to {to}: its Formula went with it, the mark too")
+    # Delete…: it goes too, and the question says so.
+    expected.append(to)
+    wait_thumbs_idle(page)
+    details_do(page, "#lib-d-del")
+    page.wait_for_function("document.querySelector('#lib-d-body').hidden", timeout=60000)
+    check(not (overlay / to.lstrip("/")).exists() and not psi(to).exists() and not psb(to).exists()
+          and any("Its Formula goes with it." in a for a in asked), f"gif fx: Delete… takes its Formula too, and says so ({asked[-1:]})")
+    expected.remove(to)
+    # The playlist editor's row, then Put on a GIF… (the picker is the playlist playing's).
+    set0 = get_json(base + "/api/config").get("set", "")
+    put_text(base + "/api/sets/fxs", f"{g}\n{g2}\n")
+    goto_view(page, "sets")
+    page.wait_for_selector("#sets-list [data-path='/sets/fxs.txt']", timeout=20000)
+    page.click("#sets-list [data-path='/sets/fxs.txt'] button.pl")
+    page.wait_for_selector(f"#set-entries .vrow[data-path={json.dumps(g)}] .gfx", timeout=20000)
+    check(page.locator(f"#set-entries .vrow[data-path={json.dumps(g2)}] .gfx").count() == 0, "gif fx: the playlist editor marks its row, only its")
+    goto_view(page, "sets")
+    sets_do(page, "/sets/fxs.txt", "activate")
+    wait_config(base, lambda c: c.get("set") == "fxs")
+    open_formulas(page)
+    page.click("#psi-ex .psi-tile[data-name='Scanlines']")
+    page.wait_for_selector("#psi-put:not([hidden])", timeout=10000)
+    page.click("#psi-put")
+    page.wait_for_selector("#psi-gif-pick #psi-glist .mi", timeout=20000)
+    page.fill("#psi-gq", "Heron")
+    page.click("#psi-glist .mi:has-text('Heron')")
+    wait_until(lambda: psb(g2).exists() and psb(g2).stat().st_size > 0, 15)
+    check(psi(g2).read_text() == bundled["Scanlines"], "gif fx: Put on a GIF… copies a bundled Formula onto Heron, its own from then")
+    put_json(base + "/api/config", {"set": set0})
+    # Remove its Formula: both files go, the GIF stays.
+    for p in (g, g2):
+        lib_row(page, p)
+        details_do(page, "#lib-d-fx-del")
+        page.wait_for_function("document.querySelector('#lib-d-fx').hidden", timeout=20000)
+    page.click("#lib-d-more")
+    items = page.eval_on_selector_all("#lib-d-menu button", "els => els.map((e) => e.textContent)")
+    page.keyboard.press("Escape")
+    left = [str(x) for p in (g, g2) for x in (psi(p), psb(p)) if x.exists()]
+    marks = page.eval_on_selector_all("#lib-list .vrow:not([hidden]):has(.gfx)", "els => els.map((e) => e.dataset.path || e.textContent)")
+    check(not left and (overlay / g.lstrip("/")).exists() and "Add a Formula…" in items and "Download GIF" in items and not marks,
+          f"gif fx: Remove its Formula: both files gone, the GIF stays, its mark gone ({items}, {left}, {marks})")
+    no_leaks(page, "gif fx")
+    page.context.close()
+    # Phone: Details with the line, the editor on the GIF.
+    put_text(base + "/api/files/formulas/gifs/Fx_Smoke/Blacksmith.psi", test)
+    page = new_page(browser, "phone", errors)
+    page.goto(base + "/#library")
+    lib_row(page, g)
+    page.wait_for_function("!document.querySelector('#lib-d-fx').hidden", timeout=20000)
+    w = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    shot(page, "gif-fx-details", "phone")
+    details_do(page, "#lib-d-fx-edit")
+    page.wait_for_selector("#psi-ed.gifmode #psi-frames button", timeout=20000)
+    w2 = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    shot(page, "gif-fx-editor", "phone")
+    check(w <= 0 and w2 <= 0 and page.input_value("#psi-src") == test, f"gif fx: phone: Details and the editor, no horizontal scroll ({w}, {w2})")
+    page.context.close()
+    for p in (g, g2, f"/formulas/gifs/Fx_Smoke/Blacksmith.psi", "/sets/fxs.txt"):
+        delete_path(base, p)
+
+
+def gif_delays(data: bytes) -> list[int]:
+    """A GIF's frames' delays in hundredths (0: none given), by Pillow."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(data))
+    out = []
+    for k in range(getattr(im, "n_frames", 1)):
+        im.seek(k)
+        out.append(round(im.info.get("duration", 0) / 10))
+    return out
 
 
 def selection_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
@@ -5783,6 +6050,7 @@ def mock_pass(browser) -> None:
         tags_checks(browser, base, overlay, errors)
         fav_more_checks(browser, base, overlay, errors)
         relink_checks(browser, base, overlay, errors)
+        gif_fx_checks(browser, base, overlay, errors)
         tidy_checks(browser, base, overlay, errors)
         stop_checks(browser, base, overlay, errors)
         pill_checks(browser, base, errors)
@@ -12740,6 +13008,8 @@ ONLY_BROWSER.update(now_dim=now_dim_checks)
 ONLY_BROWSER.update(selection=lambda browser, base, errors: selection_checks(browser, base, OUT / "overlay-only", errors))
 ONLY_BROWSER.update(remote=lambda browser, base, errors: remote_pass(browser, errors=errors))
 # (Smart playlists, an overlay of their own: WEB_SMOKE_ONLY=smart.)
+# (A GIF's own Formula: WEB_SMOKE_ONLY=gif_fx.)
+ONLY_BROWSER.update(gif_fx=lambda browser, base, errors: gif_fx_checks(browser, base, OUT / "overlay-only", errors))
 ONLY_BROWSER.update(smart=lambda browser, base, errors: smart_checks(browser, base, OUT / "overlay-only", errors))
 
 
