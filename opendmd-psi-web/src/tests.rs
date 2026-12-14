@@ -671,9 +671,9 @@ const EXAMPLE_FRAMES: &[(&str, u32, u64)] = &[
     ("Rift patrol", 6420, 0xfcc6ec1acc159c7e),
     // Two drawn as pixel art first (2026-12-11). The clock in these frames
     // is set (10:09:30), so Cat clock's are of its digits.
-    ("Lighthouse", 0, 0xb0269465fd2518c5),
-    ("Lighthouse", 1730, 0xfc4644596d55dbdd),
-    ("Lighthouse", 6420, 0x877494dd7a2e0a01),
+    ("Lighthouse", 0, 0xb8f2e482001d92af),
+    ("Lighthouse", 1730, 0x4e7f40c9c88d8db5),
+    ("Lighthouse", 6420, 0x610182510d1f21cd),
     ("Cat clock", 0, 0x366421f3013a4561),
     ("Cat clock", 1730, 0x3c92da098dd3a352),
     ("Cat clock", 6420, 0x3c92da098dd3a352),
