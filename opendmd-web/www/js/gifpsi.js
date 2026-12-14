@@ -15,13 +15,20 @@
 
 import { app, listOr } from './state.js';
 import { load as wasm } from './wasm.js';
-import { h, emit, on, toast, label } from './util.js';
-import { compiler, hasCompiler, program, abi, Q } from './psikit.js';
+import { h, emit, toast, label, store } from './util.js';
+import { compiler, hasCompiler, program, abi, Q, MAX_SRC } from './psikit.js';
 
 export const DIR = '/formulas/gifs';
 const lc = (s) => s.toLowerCase();
-// The rule, both ways.
-export const psiOf = (g) => (/^\/gifs\/[^/]+\/[^/]+\.gif$/i.test(g) ? DIR + g.slice(5, -4) + '.psi' : null);
+// The rule, both ways (opendmd_core::layout::gif_formula / formula_gif): a
+// `.gif` anywhere under /gifs (the first folder in any case), no empty, `.`
+// or `..` part; null for anything else.
+export function psiOf(g) {
+  const m = /^\/?gifs\/(.+)$/i.exec(g || '');
+  const rest = m?.[1];
+  if (!rest || !/.\.gif$/i.test(rest.slice(rest.lastIndexOf('/') + 1)) || rest.split('/').some((p) => !p || p == '.' || p == '..')) return null;
+  return `${DIR}/${rest.slice(0, -4)}.psi`;
+}
 const psbOf = (g) => psiOf(g).slice(0, -4) + '.psb';
 const gifOf = (f) => '/gifs' + f.slice(DIR.length, -4) + '.gif';
 // A GIF's title, as the Library lists it.
@@ -38,15 +45,20 @@ export const has = (g) => !!known?.has(lc(g));
 // Its text if it has been read.
 export const cached = (g) => texts.get(lc(g));
 export const list = () => (known ? [...known.values()] : []);
-// Listed once a session (`fresh`: again); `emit('gifpsi')` when it changes.
+// As the panel walks it at a start (card_formulas.rs): the files in
+// /formulas/gifs and its folders, 4 deep, 64 folders, none whose name starts
+// with a dot. Listed once a session (`fresh`: again); `emit('gifpsi')` when it changes.
 export function load(fresh) {
   if (known && !fresh) return Promise.resolve(list());
   return (listing ??= (async () => {
     const m = new Map();
     // (Asked first: a listing of a folder that isn't there is a 404.)
-    const top = (await app.src.stat(DIR).catch(() => null))?.exists ? await listOr(DIR) : [];
-    for (const d of top.filter((x) => x.dir && x.name[0] != '.')) {
-      for (const f of await listOr(`${DIR}/${d.name}`)) if (!f.dir && /\.psi$/i.test(f.name)) { const g = gifOf(`${DIR}/${d.name}/${f.name}`); m.set(lc(g), g); }
+    const dirs = (await app.src.stat(DIR).catch(() => null))?.exists ? [[DIR, 0]] : [];
+    for (let n = 0; dirs.length && n < 65; n++) {
+      const [d, depth] = dirs.shift();
+      for (const f of await listOr(d)) {
+        if (f.dir) { if (f.name[0] != '.' && depth < 4) dirs.push([`${d}/${f.name}`, depth + 1]); } else if (/.\.psi$/i.test(f.name)) { const g = gifOf(`${d}/${f.name}`); m.set(lc(g), g); }
+      }
     }
     known = m;
     emit('gifpsi');
@@ -56,7 +68,7 @@ export function load(fresh) {
   })().finally(() => { listing = null; }));
 }
 
-// Its text (kept), or null when it has none.
+// Its text (kept), or null when it has none (a 404); a failed read throws.
 export async function read(g) {
   if (texts.has(lc(g))) return texts.get(lc(g));
   const t = await app.src.readText(psiOf(g));
@@ -74,18 +86,27 @@ export const psi = () => (M ??= wasm('pkg-psi', 'gif' + gen).then(([m, x]) => {
   return P;
 }).catch((e) => { M = null; throw e; }));
 const otherVersion = () => app.status?.psi_abi != null && app.status.psi_abi !== abi();
+const full = () => !!app.status?.card_formulas?.gifs?.full;
 
-// Both files: the text, then the panel's compiled form of it.
+// Both files: the text, then the panel's compiled form of it. The text is
+// the Formula: once it is written, the GIF has it; a compiled file that
+// couldn't be written is made by the panel at its next start.
 export async function write(g, src) {
   await psi();
   if (otherVersion()) throw new Error('this page is a different version from the panel: reload it, then save again');
   const b = program(src);
   if (!b.length) throw new Error('it doesn’t work yet');
+  const was = has(g);
   await app.src.writeFile(psiOf(g), src);
-  await app.src.writeFile(psbOf(g), new Blob([b]));
   texts.set(lc(g), src);
   (known ??= new Map()).set(lc(g), g);
   emit('gifpsi');
+  try { await app.src.writeFile(psbOf(g), new Blob([b])); } catch {
+    await app.src.deleteFile(psbOf(g)).catch(() => {});
+    toast(`“${title(g)}”’s Formula is saved; the panel gets it ready the next time it starts`, 'bad');
+  }
+  // (The panel keeps a list of the GIFs with one, and it has room for so many.)
+  if (!was && full()) toast(`The panel already plays as many GIFs’ Formulas as it has room for: “${title(g)}”’s is kept, but plays only once another GIF’s is removed and this one saved again`, 'bad');
 }
 
 // Both files gone (the compiled one first: never a compiled one left alone).
@@ -96,38 +117,70 @@ export async function remove(g) {
   emit('gifpsi');
 }
 
-// GIFs moved or deleted (js/refs.js, with the panel's word on each, `formula`):
-// what is known follows. One the panel left at the old name (it was busy
-// with it) is moved here.
-on('gifsmoved', async (done) => {
-  if (!known) return;
+// GIFs moved or deleted (js/refs.js awaits this, with the panel's word on
+// each, `formula`): `moved` (the files went with it), `removed`, `none`
+// (it had none: one at the new name is a Formula left by a GIF deleted
+// elsewhere, and is not this GIF's: removed), or `left` (the panel was busy
+// with it: moved here, the text first, compiled again if it can be). What
+// is known follows; the editor's draft too (`gifsmoved`).
+export async function follow(done) {
+  await load().catch(() => {});
   for (const p of done) {
-    if (!has(p.from)) continue;
-    const src = texts.get(lc(p.from));
-    texts.delete(lc(p.from));
-    known.delete(lc(p.from));
-    if (p.formula == 'left') {
-      try {
+    const src = texts.get(lc(p.from)), how = p.formula ?? (has(p.from) ? 'left' : 'none');
+    try {
+      if (how == 'left') {
         const t = src ?? await app.src.readText(psiOf(p.from));
-        if (p.to) await write(p.to, t);
+        if (t != null && p.to) {
+          await app.src.writeFile(psiOf(p.to), t);
+          const b = await psi().then(() => (otherVersion() ? [] : program(t)), () => []);
+          if (b.length) await app.src.writeFile(psbOf(p.to), new Blob([b])).catch(() => {});
+          known?.set(lc(p.to), p.to);
+          texts.set(lc(p.to), t);
+        }
         await remove(p.from);
-      } catch (e) { toast(`“${title(p.to || p.from)}” lost its Formula on the way: ${e.message || e}`, 'bad'); }
-    } else if (p.to) { known.set(lc(p.to), p.to); if (src != null) texts.set(lc(p.to), src); }
+      } else if (how == 'moved') {
+        known?.delete(lc(p.from));
+        texts.delete(lc(p.from));
+        if (p.to) { known?.set(lc(p.to), p.to); if (src != null) texts.set(lc(p.to), src); }
+      } else {
+        known?.delete(lc(p.from));
+        texts.delete(lc(p.from));
+        if (p.to && has(p.to)) await remove(p.to);
+      }
+    } catch (e) { toast(`“${title(p.to || p.from)}” lost its Formula on the way: ${e.message || e}`, 'bad'); }
   }
+  // (A draft kept in this browser for a GIF that moved: it follows, or loses its GIF.)
+  const d = store.get('psi.draft', null), p = d?.gif && done.find((x) => lc(x.from) == lc(d.gif));
+  if (p) store.set('psi.draft', p.to ? { ...d, gif: p.to, hk: 'G' + lc(p.to) } : { ...d, gif: undefined, hk: undefined });
+  emit('gifsmoved', done);
   emit('gifpsi');
-});
+}
+// A GIF just added (Add GIFs): a Formula already at its name belongs to a
+// GIF deleted elsewhere, not to this one.
+export async function adopt(g) {
+  await load().catch(() => {});
+  if (has(g)) await remove(g).catch(() => {});
+}
 
 // The compiled files the panel couldn't make (it compiles only at a start,
-// and only with room): written for every one, once a session.
-let prepared = false;
+// and only with room): those missing or of another version written, once
+// for each start of the panel (this browser's tab remembers).
 async function prepare() {
-  if (prepared || !app.device) return;
-  prepared = true;
+  const s = app.status, key = `odmd.gifprep.${s?.id}.${Math.round((Date.now() / 1000 - (s?.uptime_secs || 0)) / 600)}`;
+  if (!app.device || sessionStorage.getItem(key)) return;
+  sessionStorage.setItem(key, 1);
   try {
     await psi();
     if (otherVersion()) return;
-    for (const g of list()) { const t = await read(g); if (t) await app.src.writeFile(psbOf(g), new Blob([program(t)])); }
-  } catch { prepared = false; }
+    for (const g of list()) {
+      // (Asked first: reading one that isn't there is a 404.)
+      const b = (await app.src.stat(psbOf(g)).catch(() => null))?.exists ? await app.src.readBytes(psbOf(g)).catch(() => null) : null;
+      // (An empty one: its text didn't compile, as it doesn't here either.)
+      if (b && (b.length < 4 || b[3] === abi())) continue;
+      const t = await read(g).catch(() => null), c = t ? program(t) : [];
+      if (c.length) await app.src.writeFile(psbOf(g), new Blob([c])).catch(() => {});
+    }
+  } catch { sessionStorage.removeItem(key); }
 }
 
 // --- Its mark ----------------------------------------------------------------
@@ -187,11 +240,15 @@ export function drawOver(P, rgb, c) {
 
 // The Formula of GIF `g` drawn over a PanelPreview playing it (`bytes`, what
 // it loaded), in step: the preview's own position each frame. Resolves to
-// stop(), or null when it has none or it doesn't compile.
+// stop(), or null when it has none, it doesn't compile, or another was
+// asked for on that preview since (the last one asked for is drawn;
+// `pv.gfx`: the one asked for, `pv.gfxOn`: the one drawing).
 export async function over(pv, g, bytes, src) {
+  const me = {};
+  pv.gfx = me;
   src ??= await read(g);
   const P = await psi(), d = delays(bytes);
-  if (!src || !d.length || !P.compile(src)) return null;
+  if (pv.gfx !== me || !src || !d.length || !P.compile(src)) return null;
   P.k = src;
   const ds = pv.canvas.dataset;
   let on = true;
@@ -208,9 +265,10 @@ export async function over(pv, g, bytes, src) {
       pv.canvas._gfx = { c, inp, out: rgb.slice() };
     } catch { on = false; queueMicrotask(stop); M = null; gen++; }
   });
-  let done = false;
-  const stop = () => { if (done) return; done = on = false; pv.p.setOver(undefined); P.worldReset(); delete ds.gfx; };
   ds.gfx = 0;
+  pv.gfxOn = me;
+  // (Only its own: one installed since has the preview now.)
+  const stop = () => { on = false; if (pv.gfxOn !== me) return; pv.gfxOn = null; pv.p.setOver(undefined); P.worldReset(); delete ds.gfx; };
   return stop;
 }
 
@@ -236,9 +294,11 @@ export function unwrap(b) {
   let at = null;
   walk(b, (t, s, e) => { if (t == 0x21 && !at && isOurs(b, s)) at = [s, e]; });
   if (!at) return null;
-  const parts = [];
-  for (let i = at[0] + 14; b[i]; i += b[i] + 1) parts.push(b.subarray(i + 1, i + 1 + b[i]));
-  const src = new TextDecoder().decode(new Uint8Array(parts.flatMap((p) => [...p])));
+  // (No more than a Formula can be: the compiler's own limit.)
+  const t = new Uint8Array(Math.min(at[1] - at[0], MAX_SRC * 4));
+  let n = 0;
+  for (let i = at[0] + 14; b[i] && n + b[i] <= t.length; i += b[i] + 1) { t.set(b.subarray(i + 1, i + 1 + b[i]), n); n += b[i]; }
+  const src = new TextDecoder().decode(t.subarray(0, n)).slice(0, MAX_SRC);
   const gif = new Uint8Array(b.length - (at[1] - at[0]));
   gif.set(b.subarray(0, at[0]));
   gif.set(b.subarray(at[1]), at[0]);
@@ -270,7 +330,9 @@ rgb(ur*pulse, ug*pulse, ub*pulse)
 // editor on the GIF, `edit()`), or one of yours or the bundled ones that go
 // over a GIF, copied onto it (`done()` after).
 export async function pick(btn, g, edit, done) {
-  const P = await psi(), S = await import('./fstore.js'), { popup, closeMenu } = await import('./overrides.js');
+  const { popup, closeMenu } = await import('./overrides.js');
+  const P = await psi().catch(() => null), S = await import('./fstore.js').catch(() => null);
+  if (!P || !S) { toast('Couldn’t load Formulas: reload the page and try again', 'bad'); return; }
   const mine = await S.loaded().catch(() => []);
   const ex = await fetch('formulas.json').then((r) => r.json()).catch(() => []);
   // (See-through ones only: an opaque one would hide the GIF.)
@@ -285,6 +347,6 @@ export async function pick(btn, g, edit, done) {
   popup(h('div.menu.wide', { id: 'gfx-pick', role: 'dialog', 'aria-label': 'Add a Formula' }, h('div.mh', 'Add a Formula to this GIF'),
     h('button.mi.pri', { id: 'gfx-new', onclick: () => { closeMenu(); edit(); } }, 'Write a new one'),
     h('p.cap', { style: 'margin:4px 8px' }, 'Or a copy of one that goes over a GIF: changing it later changes this GIF only.'),
-    ours.length > 0 && [h('div.mh', 'Your formulas'), ours.map(item)],
-    theirs.length > 0 && [h('div.mh', 'Bundled'), theirs.map(item)]), r.right - 250, r.bottom + 4);
+    ours.length > 0 && [h('div.gh', 'Your formulas'), ours.map(item)],
+    theirs.length > 0 && [h('div.gh', 'Bundled'), theirs.map(item)]), r.right - 250, r.bottom + 4);
 }

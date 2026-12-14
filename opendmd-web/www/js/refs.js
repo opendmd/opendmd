@@ -115,10 +115,11 @@ export async function relink(pairs, step, stopped) {
     if (p.to) dirs.set(dir(p.to), p.to);
   }
   for (const [d, p] of dirs) { await dropEmpty(p); emit('gifs', d.split('/')[2]); }
-  // (A GIF's own Formula went with it: js/gifpsi.js follows.)
-  emit('gifsmoved', done);
   if (!tidy) import('./smart.js').then((m) => m.refreshAll()).catch(() => {});
   emit('draft');
+  // (A GIF's own Formula went with it, or the panel left it: js/gifpsi.js
+  // follows, and moves one left behind.)
+  await import('./gifpsi.js').then((m) => m.follow(done)).catch(() => {});
   return { done, failed, tidy };
 }
 

@@ -179,11 +179,13 @@ export async function mount(el) {
 
   // Its Formula drawn over the preview, in step (js/gifpsi.js `over`); stop().
   let unover = null;
+  // Its line in Details; resolves to its text (null: it has none, or it couldn't be read).
   async function fxSay(p) {
     fxBox.hidden = !G?.has(p);
-    if (fxBox.hidden) return;
+    if (fxBox.hidden) return null;
     const t = await G.read(p).catch(() => null);
     if (current?.path === p) fxName.replaceChildren(...(G.nameIn(t) ? [': ', h('b', G.nameIn(t))] : []));
+    return t;
   }
   async function preview(it) {
     unover?.();
@@ -207,7 +209,7 @@ export async function mount(el) {
     if (sendBtn) { sendBtn.disabled = false; sendBtn.dataset.path = it.path; }
     cap.textContent = 'Loading…';
     delete cap.dataset.shown;
-    fxSay(it.path);
+    const fx = fxSay(it.path);
     if (smoothBox) Object.assign(smoothBox, { hidden: true }).dataset.state = 'analysing';
     let bytes;
     try {
@@ -215,7 +217,7 @@ export async function mount(el) {
         if (it.pick) pv.syncTo(0, performance.now());
         cap.textContent = '';
         cap.dataset.shown = it.name;
-        if (G?.has(it.path)) G.over(pv, it.path, bytes).then((s) => { if (current === it && pv.path === it.path) unover = s; else s?.(); }, () => {});
+        if (G?.has(it.path)) fx.then((t) => t && G.over(pv, it.path, bytes, t)).then((s) => { if (current === it && pv.path === it.path) unover = s; else s?.(); }, () => {});
         if (gif) checkThumb(it.path, bytes);
         if (smoothBox && gif) import('./smooth.js').then((m) => m.detail(smoothBox, it, bytes, pv, cap)).catch(() => {});
       }
@@ -415,7 +417,9 @@ export async function mount(el) {
       try {
         const p = await addOne(category, name, new Uint8Array(await file.arrayBuffer()), warn);
         added.push(p);
+        // (Without one of its own: one already at its name is another GIF's, left behind.)
         if (psi) await GM.write(p, psi).catch((e) => warn(`${name}: added, but its Formula couldn’t be (${e.message || e})`));
+        else await GM.adopt(p);
       } catch (e) { warn(`${name}: ${e.message || e}`); }
     }
     addBar.style.width = '100%';

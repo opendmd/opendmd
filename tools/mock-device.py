@@ -183,6 +183,10 @@ firmware does: a set you install lands under `<SD_MOUNT>/sets/`).
   work, the next `POST /api/files/move` is a 404 (as when the GIF went
   meanwhile), then moves work again; `after=-1` turns it off.
   web-smoke's bulk move checks a batch that stops halfway with it.
+- **`GET /mock/formula-busy?n=N`** (mock only): the next N moves of a GIF
+  with its own Formula leave the Formula at the old name (`formula:
+  "left"`, as files::move_formula when the display is preparing it); the
+  web app moves it itself. web-smoke's gif_fx checks it.
 - **`GET /mock/fail-list?dir=<card dir>&n=N`** (mock only): the next N
   listings of that directory are a 500 (a card read error). web-smoke's
   smart playlist checks refresh over a folder that cannot be read.
@@ -3676,6 +3680,7 @@ def make_handler(ctx: Context, quiet: bool):
                 (m_exact("/mock/events"), {"GET": self.h_mock_events}),
                 (m_exact("/mock/stale-names"), {"GET": self.h_mock_stale_names}),
                 (m_exact("/mock/fail-move"), {"GET": self.h_mock_fail_move}),
+                (m_exact("/mock/formula-busy"), {"GET": self.h_mock_formula_busy}),
                 (m_exact("/mock/refresh"), {"GET": self.h_mock_refresh}),
                 (m_exact("/mock/dwell"), {"GET": self.h_mock_dwell}),
                 (m_exact("/mock/rate"), {"GET": self.h_mock_rate}),
@@ -5568,7 +5573,11 @@ def make_handler(ctx: Context, quiet: bool):
                 # the new name's place, with no GIF, is replaced.
                 formula = "none"
                 of, nf = gif_formula(src)[1:], gif_formula(dst)[1:]
-                if ctx.fs.read_path(of) is not None:
+                if ctx.fs.read_path(of) is not None and getattr(ctx, "formula_busy", 0) > 0:
+                    # (GET /mock/formula-busy: the display was preparing it, the Formula stays.)
+                    ctx.formula_busy -= 1
+                    formula = "left"
+                elif ctx.fs.read_path(of) is not None:
                     for o, n in ((of, nf), (of[:-4] + ".psb", nf[:-4] + ".psb")):
                         if o.lower() != n.lower() and ctx.fs.read_path(n) is not None:
                             ctx.fs.delete(n)
@@ -5669,6 +5678,16 @@ def make_handler(ctx: Context, quiet: bool):
             if n is not None:
                 ctx.fail_move = int(n)
             self.send_json(200, {"after": getattr(ctx, "fail_move", -1)})
+
+        def h_mock_formula_busy(self, path):
+            # GET /mock/formula-busy?n=N (mock only): the next N moves of a GIF
+            # with its own Formula leave the Formula where it was
+            # (`formula: "left"`), as when the display is preparing it.
+            q = self.path.partition("?")[2] if "?" in self.path else None
+            n = query_param(q, "n")
+            if n is not None:
+                ctx.formula_busy = int(n)
+            self.send_json(200, {"n": getattr(ctx, "formula_busy", 0)})
 
         def h_mock_stale_names(self, path):
             # GET /mock/stale-names?hide=<card path> (mock only): names

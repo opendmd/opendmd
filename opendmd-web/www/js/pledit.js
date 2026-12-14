@@ -57,7 +57,7 @@ export function editor(se, ctx) {
     if (f[0] != '/' || !/\.psi$/i.test(f)) return null;
     if (!fnames.has(f)) {
       fnames.set(f, null);
-      app.src.readText(f).then((t) => { const n = /^\s*name\s+"([^"\n]*)"/m.exec(t || '')?.[1]; if (n) { fnames.set(f, n); list.refresh(); } }, () => {});
+      Promise.all([app.src.readText(f), import('./gifpsi.js')]).then(([t, m]) => { const n = m.nameIn(t); if (n) { fnames.set(f, n); list.refresh(); } }, () => {});
     }
     return fnames.get(f);
   };

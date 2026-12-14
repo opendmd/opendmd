@@ -34,6 +34,7 @@ import { app, listOr, platName } from './state.js';
 import { art } from './artmod.js';
 import { authorOf } from './gifs.js';
 import { $, h, clear, toast, base, enc, label, niceName, byNice } from './util.js';
+import * as G from './gifpsi.js';
 
 const WHY = {
   title: 'Give it a title',
@@ -206,7 +207,7 @@ async function dialog({ title, intro, files, inits, ok, opts, keep, batch }) {
         img,
         h('div',
           h('div.form', h('label.stack', 'Title', title), !many && plat, !batch && h('label.stack', 'Folder', category), !batch && by),
-          fx && h('label.cap', fx, ' Comes with a Formula: ', h('b', /^\s*name\s+"([^"\n]*)"/m.exec(init.psi)?.[1] || 'its own')),
+          fx && h('label.cap', fx, G.nameIn(init.psi) ? [' Comes with a Formula: ', h('b', G.nameIn(init.psi))] : ' Comes with a Formula of its own'),
           err, more)),
       name, err,
     };
@@ -467,7 +468,9 @@ export async function bulkDelete(paths, opts = {}) {
   if (busy()) return null;
   const n = paths.length, hid = opts.hidden ? `\n${opts.hidden.toLocaleString()} of them ${opts.hidden === 1 ? 'isn’t' : 'aren’t'} shown in the list now.` : '', few = paths.slice(0, 5).map((p) => `“${label(app.wasm.parsePath(p))}”`).join(', ');
   const dirs = [...new Set(paths.map((p) => niceName(p.split('/')[2])))], where = dirs.length > 4 ? `${dirs.slice(0, 4).join(', ')} and ${dirs.length - 4} more folders` : dirs.join(', ');
-  if (!confirm(`Delete ${n.toLocaleString()} GIF${n === 1 ? '' : 's'} from the card?\n\n${few}${n > 5 ? ` and ${(n - 5).toLocaleString()} more` : ''}\nFrom ${dirs.length === 1 ? 'the folder' : 'the folders'} ${where}.${hid}\n\n${n === 1 ? 'It is' : 'They are'} taken out of every playlist too. This can’t be undone.`)) return null;
+  // (Those with a Formula of their own: it goes with each.)
+  const fx = paths.filter(G.has).length, fxs = fx ? ` ${fx === n ? (n === 1 ? 'Its Formula goes' : 'Their Formulas go') : `The Formulas of ${fx.toLocaleString()} of them go`} with ${n === 1 ? 'it' : 'them'}.` : '';
+  if (!confirm(`Delete ${n.toLocaleString()} GIF${n === 1 ? '' : 's'} from the card?\n\n${few}${n > 5 ? ` and ${(n - 5).toLocaleString()} more` : ''}\nFrom ${dirs.length === 1 ? 'the folder' : 'the folders'} ${where}.${hid}\n\n${n === 1 ? 'It is' : 'They are'} taken out of every playlist too.${fxs} This can’t be undone.`)) return null;
   return batch(paths.map((from) => ({ from, to: null })), 'Deleted');
 }
 
