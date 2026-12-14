@@ -112,7 +112,10 @@ firmware does: a set you install lands under `<SD_MOUNT>/sets/`).
   not there, 409 if `to` is (a case-only rename is not a clash); the
   prepared copy moves to the new name's bucket (a stale copy there goes
   first), and the GIF's lines in `/sets/.smooth` and `/cache/.failed` are
-  renamed. `{ok, from, to, copy: "moved"|"removed"|"none", smooth, failed}`.
+  renamed; its own Formula (`/formulas/gifs/<folder>/<name>.psi` and `.psb`)
+  follows it. `{ok, from, to, copy: "moved"|"removed"|"none", smooth, failed,
+  formula: "moved"|"none"}`. A GIF deleted takes its own Formula with it
+  (`formula: "removed"|"none"` in the reply).
   Playlists and overrides are the client's to rewrite.
 - **No `GET`/`DELETE /api/sets/*` route** — sets are read at
   `GET /sets/<name>.txt` and deleted at `DELETE /api/files/sets/<name>.txt`.
@@ -1407,6 +1410,7 @@ def card_formulas(ctx) -> dict | None:
             c["short_of_memory"] += 1
     c["unprepared"] = c["short_of_memory"]
     c["retrying"] = False
+    c["gifs"] = gif_formula_counts(ctx)
     return c
 
 
@@ -1837,6 +1841,47 @@ def cache_path(path: str):
         return None
     xx = f"{fnv1a32(name.encode()) & 0xFF:02x}"
     return f"/cache/{d}/{xx}/{name}" if d else f"/cache/{xx}/{name}"
+
+
+def gif_formula(path: str):
+    """opendmd_core::layout::gif_formula: a GIF's own Formula,
+    /gifs/Cat/X.gif -> /formulas/gifs/Cat/X.psi (its compiled file beside it,
+    .psb); None for anything else."""
+    parts = path.lstrip("/").split("/", 1)
+    if len(parts) != 2 or parts[0].lower() != "gifs" or not parts[1].lower().endswith(".gif"):
+        return None
+    rest = parts[1]
+    if len(rest.rpartition("/")[2]) <= 4 or any(p in ("", ".", "..") for p in rest.split("/")):
+        return None
+    return f"/formulas/gifs/{rest[:-4]}.psi"
+
+
+def gif_formula_counts(ctx) -> dict:
+    """`card_formulas.gifs`: GIFs' own Formulas under /formulas/gifs (card_formulas.rs
+    gif_pass; a mock never compiles: a .psi with this ABI's .psb is prepared, an empty
+    .psb failed, anything else unprepared)."""
+    c = {"known": 0, "full": False, "sources": 0, "prepared": 0, "failed": 0, "unprepared": 0}
+    todo = ["formulas/gifs"]
+    while todo:
+        d = todo.pop()
+        rows = ctx.fs.listdir(d) or []
+        names = {n.lower(): n for n, isdir, _ in rows if not isdir}
+        todo += [f"{d}/{n}" for n, isdir, _ in rows if isdir and not n.startswith(".")]
+        for low in names:
+            if not low.endswith(".psi"):
+                continue
+            c["sources"] += 1
+            c["known"] += 1
+            psb = names.get(low[:-4] + ".psb")
+            p = ctx.fs.read_path(f"{d}/{psb}") if psb else None
+            head = p.read_bytes()[:4] if p else b""
+            if p and p.stat().st_size == 0:
+                c["failed"] += 1
+            elif head[:3] == b"PSB" and len(head) == 4 and head[3] == PSI_ABI:
+                c["prepared"] += 1
+            else:
+                c["unprepared"] += 1
+    return c
 
 
 def gif_delays(b: bytes) -> list[int]:
@@ -2522,9 +2567,18 @@ class Player:
             self.over = None
         return self.over is not None
 
-    def formula_look(self, setting: str):
-        """Status `formula_look`: what is drawn over the picture."""
-        source = "over_gif" if self.over_on() else "setting" if setting else None
+    def formula_look(self, setting: str, fs=None):
+        """Status `formula_look`: what is drawn over the picture (the editor's
+        over the file on screen, else the GIF on screen's own Formula when its
+        compiled file is this ABI's, else the setting's)."""
+        own = None
+        cur = self.current() or ""
+        f = gif_formula(cur) if fs is not None else None
+        if f:
+            p = fs.read_path(f[1:-4] + ".psb")
+            head = p.read_bytes()[:4] if p else b""
+            own = head[:3] == b"PSB" and len(head) == 4 and head[3] == PSI_ABI
+        source = "over_gif" if self.over_on() else "gif" if own else "setting" if setting else None
         if source is None:
             return None
         return {"source": source, "held": 20480, "low": 30000, "yielded": None, "back_in_s": 0, "frame_us": 0, "frame_ms": 0}
@@ -3933,7 +3987,7 @@ def make_handler(ctx: Context, quiet: bool):
                     "look": ctx.settings["look"],
                     "glow": ctx.settings["glow"],
                     "glow_held": GLOW_HELD_BYTES if ctx.settings["glow"] != "off" and not player._frozen() else 0,
-                    "formula_look": player.formula_look(ctx.settings["look_formula"]),
+                    "formula_look": player.formula_look(ctx.settings["look_formula"], ctx.fs),
                     "boot_formula": {"played": True} if ctx.settings["boot_formula"] and ctx.settings["boot_show"] != "off" else None,
                     "max_brightness": ctx.settings["max_brightness"],
                     "brightness_safe_max": BRIGHTNESS_SAFE_MAX,
@@ -5415,12 +5469,20 @@ def make_handler(ctx: Context, quiet: bool):
                     named = ctx.settings.get(key) or ""
                     if existed and named.startswith("/") and named.partition("?")[0].lower() == "/" + rel.lower():
                         ctx.settings[key] = ""
+                # A GIF takes its own Formula with it (files::remove_formula).
+                own = gif_formula("/" + rel) if existed else None
+                formula = None
+                if own:
+                    formula = "none"
+                    for f in (own[1:-4] + ".psb", own[1:]):
+                        if ctx.fs.read_path(f) is not None and ctx.fs.delete(f):
+                            formula = "removed"
                 if existed:
                     self.forget_copy("/" + rel)
                     if rel.lower().startswith(CACHE_DIR + "/"):
                         ctx.cache.invalidate()
             if existed:
-                self.send_json(200, {"ok": True})
+                self.send_json(200, {"ok": True, **({"formula": formula} if formula else {})})
             else:
                 self.send_error_json(404, enoent(rel))
 
@@ -5502,9 +5564,24 @@ def make_handler(ctx: Context, quiet: bool):
 
                 smooth = rename_line("sets/.smooth")
                 failed = rename_line(FAILED_REL)
+                # Its own Formula follows it (files::move_formula); one already at
+                # the new name's place, with no GIF, is replaced.
+                formula = "none"
+                of, nf = gif_formula(src)[1:], gif_formula(dst)[1:]
+                if ctx.fs.read_path(of) is not None:
+                    for o, n in ((of, nf), (of[:-4] + ".psb", nf[:-4] + ".psb")):
+                        if o.lower() != n.lower() and ctx.fs.read_path(n) is not None:
+                            ctx.fs.delete(n)
+                        fp = ctx.fs.read_path(o)
+                        if fp is not None:
+                            b = fp.read_bytes()
+                            ctx.fs.write_bytes(n, b)
+                            if o != n:
+                                ctx.fs.delete(o)
+                    formula = "moved"
             ctx.cache.invalidate()
             self.send_json(200, {"ok": True, "from": src, "to": dst, "copy": copy,
-                                 "smooth": smooth, "failed": failed})
+                                 "smooth": smooth, "failed": failed, "formula": formula})
 
         def h_mock_www_cache(self, path):
             # GET /mock/www-cache?legacy=1|0 (mock only): the web app's files
