@@ -253,6 +253,16 @@ fn built_in_inputs() {
     assert!(compile("gray(x)"));
     assert_eq!(builtins(), "[]");
 
+    // A GIF's own Formula: the GIF's frame, its loop's time, its loops;
+    // `gif.t` reads `t` until the page says a GIF is under it.
+    assert!(compile("loop 4\nrgb(gif.frame/8, gif.t/4, gif.loop/4)"));
+    let rgb = |ms| { let d = drawn(ms); [d[0], d[1], d[2]] };
+    assert_eq!(rgb(2000), [0, 128, 0], "alone: gif.t is t");
+    gif_at(4, 1000, 2, 0, 3);
+    assert_eq!(rgb(2000), [128, 64, 128]);
+    world_reset();
+    assert_eq!(rgb(2000), [0, 128, 0], "reset: alone again");
+
     // The sky: London, midday at midsummer 2026 (UTC+1) and midnight.
     let noon = sky(1_781_956_800.0, 3600, 51.5, -0.13);
     assert_eq!(noon.len(), 8);

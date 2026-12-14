@@ -566,6 +566,19 @@ pub fn world_change(id: u8, v: i32) {
     state().world.change(id, v);
 }
 
+/// The GIF under a GIF's own Formula, for the frames drawn from now on
+/// (`World::set_gif`): its frame on screen (from 0 each loop), the ms into
+/// its loop (`gif.t`), its loops since it came on, the ms the frame has
+/// been up (`since(gif.frame)`) and the frame before it (`was`). Until
+/// [`world_reset`], `gif.t` reads this and not `t`.
+#[cfg_attr(not(feature = "lang"), wasm_bindgen(js_name = gifAt))]
+pub fn gif_at(frame: u32, t_ms: u32, laps: u32, into_ms: u32, was: u32) {
+    use opendmd_psi::Inputs;
+    state()
+        .world
+        .set_gif(frame, Inputs::at_ms(t_ms), laps, Inputs::at_ms(into_ms), was);
+}
+
 /// Built-in input `id` as the frames read it: `[value, was, since]`
 /// (Q16.16, before the range).
 #[cfg_attr(not(feature = "lang"), wasm_bindgen)]
