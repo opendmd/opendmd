@@ -672,20 +672,33 @@ mod with_psi {
             WAITED_US.store(0, Ordering::Relaxed);
             let stream = panel.streams();
             if let Some(l) = self.active() {
-                if l.streams() != stream {
-                    let held = l.is_held();
-                    let kept = l.set_stream(stream, display);
-                    if held {
-                        log::info!(
-                            "formula look: {} ({} B now{})",
-                            if stream { "streamed to the panel, no picture of its own" } else { "a picture of its own again (the glow)" },
-                            l.buffer_bytes(),
-                            if kept { "" } else { "; no room for its picture, given back" }
-                        );
-                    }
-                    if !kept {
-                        self.publish();
-                    }
+                // (Every frame: cheap when nothing changes; logged only
+                // when the mode does. A `rate` formula never streams.)
+                let (was, held0) = (l.streams(), l.is_held());
+                // The glow on with the look held: its picture of its own
+                // (12 KB) only with that much room over the take's line,
+                // else the look goes and is taken again by the rules.
+                let room = config::GLOW_YIELD_HEAP + config::LOOK_TAKE_MARGIN + FormulaLook::BUFFER_BYTES
+                    - FormulaLook::STREAM_BYTES;
+                if held0 && was && !stream && (free_heap() as usize) < room {
+                    l.release(display);
+                    log::info!(
+                        "formula look: the glow wants it to keep a picture of its own; {} B free, under {room}: given back, taken again with room",
+                        free_heap()
+                    );
+                }
+                let held = l.is_held();
+                let kept = l.set_stream(stream, display);
+                if held && l.streams() != was {
+                    log::info!(
+                        "formula look: {} ({} B now{})",
+                        if l.streams() { "streamed to the panel, no picture of its own" } else { "a picture of its own again (the glow)" },
+                        l.buffer_bytes(),
+                        if kept { "" } else { "; no room for its picture, given back" }
+                    );
+                }
+                if held0 != l.is_held() || !kept {
+                    self.publish();
                 }
             }
             if self.may_take() {
