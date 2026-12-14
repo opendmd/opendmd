@@ -82,7 +82,8 @@ function draw(f, ms, still, gms = ms) {
   if (!take(f.src)) return null;
   const d = new Date(), w = !still && f.w?.on && f.w, g = f.gif && U?.d && G;
   return T(() => {
-    if ((wd && !w) || gw) P.worldReset();
+    // (Reset once a world stops being set: every frame would wipe since() and was().)
+    if ((wd && !w) || (gw && !g)) P.worldReset();
     if (w) w.apply(P);
     wd = !!w;
     gw = !!g;
@@ -104,6 +105,8 @@ const ctlOf = (f) => T(() => controls(P, f.src), null);
 // Its name and line about it: its own lines, else the record's.
 const nameOf = (f) => ctlOf(f)?.name || f.name || '';
 const isOver = (f) => !!(info(f.src)[5] & 32);
+// Whether `src` reads `t` or `phase` itself (not gif.t): its comments and texts aside.
+const readsT = (src) => /(^|[^.\w])(t|phase)\b/m.test(src.replace(/--.*$/gm, '').replace(/"[^"\n]*"/g, ''));
 // `src` with its loop line saying `ms` (put in at the top when it has none).
 const loopTo = (src, ms) => { const l = `loop ${+(ms / 1000).toFixed(3)}`, re = /^[ \t]*loop\b.*$/m; return re.test(src) ? src.replace(re, l) : l + '\n' + src; };
 
@@ -130,8 +133,9 @@ function setUnder(u) {
   kick();
 }
 // A GIF's frames, by pkg-art (its decoder: the frames the Library's preview shows).
-async function loadGif(name, bytes, path) {
-  toast(`Reading “${name}”…`);
+// (`quiet`: the editor opening a GIF's own Formula reads its GIF itself, unasked.)
+async function loadGif(name, bytes, path, quiet) {
+  if (!quiet) toast(`Reading “${name}”…`);
   try {
     const m = await (await import('./artmod.js')).art();
     const st = m.Studio.fromGif(bytes);
@@ -616,13 +620,33 @@ function build(root) {
     }
     return t;
   }
-  // A GIF with a Formula of its own: its picture (the GIF's first frame), the Formula's name and the GIF's.
+  // A GIF with a Formula of its own: its picture (the Library's thumbnail of
+  // the GIF, js/thumbs.js), its GIF's title, then (once in view) its
+  // Formula's name. One whose GIF isn't on the card (left by a GIF deleted
+  // elsewhere) isn't shown.
+  const seen = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); e.target.fill(); }
+  });
   function gtile(g) {
-    const c = h('canvas', { width: 128, height: 32 }), t = G.title(g), n = G.nameIn(G.cached(g));
-    stills.get(g)?.then((b) => b && c.getContext('2d').drawImage(b, 0, 0, 128, 32));
-    return h('button.psi-tile', { 'data-gif': g, onclick: () => { app.psiGif = { path: g }; app.go('formulas/edit'); } },
-      h('span.psi-pic', c, G.mark()), h('b', n || t), h('span.cap', n ? `On “${t}”` : 'Its own Formula'));
+    const c = h('canvas.th', { width: 128, height: 32 }), t = G.title(g), nb = h('b', t), cap = h('span.cap', 'Its own Formula');
+    const el = h('button.psi-tile', { 'data-gif': g, onclick: () => { app.psiGif = { path: g }; app.go('formulas/edit'); } }, h('span.psi-pic', c, G.mark()), nb, cap);
+    const named = (src) => { const n = G.nameIn(src); if (n) { nb.textContent = n; cap.textContent = `On “${t}”`; } };
+    el.fill = async () => {
+      if (!(await onCard(g))) { el.remove(); return; }
+      if (th?.thumbsOn()) th.attach(c, g);
+      named(await G.read(g).catch(() => null));
+    };
+    if (G.cached(g) != null) named(G.cached(g));
+    seen.observe(el);
+    return el;
   }
+  // Whether GIF `g` is on the card (its folder's names, asked once a mount).
+  const folders = new Map();
+  const onCard = (g) => {
+    const d = g.slice(0, g.lastIndexOf('/'));
+    if (!folders.has(d)) folders.set(d, (app.src.names ? app.src.names(d) : Promise.reject()).then((es) => new Set(es.map((e) => e.name.toLowerCase())), () => null));
+    return folders.get(d).then((n) => !n || n.has(g.slice(g.lastIndexOf('/') + 1).toLowerCase()));
+  };
   function tiles() {
     const ms = mine(), d = unsaved();
     clear(gal,
@@ -643,15 +667,12 @@ function build(root) {
     // Two columns: the details are never empty (a sheet on a phone waits for a pick).
     else if (EX[0] && matchMedia('(min-width:1001px)').matches) pick(EX[0], false);
   }
-  // GIFs' own Formulas (js/gifpsi.js; on a card): listed, their names read, their GIFs' first frames.
-  const stills = new Map();
-  const gifs = () => app.src && import('./gifpsi.js').then(async (m) => {
+  // GIFs' own Formulas (js/gifpsi.js; on a card): listed; the tiles fill in as they come into view.
+  let th = null;
+  const gifs = () => app.src && Promise.all([import('./gifpsi.js'), import('./thumbs.js').catch(() => null)]).then(async ([m, t]) => {
     G = m;
+    th = t;
     await m.load();
-    for (const g of m.list().slice(0, 64)) {
-      await m.read(g).catch(() => null);
-      if (!stills.has(g)) stills.set(g, app.previewBytes(g).then((b) => createImageBitmap(new Blob([b], { type: 'image/gif' })), () => null));
-    }
     if (!B.editing) tiles();
   }).catch(() => {});
   // (Once loaded: before, there is nothing to draw them with.)
@@ -938,16 +959,17 @@ function editor() {
       const c = h('canvas', { width: 128, height: 32 }), img = new ImageData(128, 32);
       for (let p = 0, q = 0; p < 12288; p += 3, q += 4) img.data.set([px[p], px[p + 1], px[p + 2], 255], q);
       c.getContext('2d').putImageData(img, 0, 0);
-      return h('button', { 'data-k': k, title: `Frame ${k}: hold on it`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c);
+      return h('button', { 'data-k': k, title: `Frame ${k}: hold on it`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c, h('span', String(k)));
     }) : []);
     frames.hidden = !gifOn();
     shown = '';
     loopSay();
   }
   // Its loop against the GIF's length (a loop of the GIF's length keeps `t` and the GIF together).
+  // Only for one timed by `t` or `phase` (gif.t is the GIF's own whatever its loop).
   function loopSay() {
     const i = good && gifOn() ? info(good) : [];
-    gloop.hidden = !(i[4] > 0 && i[4] !== U.total);
+    gloop.hidden = !(i[4] > 0 && i[4] !== U.total && readsT(good));
     if (!gloop.hidden) glSay.textContent = `Its loop is ${i[4] / 1000} s; the GIF’s is ${U.total / 1000} s.`;
   }
   underSet.push(() => { if (pv && B.draft?.gif) frameStrip(); });
@@ -967,8 +989,15 @@ function editor() {
     tr.max = n - 1;
     tr.value = Math.min(i, n - 1);
     const c = gifOn() && G.clock(U.d, elapsed());
-    tnow.textContent = `t = ${((c ? c.t : Math.floor(i * g)) / 1000).toFixed(2)} s` + (c ? ` · frame ${c.k}` : '');
-    if (c && frames.lit !== c.k) { frames.children[frames.lit]?.classList.remove('on'); frames.children[(frames.lit = c.k)]?.classList.add('on'); }
+    // (On its GIF: where the GIF is, gif.t into its loop, its frame and which time round.)
+    tnow.textContent = c ? `${((c.t - c.laps * c.T) / 1000).toFixed(2)} s · frame ${c.k} · loop ${c.laps + 1}` : `t = ${(Math.floor(i * g) / 1000).toFixed(2)} s`;
+    if (c && frames.lit !== c.k) {
+      frames.children[frames.lit]?.classList.remove('on');
+      const b = frames.children[(frames.lit = c.k)];
+      b?.classList.add('on');
+      // (The strip itself scrolled, never the page: the lit frame in view.)
+      if (b && (b.offsetLeft < frames.scrollLeft || b.offsetLeft + b.offsetWidth > frames.scrollLeft + frames.clientWidth)) frames.scrollLeft = b.offsetLeft - (frames.clientWidth - b.offsetWidth) / 2;
+    }
     pz.textContent = held ? '▶' : '❚❚';
     pz.setAttribute('aria-label', held ? 'Play' : 'Pause');
     top.classList.toggle('held', held);
@@ -1357,7 +1386,7 @@ function editor() {
     if (!good) { toast('Fix the formula first: it doesn’t work yet', 'bad'); return; }
     const back = () => { if (good) play(pv, live, info(good)); };
     (await import('./fsheet.js')).sheet({
-      P, f: B.draft, look: LOOK(), get: () => ta.value, put: edit, keep,
+      P, f: B.draft, look: LOOK() && !B.draft?.gif, own: !!B.draft?.gif, get: () => ta.value, put: edit, keep,
       moved: () => { stash(); pv.dirty = true; sliders(sl, B.draft, () => { stash(); pv.dirty = true; PS?.follow(live); }); PS?.follow(live); },
       preview: (src) => (src ? play(pv, { ...live, src }, info(src)) : back()),
     }, btn);
@@ -1397,6 +1426,9 @@ function editor() {
     const src = ta.value;
     let r;
     await said(async () => {
+      // (Its GIF still there: one deleted, or moved, while this was open is never written to.)
+      const st = await app.src.stat(f.gif).catch(() => null);
+      if (st && !st.exists) throw new Error(`“${G.title(f.gif)}” isn’t on the card any more`);
       await G.write(f.gif, src);
       hist((m) => m.keep(hkey(f), { ...f, src }, 's'));
       f.src = src;
@@ -1489,7 +1521,7 @@ function editor() {
       const bk = el.querySelector('#psi-back');
       if (bk) bk.textContent = f.gif ? '‹ Back' : '‹ Formulas';
       name.placeholder = f.gif ? 'Its name (optional)' : 'Untitled formula';
-      if (f.gif && G && U?.path !== f.gif) app.previewBytes(f.gif).then((b) => loadGif(G.title(f.gif), b, f.gif), (e) => toast(`Couldn’t read the GIF: ${e.message || e}`, 'bad'));
+      if (f.gif && G && U?.path !== f.gif) app.previewBytes(f.gif).then((b) => loadGif(G.title(f.gif), b, f.gif, true), (e) => toast(`Couldn’t read the GIF: ${e.message || e}`, 'bad'));
       name.value = f.name || '';
       ta.value = f.src;
       bad = null;
@@ -1576,19 +1608,43 @@ function edit() {
   later?.();
   if (B.sheet) { B.sheet = 0; setTimeout(() => B.ed.settings(), 0); }
 }
+// Its GIF renamed, moved or deleted (js/gifpsi.js follow, which keeps the
+// stored draft too): the draft follows, or, its GIF gone, is a Formula
+// of no GIF's, still not saved.
+on('gifsmoved', (done) => {
+  const d = B?.draft, p = d?.gif && done.find((x) => x.from.toLowerCase() === d.gif.toLowerCase());
+  if (!p) return;
+  if (p.to) {
+    Object.assign(d, { gif: p.to, hk: 'G' + p.to.toLowerCase() });
+    if (U?.path === p.from) { U.path = p.to; U.name = G.title(p.to); for (const fn of underSet) fn(); }
+  } else {
+    delete d.gif;
+    delete d.hk;
+    if (B.editing) { toast(`“${G.title(p.from)}” was deleted: its Formula wasn’t saved, and is a draft of its own now`, 'bad'); B.ed.open(d); }
+  }
+});
 // A GIF's own Formula in the editor (`app.psiGif`, {path, fresh}: the
 // Library's Edit its Formula or Add a Formula › Write a new one, Formulas' On a
 // GIF): its text, or the starter with the GIF's length for a new one, as a
 // draft on that GIF. Save writes it to the GIF.
 async function gifEdit({ path, fresh }) {
   G ??= await import('./gifpsi.js');
+  const t = G.title(path);
+  // (Only none, a 404, means a new one: a read that failed opens nothing, and so never writes over it.)
+  let src = null;
+  if (!fresh) {
+    try { src = await G.read(path); } catch (e) {
+      toast(`Couldn’t read “${t}”’s Formula: ${e.message || e}`, 'bad');
+      B.pushed = true;
+      close(true);
+      return;
+    }
+  }
   B.editing = true;
   B.root.classList.add('psied');
   B.pushed = true;
-  const t = G.title(path);
-  let src = fresh ? null : await G.read(path).catch(() => null);
   if (src == null) {
-    if (U?.path !== path) await app.previewBytes(path).then((b) => loadGif(t, b, path), () => {});
+    if (U?.path !== path) await app.previewBytes(path).then((b) => loadGif(t, b, path, true), () => {});
     src = G.starter(U?.path === path ? U.total : 1000);
   }
   const f = { name: G.nameIn(src), src, gif: path, hk: 'G' + path.toLowerCase() };

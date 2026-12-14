@@ -10,7 +10,7 @@
 .psi-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px}
 .psi-tile{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:8px;text-align:left;border-color:transparent;background:var(--bg3)}
 .psi-tile.cur{border-color:var(--acc)}
-.psi-tile canvas{width:100%;aspect-ratio:4/1;image-rendering:pixelated;background:#000;border-radius:2px}
+.psi-tile canvas,.psi-tile canvas.th{width:100%;height:auto;aspect-ratio:4/1;image-rendering:pixelated;background:#000;border-radius:2px}
 .psi-tile .cap{margin:0}
 #psi-d-title{font:600 17px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);margin:0}
 .psi-sls{display:flex;flex-direction:column;gap:4px;margin-top:8px}
@@ -130,11 +130,14 @@ html:has(.psied>#psi-ed.pin):has(#psi-src:focus){scroll-padding-top:calc(var(--p
 #psi-err.hint{color:var(--mut)}#psi-err.hint code{color:var(--fg)}
 /* A GIF's own Formula in the editor (js/formulas.js, B.draft.gif): the GIF's frames, the one on screen lit; what
    applies only to a Formula of its own hidden. */
-.psi-frames{display:flex;gap:4px;overflow-x:auto;padding:6px 0 2px}
+.psi-frames{position:relative;display:flex;gap:4px;overflow-x:auto;padding:6px 0 2px}
 .psi-frames[hidden]{display:none}
-.psi-frames button{flex:none;padding:2px;min-height:0;border:2px solid transparent;border-radius:4px;background:#000}
+.psi-frames button{flex:none;display:flex;flex-direction:column;align-items:center;padding:2px;min-height:0;border:2px solid transparent;border-radius:4px;background:#000}
 .psi-frames button.on{border-color:var(--acc)}
 .psi-frames canvas{display:block;width:64px;height:16px;image-rendering:pixelated}
+.psi-frames span{display:block;font-size:10px;line-height:1.3;color:var(--mut)}.psi-frames .on span{color:var(--acc)}
+/* (A phone, on its GIF: where the GIF is on a row of its own, the caption under it.) */
+@media (max-width:760px){#psi-ed.gifmode #psi-t-now,#psi-ed.gifmode .psi-top>#psi-ed-cap{grid-column:1/-1}}
 #psi-ed.gifmode :is(#psi-ed-copy,#psi-ed-pl,#psi-ed-look,#psi-ed-boot,#psi-ed-submit,#psi-ed-show,#psi-ed-put,#psi-ed-under-pick,#psi-ed-under-clear){display:none}
 #psi-ed:not(.gifmode) :is(#psi-ed-gplay,#psi-ed-gnote),#psi-ed.gifmode .psi-acts>p.cap:not(#psi-ed-gnote){display:none}
 .psi-pic>.gfx{position:absolute;right:4px;top:4px;padding:1px 5px;border-radius:3px;background:#000b}

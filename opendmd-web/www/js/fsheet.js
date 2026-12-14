@@ -81,7 +81,8 @@ export async function sheet(x, btn) {
   }
   const el = h('div.menu.wide', { id: 'psi-set', role: 'dialog', 'aria-label': 'Formula settings' }, h('div.mh', 'Formula settings'), err, nameL, aboutL,
     h('h3', 'Controls'), h('p.cap', 'Sliders and buttons the Formula reads by name (three at most).'), ctls, h('div.row', add),
-    h('h3', 'Look'), h('label', sw, 'Can be the panel’s look: drawn over every GIF'), box, lc.why, use && h('div.row', use));
+    // (A GIF's own Formula, `x.own`, is drawn over its GIF only: never a look.)
+    !x.own && [h('h3', 'Look'), h('label', sw, 'Can be the panel’s look: drawn over every GIF'), box, lc.why, use && h('div.row', use)]);
   el.onclose = () => x.preview(null);
   const c = d();
   name.value = c?.name ?? x.f.name ?? '';

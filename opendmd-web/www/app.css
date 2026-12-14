@@ -162,6 +162,7 @@ input.sw:checked{background:var(--acc)}input.sw:checked::after{left:16px}
 button.more{min-height:28px;padding:0 8px;flex:none;border-color:transparent}
 /* A GIF with a Formula of its own (js/gifpsi.js): its mark, beside its title. */
 .gfx{flex:none;margin-left:6px;color:var(--acc);font:italic 700 14px/1 Georgia,serif}
+.menu .gh{padding:10px 10px 2px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
 .vrow .tag,.vrow .more{margin-left:auto}.vrow .tag{background:none;color:var(--mut);padding:0}.vrow .tag+.more{margin-left:0}
 @media (hover:hover){.vrow .more{opacity:0}.vrow:hover .more,.vrow:focus-within .more{opacity:1}}
 button.txt{border-color:transparent;color:var(--mut)}
