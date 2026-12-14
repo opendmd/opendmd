@@ -353,7 +353,7 @@ fn dirs(card_dir: &str) -> Vec<String> {
 /// (a listing a folder, no lookup a file) fills the list the player finds
 /// them by (`gif_formulas`), whatever else this start does; then, when
 /// `compile` allows, each folder's sources with a missing or stale `.psb`
-/// are compiled as the Formulas list's are ([`pass_dir`], within the same
+/// are compiled as the Formulas list's are ([`pass_in`] a folder, within the same
 /// time). Their counts are their own (`card_formulas.gifs`): the web app's
 /// count of Formulas to prepare is the list's only.
 #[optimize(size)]
@@ -380,7 +380,8 @@ fn gif_pass(settings: &Arc<Mutex<crate::nvs_config::Settings>>, opts: Option<Opt
             }
         }
         if let (true, Some(o)) = (any, opts) {
-            let (cc, _) = pass_dir(&d, settings, &mut shorts, o, &[], &[]);
+            // (Under the boot pass's guard: `prepare_after_handover`.)
+            let (cc, _) = pass_in(&d, settings, &mut shorts, o, &[], &[]);
             c.sources += cc.sources;
             c.current += cc.current;
             c.prepared += cc.prepared;
@@ -1233,10 +1234,16 @@ pub fn prepare_after_handover(settings: &Arc<Mutex<crate::nvs_config::Settings>>
         until: Some(t0 + boot_budget()),
     };
     let mut shorts = Vec::new();
-    let (c, left) = pass(settings, &mut shorts, opts, &[], &[]);
-    publish(c);
-    // GIFs' own Formulas: found, and compiled in what is left of the time.
-    gif_pass(settings, Some(opts));
+    // One guard over both passes (the list's and GIFs' own): a crash in
+    // either counts against the next start, and the count is cleared once,
+    // after both.
+    let (c, left) = guarded(|| {
+        let r = pass_in("/formulas", settings, &mut shorts, opts, &[], &[]);
+        publish(r.0);
+        // GIFs' own Formulas: found, and compiled in what is left of the time.
+        gif_pass(settings, Some(opts));
+        r
+    });
     if c.short as usize + c.queued as usize > left.heavy.len() && tries > 0 && !WRITES_STOPPED.load(Relaxed) {
         // The retries are the network worker's ([`tick`]): the boot task
         // ends now and its stack goes back to the heap.
@@ -1568,18 +1575,15 @@ fn redo_keys(path: &str) -> Vec<u32> {
 #[optimize(size)]
 #[inline(never)]
 fn pass(settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
-    pass_dir("/formulas", settings, shorts, opts, skip, unwritten)
+    guarded(|| pass_in("/formulas", settings, shorts, opts, skip, unwritten))
 }
 
-/// [`pass`] over one folder of Formulas (card-absolute): `/formulas`, or a
-/// folder of GIFs' own Formulas under `/formulas/gifs/` ([`gif_pass`]).
-#[optimize(size)]
-#[inline(never)]
-fn pass_dir(card_dir: &str, settings: &Arc<Mutex<crate::nvs_config::Settings>>, shorts: &mut Vec<String>, opts: Opts, skip: &[u32], unwritten: &[u32]) -> (Counts, Left) {
-    // In flight from the listing to the last write: a crash in between
-    // counts against the next start ([`boot`]); none outside it.
+/// `f` with the crash guard up: in flight from the listing to the last
+/// write, a crash in between counts against the next start ([`boot`]);
+/// none outside it. The count is cleared once `f` is through.
+fn guarded<R>(f: impl FnOnce() -> R) -> R {
     guard(0).store(GUARD_MAGIC, Relaxed);
-    let r = pass_in(card_dir, settings, shorts, opts, skip, unwritten);
+    let r = f();
     guard(0).store(0, Relaxed);
     guard(1).store(crashes_word(0), Relaxed);
     r
