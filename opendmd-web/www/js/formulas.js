@@ -632,7 +632,13 @@ function build(root) {
     const el = h('button.psi-tile', { 'data-gif': g, onclick: () => { app.psiGif = { path: g }; app.go('formulas/edit'); } }, h('span.psi-pic', c, G.mark()), nb, cap);
     const named = (src) => { const n = G.nameIn(src); if (n) { nb.textContent = n; cap.textContent = `On “${t}”`; } };
     el.fill = async () => {
-      if (!(await onCard(g))) { el.remove(); return; }
+      // (A miss in the names file asked once more, of the GIF itself: a stale names file never hides one.)
+      if (!(await onCard(g)) && (await app.src.stat(g).catch(() => null))?.exists === false) {
+        const box = el.closest('.card');
+        el.remove();
+        if (box && !box.querySelector('.psi-tile')) box.hidden = true;
+        return;
+      }
       if (th?.thumbsOn()) th.attach(c, g);
       named(await G.read(g).catch(() => null));
     };
@@ -640,8 +646,9 @@ function build(root) {
     seen.observe(el);
     return el;
   }
-  // Whether GIF `g` is on the card (its folder's names, asked once a mount).
+  // Whether GIF `g` is on the card (its folder's names, asked again once GIFs change).
   const folders = new Map();
+  on('gifs', () => folders.clear());
   const onCard = (g) => {
     const d = g.slice(0, g.lastIndexOf('/'));
     if (!folders.has(d)) folders.set(d, (app.src.names ? app.src.names(d) : Promise.reject()).then((es) => new Set(es.map((e) => e.name.toLowerCase())), () => null));
@@ -1616,11 +1623,11 @@ on('gifsmoved', (done) => {
   if (!p) return;
   if (p.to) {
     Object.assign(d, { gif: p.to, hk: 'G' + p.to.toLowerCase() });
-    if (U?.path === p.from) { U.path = p.to; U.name = G.title(p.to); for (const fn of underSet) fn(); }
+    if (U?.path === p.from) { U.path = p.to; U.name = G?.title(p.to) ?? U.name; for (const fn of underSet) fn(); }
   } else {
     delete d.gif;
     delete d.hk;
-    if (B.editing) { toast(`“${G.title(p.from)}” was deleted: its Formula wasn’t saved, and is a draft of its own now`, 'bad'); B.ed.open(d); }
+    if (B.editing) { toast(`“${G?.title(p.from) ?? 'Its GIF'}” was deleted: its Formula wasn’t saved, and is a draft of its own now`, 'bad'); B.ed.open(d); }
   }
 });
 // A GIF's own Formula in the editor (`app.psiGif`, {path, fresh}: the
