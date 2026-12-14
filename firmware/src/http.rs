@@ -2028,6 +2028,13 @@ pub fn start(ctx: Arc<Ctx>) -> Result<Server> {
                 }
                 // The look's Formula deleted: the look goes with it.
                 crate::formula_look::file_changed(&c.settings, &card, true);
+                // A GIF's own Formula's file deleted: the list follows. A
+                // GIF deleted takes its own Formula with it.
+                crate::gif_formulas::file_changed(&card, true);
+                if opendmd_core::layout::gif_formula(&card).is_some() {
+                    let formula = files::remove_formula(&card);
+                    return req.json(&format!(r#"{{"ok":true,"formula":"{formula}"}}"#));
+                }
                 req.json(r#"{"ok":true}"#)
             }
             Err(e) => req.not_found(&format!("{rel}: {e}")),
@@ -2719,14 +2726,16 @@ fn move_file(up: &mut Upload, c: &Ctx) -> Result<()> {
         log::warn!("move {}: {}: {e}", m.from, config::BUILDER_FAILED_PATH);
         false
     });
+    // Its own Formula follows it.
+    let formula = files::move_formula(&m.from, &m.to);
     info!(
-        "move {} -> {}: copy {copy}, smooth {smooth}, failed {failed} in {:.1} s",
+        "move {} -> {}: copy {copy}, smooth {smooth}, failed {failed}, formula {formula} in {:.1} s",
         m.from,
         m.to,
         up.elapsed().as_secs_f32()
     );
     up.json(&format!(
-        r#"{{"ok":true,"from":{},"to":{},"copy":"{copy}","smooth":{smooth},"failed":{failed}}}"#,
+        r#"{{"ok":true,"from":{},"to":{},"copy":"{copy}","smooth":{smooth},"failed":{failed},"formula":"{formula}"}}"#,
         json_string(&m.from),
         json_string(&m.to)
     ))

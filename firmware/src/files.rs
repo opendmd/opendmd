@@ -633,6 +633,101 @@ pub fn move_copy(old: &str, new: &str) -> &'static str {
     }
 }
 
+/// A GIF moved (card-absolute `from` → `to`): its own Formula's files
+/// (`layout::gif_formula`: the text and its compiled file) follow it.
+/// `"moved"`; `"none"` when it has none (nothing at `to`'s place is
+/// touched then); `"left"` when the text could not be moved (it stays
+/// where it was, never removed: it is the user's; a compiled file moved
+/// without it goes back). A Formula already at `to`'s place (a GIF of that
+/// name deleted on a computer) is replaced. The list the player keeps
+/// follows (`gif_formulas`).
+#[optimize(size)]
+#[inline(never)]
+pub fn move_formula(from: &str, to: &str) -> &'static str {
+    use opendmd_core::layout::{gif_formula, gif_formula_psb};
+    let fs_of = |p: Option<String>| p.map(|p| format!("{}{p}", crate::config::SD_MOUNT));
+    let (Some(old), Some(new), Some(old_b), Some(new_b)) = (
+        fs_of(gif_formula(from)),
+        fs_of(gif_formula(to)),
+        fs_of(gif_formula_psb(from)),
+        fs_of(gif_formula_psb(to)),
+    ) else {
+        return "none";
+    };
+    if fs::metadata(&old).is_err() {
+        return "none";
+    }
+    // (Not while the display writes its compiled file: `card_formulas`.)
+    #[cfg(feature = "psi")]
+    if !crate::card_formulas::wait_not_writing(&old) || !crate::card_formulas::wait_not_writing(&new) {
+        log::warn!("move: {old}: the display is preparing it; the Formula stays where it was");
+        return "left";
+    }
+    if !same_card_path(&old, &new) {
+        for p in [&new, &new_b] {
+            if fs::metadata(p).is_ok() {
+                log::info!("move: {p}: a Formula with no GIF, replaced by the moved GIF's");
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    let _ = Path::new(&new).parent().map(fs::create_dir_all);
+    if let Err(e) = fs::rename(&old, &new) {
+        log::warn!("move: {old} -> {new}: {e}; the Formula stays where it was");
+        return "left";
+    }
+    crate::fatidx::note_gone(&old);
+    crate::fatidx::note_written(&new);
+    if fs::metadata(&old_b).is_ok() {
+        match fs::rename(&old_b, &new_b) {
+            Ok(()) => {
+                crate::fatidx::note_gone(&old_b);
+                crate::fatidx::note_written(&new_b);
+            }
+            // (Compiled again from the text at the next start.)
+            Err(e) => {
+                log::warn!("move: {old_b} -> {new_b}: {e}; removed (prepared again from its text)");
+                let _ = fs::remove_file(&old_b);
+            }
+        }
+    }
+    let card = |p: &str| p.strip_prefix(crate::config::SD_MOUNT).unwrap_or(p).to_string();
+    crate::gif_formulas::file_changed(&card(&old), true);
+    crate::gif_formulas::file_changed(&card(&new), false);
+    "moved"
+}
+
+/// A GIF deleted (card-absolute `gif`): its own Formula's files go with
+/// it. `"removed"`, `"none"` when it had none, or `"left"` when the display
+/// was preparing it just then (the files stay; a Formula with no GIF is
+/// never played).
+#[optimize(size)]
+#[inline(never)]
+pub fn remove_formula(gif: &str) -> &'static str {
+    use opendmd_core::layout::{gif_formula, gif_formula_psb};
+    #[cfg(feature = "psi")]
+    if let Some(p) = gif_formula(gif) {
+        if !crate::card_formulas::wait_not_writing(&format!("{}{p}", crate::config::SD_MOUNT)) {
+            log::warn!("delete {gif}: the display is preparing its Formula; left");
+            return "left";
+        }
+    }
+    let mut gone = false;
+    for p in [gif_formula_psb(gif), gif_formula(gif)].into_iter().flatten() {
+        let f = format!("{}{p}", crate::config::SD_MOUNT);
+        if fs::remove_file(&f).is_ok() {
+            crate::fatidx::note_gone(&f);
+            crate::gif_formulas::file_changed(&p, true);
+            gone = true;
+        }
+    }
+    if gone {
+        "removed"
+    } else {
+        "none"
+    }
+}
+
 /// Rename the line for GIF `from` to `to` in a one-path-a-line file (the
 /// part before a tab is the path; what follows is kept): Smooth motion's
 /// list, the cache builder's failure list. `to` `None` drops the line.
