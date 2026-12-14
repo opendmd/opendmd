@@ -2336,7 +2336,7 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     page.locator("#psi-frames button").nth(5).click()
     page.wait_for_timeout(300)
     tnow = page.inner_text("#psi-t-now")
-    check("in step with Blacksmith" in under and tnow.endswith("frame 5"), f"gif fx: in step with the GIF; a frame in the strip holds it ({under!r}, {tnow!r})")
+    check("in step with Blacksmith" in under and "frame 5 · loop" in tnow, f"gif fx: in step with the GIF; a frame in the strip holds it ({under!r}, {tnow!r})")
     shot(page, "gif-fx-editor", "laptop")
     page.click("#psi-save")
     wait_until(lambda: psb(g).exists() and psb(g).stat().st_size > 0, 15)
@@ -2440,6 +2440,20 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     page.wait_for_selector(f"#lib-list .vrow[data-path={json.dumps(to)}] .gfx", timeout=20000)
     check(not psi(cp).exists() and not psb(cp).exists() and psi(to).read_text() == test and psb(to).exists()
           and page.is_visible("#lib-d-fx"), f"gif fx: renamed to {to}: its Formula went with it, the mark too")
+    # Renamed while the panel was busy with its Formula ("left"): the app moves it itself.
+    get_json(base + "/mock/formula-busy?n=1")
+    lib_row(page, to)
+    details_do(page, "#lib-d-edit")
+    page.wait_for_selector("#dl .dl-item[data-i='0'][data-name]", timeout=20000)
+    page.fill("#dl .dl-item[data-i='0'] .dl-title", "Fx Left")
+    page.wait_for_function("(document.querySelector('#dl .dl-item[data-i=\"0\"]').dataset.name || '').includes('Fx_Left')", timeout=10000)
+    to2 = f"{folder}/{page.get_attribute('#dl .dl-item[data-i=\"0\"]', 'data-name')}"
+    page.click("#dl-ok")
+    page.wait_for_selector(f"#lib-list .vrow[data-path={json.dumps(to2)}] .gfx", timeout=20000)
+    wait_until(lambda: psb(to2).exists() and psb(to2).stat().st_size > 0 and not psi(to).exists(), 15)
+    check(psi(to2).exists() and psi(to2).read_text() == test and not psi(to).exists() and not psb(to).exists(),
+          f"gif fx: renamed while the panel was busy with its Formula: the app moved it to {to2}")
+    to = to2
     # Delete…: it goes too, and the question says so.
     expected.append(to)
     wait_thumbs_idle(page)
@@ -2469,6 +2483,20 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     wait_until(lambda: psb(g2).exists() and psb(g2).stat().st_size > 0, 15)
     check(psi(g2).read_text() == bundled["Scanlines"], "gif fx: Put on a GIF… copies a bundled Formula onto Heron, its own from then")
     put_json(base + "/api/config", {"set": set0})
+    # Two GIFs with one each, picked one after the other at once: the last one's is drawn.
+    lib_row(page, g)
+    page.fill("#lib-search", "")
+    page.wait_for_selector(f"#lib-list .vrow[data-path={json.dumps(g2)}]", timeout=20000)
+    page.click(f"#lib-list .vrow[data-path={json.dumps(g2)}]")
+    page.click(f"#lib-list .vrow[data-path={json.dumps(g)}]")
+    page.wait_for_timeout(1500)
+    page.evaluate("document.querySelector('#lib-panel').dataset.gfx = 0")
+    try:
+        page.wait_for_function("+document.querySelector('#lib-panel').dataset.gfx > 10", timeout=10000)
+        raced = True
+    except Exception:
+        raced = False
+    check(raced, "gif fx: two GIFs with Formulas picked at once: the second's is drawn over it")
     # Remove its Formula: both files go, the GIF stays.
     for p in (g, g2):
         lib_row(page, p)
