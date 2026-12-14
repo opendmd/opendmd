@@ -21,6 +21,22 @@ Every GIF in the archive is 128x32 except two strays (132x32 and 135x32).
 Mismatched sizes are centred and cropped, never resampled — it is pixel art and
 any scaling filter ruins it.
 
+A GIF's own Formula (`docs/api.md`, "A GIF's own Formula") is found from
+the GIF's path, `/gifs/` swapped for `/formulas/gifs/` and `.gif` for
+`.psi` (`opendmd_core::layout::gif_formula`), with its compiled `.psb`
+beside it:
+
+```
+gifs/Originals/Blacksmith.gif
+formulas/gifs/Originals/Blacksmith.psi    drawn over that GIF when it plays
+formulas/gifs/Originals/Blacksmith.psb
+```
+
+The GIF's bytes are never touched. At each start the display lists
+`/formulas/gifs/` once (a listing a folder) and keeps the GIFs that have one
+in memory, 8 bytes each, 256 at most; a GIF starting asks that list, never
+the card.
+
 ## Prepared copies
 
 A prepared copy is the same animation re-encoded as a standard GIF that is

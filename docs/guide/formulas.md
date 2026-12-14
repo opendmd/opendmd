@@ -67,6 +67,14 @@ Settings › Panel has the look under **Formula over every GIF**: your Formulas 
 
 The look is read from your saved Formulas, so a change you save reaches the panel a moment later. Delete the Formula and the look goes with it, as the app warns before you do. While you upload files, and for 10 to 12 seconds after, the panel shows the GIFs without the look: the upload needs the memory. It does the same if memory runs short for another reason.
 
+### A GIF's own Formula
+
+A GIF can have a Formula of its own, written for that one GIF and played over it every time it comes on. A blacksmith hammering at an anvil can throw a fan of sparks at each blow, with the light of his fire flickering across the wall. The Formula knows which of the GIF's frames is on screen and how far into its loop the GIF is, so the sparks fly at the moment the hammer lands, loop after loop. [Drawing over a GIF](../psi-spec.md#drawing-over-a-gif) shows how to write one.
+
+It is kept on the card beside the GIF's name: the GIF `gifs/Originals/Blacksmith.gif` has its Formula in `formulas/gifs/Originals/Blacksmith.psi`, with the compiled `Blacksmith.psb` next to it. The GIF itself is not changed. While that GIF plays, its Formula takes the place of the panel's look; the look comes back with the next file. Move, rename or delete the GIF in the app and its Formula goes with it. These Formulas aren't in the Formulas list.
+
+For now the files are put on the card by hand or over the [API](../api.md#a-gifs-own-formula); the app will make and edit them later.
+
 ## Open on my panel
 
 **Open on my panel** is on every tile in the [formula gallery](#the-formula-gallery) and on every Formula's page there. Press it and the Formula opens in your web app's editor, not saved yet. **Save** keeps it under **Your formulas**.

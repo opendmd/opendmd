@@ -290,10 +290,21 @@ Try it with `make api-load HOST=… WORKERS=1`.
 
 ### A look makes room for the network
 
-A look (a Formula drawn over every GIF) holds memory the panel can do
+A look (a Formula drawn over every GIF, or a GIF's own Formula over that
+GIF) holds memory the panel can do
 without: about 21 KB, 25 KB if its Formula has `draw { }` (lines and
 dots, or paint), 29 KB if it both paints and draws lines or reads `ink`. When the network needs that memory, the panel gives it back and
 shows the plain GIF, then takes it again later.
+
+A GIF's own Formula (`/formulas/gifs/<folder>/<name>.psi`, see
+`docs/api.md`) is held the same way and by the same rules. While its GIF
+plays it takes the setting's look's place: the look's program (3-10 KB)
+is let go too, since the classic ESP32 has no room for two, and built
+again at the next file. Its `.psb` is read from the card just after the
+GIF's first frame goes up, so that frame is never late; the Formula then
+joins at the GIF's position, in step. A change of look does not restart
+the 10 s wait: a GIF's own Formula coming on just after an upload waits
+as the look would have.
 
 An example: a look is set and the web app reads the status every 2 s.
 Each read holds up to about 13 KB for about 25 ms, and the look stays.

@@ -258,13 +258,17 @@ name is unknown.
 ### Built-in inputs
 
 `daylight`, `sun.alt`, `moon.phase`, `season`, `yearday`, `night`,
-`bright`, `replay.playing`, `replay.platform` and `replay.game` are read by
-name. Each is the same for every pixel of a frame and is held to its range.
+`bright`, `replay.playing`, `replay.platform`, `replay.game`, `gif.frame`,
+`gif.t` and `gif.loop` are read by name. Each is the same for every pixel of a frame and is held to its range.
 When the panel has no value for one, it reads its default. Thumbnails, the
 gallery and `psi check` draw at the defaults, and so does the editor's
 preview until its inputs panel changes them. `since(KEY)` gives the seconds
 since an input last changed and `was(KEY)` its value before that
 ("Numbers" gives their ends).
+
+`gif.frame`, `gif.t` and `gif.loop` are the GIF under a GIF's own Formula
+(see "Drawing over a GIF"). Anywhere else `gif.frame` and `gif.loop` read
+0 and `gif.t` reads `t`, so a preview still moves.
 
 A formula keeps nothing from one frame to the next.
 
@@ -400,10 +404,14 @@ pal(ice, dial*0.6 + hour_hand + minute_hand)
 
 ### Drawing over a GIF
 
-A formula with a `look` line can be the panel's look, drawn over whatever
-GIF plays. `ur`, `ug` and `ub` are the colour of the GIF under each pixel
-and `ul` its brightness, so the formula can recolour it. Here the GIF turns
-sepia, by as much as the control says.
+A formula can be drawn over a GIF in two ways: as a look, over every GIF
+the panel plays, or as one GIF's own Formula, written for that GIF and
+drawn in step with it. In both, `ur`, `ug` and `ub` are the colour of the
+GIF under each pixel and `ul` its brightness.
+
+**A look for every GIF.** A formula with a `look` line can be the panel's
+look, drawn over whatever GIF plays, so it can recolour any of them. Here
+the GIF turns sepia, by as much as the control says.
 
 <!-- psi-gallery: old-photo -->
 ```psi
@@ -413,6 +421,47 @@ control amount = 0.8 "How much" -- 0: the GIF as it is
 look
 mix(rgb(ur, ug, ub), rgb(ul*1.1 + 0.08, ul*0.92 + 0.04, ul*0.65), amount)
 ```
+
+**A Formula for one GIF.** A GIF can have a Formula of its own: sparks
+when a blacksmith's hammer lands, light flickering from a fire. It knows
+where the GIF is:
+
+- `gif.frame`: the GIF's frame on screen, 0 for the first.
+- `gif.t`: the seconds since the GIF's loop began (at frame 0).
+- `gif.loop`: how many times the GIF has looped since it came on.
+- `since(gif.frame)`: how long the frame on screen has been up;
+  `was(gif.frame)` the frame before it.
+
+`t` counts from the GIF's first frame too, on across its loops, so
+anything that moves with `t` stays in step with the GIF. Here the hammer
+lands on frame 0, at `gif.t` 0: each loop throws a fan of sparks from the
+anvil, a different fan each time, since `hash` takes `gif.loop`.
+
+```psi
+name "Anvil sparks"
+about "For a GIF whose hammer lands on frame 0: a fan of sparks each time, a new one every loop"
+loop 3600
+draw {
+  for k < 10 {
+    s = gif.t -- seconds since the blow
+    if s < 0.4 {
+      vx = (hash(k, gif.loop) - 0.6) * 60
+      vy = -20 - hash(k + 9, gif.loop)*30
+      pset(58 + vx*s, 17 + vy*s + 90*s*s, pal(fire, 1 - s*2))
+    }
+  }
+}
+rgb(ur, ug, ub)
+```
+
+It is saved beside the card's other Formulas, under the GIF's own name:
+the GIF `/gifs/Originals/Blacksmith.gif` has
+`/formulas/gifs/Originals/Blacksmith.psi` (and its compiled `.psb`). The
+panel draws it over that GIF whenever the GIF plays, in place of the look
+until the next file. Like a look it must read the picture under it. `psi
+check F.psi --over G.gif` draws it over the GIF's own frames. The `gif.`
+names need an OpenDMD newer than 1.1.0; an older panel says the name is
+unknown.
 
 ### A slow background with `rate`
 
