@@ -52,6 +52,10 @@ wifi-soak: (an `emu-wifi-soak` image, make emu-wifi-soak) on the virtual AP in i
        oom: the network kept away from the station (failing pinned connects, then a name nobody
        answers to), the heap per try, the driver restarts and the rejoin (tools/emu/wifi_soak_lane.py);
        EMU_WIFI_SOAK_OK.
+look:  (the release image, make emu-look) on the virtual AP in its own namespace, as oom: a Formula
+       look set, /api/status every 2 s for 60 s with the look held throughout, then api-load's three
+       downloads for 60 s and the look back within 15 s of their end; the heap floor reported
+       (tools/emu/look_lane.py); EMU_LOOK_OK.
 outage: (a `wifi-outage-test` image, make emu-outage) the hardware outage test's hook, as wifi-soak:
        two outages asked for over PUT /api/config (five minutes; five with a two-minute hour, its
        wifi_stuck restart and the boot after it), playback throughout (tools/emu/outage_lane.py);
@@ -243,7 +247,7 @@ PROBE_KEYS = re.compile(r"psi-probe: (paint: |settings file|raw reads|names file
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["smoke", "probe", "nocard", "rig", "leak", "heapmap", "api", "offline", "power-safe", "oom", "wifi-soak", "outage", "resume", "recompile"])
+    ap.add_argument("mode", choices=["smoke", "probe", "nocard", "rig", "leak", "heapmap", "api", "offline", "power-safe", "oom", "wifi-soak", "outage", "resume", "recompile", "look"])
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--card", type=Path, default=EMU_DIR / "card" / "sd.img")
     ap.add_argument("--log", type=Path)
@@ -266,6 +270,7 @@ def main():
     ap.add_argument("--dwell-min", type=int, help="api: PUT this dwell_min (s) at the start of boot A, kept on the card for the later boots (default: the image's own)")
     ap.add_argument("--census-image", type=Path, help="recompile: an emu-census image (the leak lane's) for the boot cut short by the card's test budget")
     ap.add_argument("--host-psb", type=Path, help="offline: a directory of the lane's Formulas compiled by the host's psi build")
+    ap.add_argument("--look-formula", help="look: the look_formula value set (default @formula:glitter)")
     ap.add_argument("--formula", dest="formula_src", type=Path, help="api: that Formula's source (saved beside its .psb on the card)")
     ap.add_argument("--chip", choices=["esp32", "s3"], default="esp32", help="the classic ESP32 (default) or the ESP32-S3 preview (nocard, probe with no card, smoke; rig, leak, heapmap, api and offline: esp32 only)")
     ap.add_argument("--no-card", action="store_true", help="probe: no card attached; judge the card-free probe (always so with --chip s3)")
@@ -316,7 +321,7 @@ def main():
         return offline(a, sim, rom, want_sha)
     if a.mode == "recompile":
         return recompile(a, sim, rom, want_sha)
-    if a.mode in ("oom", "wifi-soak", "outage", "resume"):
+    if a.mode in ("oom", "wifi-soak", "outage", "resume", "look"):
         return oom(a, sim, rom, want_sha)
     if a.mode == "power-safe":
         if a.chip != "s3":
@@ -844,6 +849,9 @@ def oom(a, sim, rom, want_sha):
     elif a.mode == "resume":
         import resume_lane as lane
         sub, tag = "resume", "EMU_RESUME"
+    elif a.mode == "look":
+        import look_lane as lane
+        sub, tag = "look", "EMU_LOOK"
     else:
         import wifi_soak_lane as lane
         sub, tag = "wifisoak", "EMU_WIFI_SOAK"

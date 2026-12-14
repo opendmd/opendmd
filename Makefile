@@ -191,7 +191,7 @@ PACK_ARGS = $(if $(filter command line environment,$(origin ARGS)),$(ARGS),)
 	notices notices-check notices-check-web emu-build emu-card emu-smoke emu-recompile emu-probe emu-image-smoke emu-image-probe emu-image-paint emu-paint-probe emu-rig emu-rig-card emu-rig-tight emu-image-rigtight emu-leak emu-image-leak emu-api emu-api-psb emu-connect emu-connect-certs emu-connect-psb emu-image-connect \
 	emu-image-s3 emu-image-s3-nocard emu-image-s3-probe emu-s3-smoke emu-s3-nocard emu-s3-probe emu-s3-power-safe fw-s3-image fw-s3-images fw-s3-flash \
 	fw-build fw-sdkconfig-flavour fw-flash fw-monitor fw-capture fw-erase fw-clean fw-clippy fw-clippy-connect fw-fmt \
-	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
+	fw-release fw-release-variant hot-map fw-release-flash fw-sign fw-ota ota-compat updater updater-picture emu-old-updater emu-offline emu-offline-psb emu-look www-push flasher flasher-smoke improv-check card-sync api-load screenshots \
 	gallery-tool gallery-out gallery-sign gallery-check gallery-check-only emu-image-connect-noadd emu-connect-noadd release refresh-tools-test
 
 # No request URL the web app makes may match EasyPrivacy or EasyList (uBlock
@@ -1720,6 +1720,15 @@ emu-image-smoke:
 emu-smoke: emu-build emu-card
 	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
 	uv run --quiet tools/emu/run.py smoke --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
+
+# The look lane (tools/emu/look_lane.py): a Formula look set over the GIFs, the
+# status read every 2 s for 60 s with the look held throughout, then three
+# downloads at once (tools/api-load.py) for 60 s and the look back within 15 s
+# of their end; the heap floor before and after. The release image (as
+# emu-smoke's). FW_IMAGE=<full.bin> boots that image. EMU_LOOK_OK.
+emu-look: emu-build emu-card
+	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
+	uv run --quiet tools/emu/run.py look --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
 
 # The recompile lane (tools/emu/recompile_lane.py): an update that changes the
 # compiled format over a card of old compiled Formulas (eight as a test panel
