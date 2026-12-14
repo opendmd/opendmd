@@ -16,7 +16,11 @@
 //! draw arms), `--scale K` (4), `--a`/`--b`/`--c V` (the sliders; default a
 //! `control` line's default, 0.5 for one read without), `--clock HH:MM:SS`
 //! (10:09:30), `--over` (draw over the sample picture even if the formula
-//! doesn't read it; it is used anyway whenever it does), `--hash` (each
+//! doesn't read it; it is used anyway whenever it does), `--over G.gif`
+//! (draw it as that GIF's own Formula: over the GIF's frames, in step, `t`
+//! and `gif.frame`, `gif.t`, `gif.loop` from the GIF's position; a frame at
+//! each of the GIF's frames by default, `--ms` the GIF's own times, on
+//! across its loops), `--hash` (each
 //! frame's FNV-1a, as the golden tests print them), `--listing` (the
 //! compiled steps), `--seed V` (a `loop forever` formula's `seed`, 0 to 1;
 //! default 0). A formula that never repeats (`loop forever`) gets its
@@ -41,7 +45,7 @@ use opendmd_psi::{
 };
 use std::io::Read;
 
-const USAGE: &str = "psi check FILE.psi|- [--out FILE.png|-] [--frames N] [--ms 0,250,…] [--scale K] [--a V] [--b V] [--c V] [--clock HH:MM:SS] [--over] [--hash] [--listing] [--seed V] [--set KEY=V] [--since KEY=S] [--was KEY=V] [--levels] [--same-as OTHER.psi [--seeds N]]";
+const USAGE: &str = "psi check FILE.psi|- [--out FILE.png|-] [--frames N] [--ms 0,250,…] [--scale K] [--a V] [--b V] [--c V] [--clock HH:MM:SS] [--over [G.gif]] [--hash] [--listing] [--seed V] [--set KEY=V] [--since KEY=S] [--was KEY=V] [--levels] [--same-as OTHER.psi [--seeds N]]";
 
 /// A built-in input's value from `KEY=V` (`--set`, `--since`, `--was`).
 fn key_value(v: Option<String>, what: &str) -> (u8, i32) {
@@ -63,6 +67,7 @@ pub fn run(args: Vec<String>) -> i32 {
         (None::<String>, None::<String>, None::<usize>, 4usize);
     let (mut levels, mut same_as, mut seeds) = (false, None::<String>, 3usize);
     let (mut ms_list, mut over, mut hash, mut listing) = (None::<Vec<u32>>, false, false, false);
+    let mut over_gif = None::<String>;
     let mut sl: [Option<f64>; 3] = [None; 3];
     let mut seed = 0f64;
     let mut clock = (10u8, 9u8, 30u8);
@@ -118,7 +123,13 @@ pub fn run(args: Vec<String>) -> i32 {
                 let (k, v) = key_value(args.next(), "--was");
                 world.was[k as usize] = v;
             }
-            "--over" => over = true,
+            "--over" => {
+                over = true;
+                // (`--over G.gif`: the GIF it belongs to.)
+                if args.as_slice().first().is_some_and(|n| n.to_ascii_lowercase().ends_with(".gif")) {
+                    over_gif = args.next();
+                }
+            }
             "--hash" => hash = true,
             "--listing" => listing = true,
             "-h" | "--help" => {
@@ -131,6 +142,10 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     let path = path.unwrap_or_else(|| die("which formula? (a .psi file, or - for stdin)"));
     let src = read(&path);
+    let gif = over_gif.as_ref().map(|g| {
+        let b = std::fs::read(g).unwrap_or_else(|e| die(&format!("{g}: {e}")));
+        crate::gif::read(&b).unwrap_or_else(|e| die(&format!("{g}: {e}")))
+    });
 
     let prog = match compile(&src) {
         Ok(p) => p,
@@ -286,6 +301,19 @@ pub fn run(args: Vec<String>) -> i32 {
             prog.panel_limit_us(false) / 1000
         );
     }
+    // Over a GIF the panel also decodes the GIF's frame and puts the look's
+    // picture up beside it: two looks measured about 4 ms a frame more than
+    // this estimate (4.6 → 8.6 and 3.0 → 7.1 ms). A provisional figure
+    // until the board calibrates it.
+    if let Some(g) = &gif {
+        println!(
+            "over {}: ~{:.1} ms a frame by a provisional figure (the estimate + {OVER_GIF_MS} ms; not yet calibrated on the board); its {} frames, a loop of {} ms",
+            over_gif.as_deref().unwrap_or("the GIF"),
+            us as f64 / 1000.0 + f64::from(OVER_GIF_MS),
+            g.frames.len(),
+            g.loop_ms()
+        );
+    }
     // The panel's JIT (pixel and row stages compiled; never slower: the
     // panel keeps whichever draws faster): where it takes the formula, its
     // estimate is the tier and what the gallery's limit counts.
@@ -385,6 +413,7 @@ pub fn run(args: Vec<String>) -> i32 {
     if let Some(other) = &same_as {
         status = same(&prog, &path, other, seeds, frames.unwrap_or(120), &sl, seed);
     }
+    let frames_given = frames;
     let frames = frames.unwrap_or(8);
 
     // The frames: over one loop; a clock-only formula over a day; a still one once.
@@ -393,6 +422,27 @@ pub fn run(args: Vec<String>) -> i32 {
     let explicit = ms_list.is_some();
     let times: Vec<(u32, (u8, u8, u8))> = match ms_list {
         Some(v) => v.into_iter().map(|ms| (ms, clock)).collect(),
+        // Over its GIF: at each of the GIF's frames (`--frames N`: N times
+        // spread over its loop).
+        None if gif.is_some() => {
+            let g = gif.as_ref().expect("a GIF");
+            let lp = g.loop_ms();
+            match frames_given {
+                Some(n) => (0..n).map(|k| ((lp * k as u64 / n as u64) as u32, clock)).collect(),
+                None => {
+                    let mut at = 0u32;
+                    g.frames
+                        .iter()
+                        .take(64)
+                        .map(|f| {
+                            let ms = at;
+                            at += f.1;
+                            (ms, clock)
+                        })
+                        .collect()
+                }
+            }
+        }
         None if moves => (0..frames)
             .map(|k| {
                 // Whole frames of its grid, as the panel plays them (one
@@ -415,7 +465,7 @@ pub fn run(args: Vec<String>) -> i32 {
             .collect(),
         None => vec![(0, clock)],
     };
-    let under = (over || prog.over()).then(sample);
+    let mut under = (over || prog.over()).then(sample);
     let mut scratch = Scratch::<128>::new();
     let mut ink = Ink::boxed();
     let mut still = Still::new();
@@ -442,6 +492,26 @@ pub fn run(args: Vec<String>) -> i32 {
             ..Inputs::default()
         };
         inp.set_ms(&prog, u64::from(ms));
+        // Over its GIF: the GIF's frame at that position under it, and the
+        // `gif.` values as the panel gives them (fx_psi `set_gif`).
+        if let Some(g) = &gif {
+            let (f, start, laps) = g.at(u64::from(ms));
+            let lp = g.loop_ms().max(1);
+            let in_loop = u64::from(ms) % lp;
+            let was = match (f, laps) {
+                (0, 0) => 0,
+                (0, _) => g.frames.len() - 1,
+                _ => f - 1,
+            };
+            inp.world.set_gif(
+                f as u32,
+                opendmd_psi::Inputs::at_ms(in_loop as u32),
+                laps as u32,
+                opendmd_psi::Inputs::at_ms((in_loop - start) as u32),
+                was as u32,
+            );
+            under = Some(g.frames[f].0.clone());
+        }
         let look = under.is_some();
         let ran = opendmd_psi::scene_rows(&prog, &mut scratch, &inp, &OWN);
         costs.push((prog.tier_us_frame(look, &ran), prog.vm_us_frame(look, &ran), ran.rows));
@@ -534,7 +604,9 @@ pub fn run(args: Vec<String>) -> i32 {
             "frames: {} → {out} ({} a row, left to right, {scale}x{})",
             label.join(", "),
             COLS.min(shots.len()),
-            if under.is_some() {
+            if gif.is_some() {
+                ", over the GIF's frames"
+            } else if under.is_some() {
                 ", over a sample picture"
             } else {
                 ""
@@ -826,6 +898,10 @@ fn sample() -> Vec<u8> {
     }
     p
 }
+
+/// What a Formula over a GIF takes a frame beyond its own estimate (ms),
+/// provisionally: see `over` in [`run`].
+const OVER_GIF_MS: u32 = 4;
 
 const COLS: usize = 4;
 const GAP: usize = 4;
