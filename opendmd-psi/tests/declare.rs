@@ -373,33 +373,23 @@ fn the_look_line_is_the_composition() {
     }
 }
 
-/// The frame strip's edits of `cue` lines (`look::cue_set`, read back by
-/// `look::cue_lines`): a frame added to a cue keeps its comment; a new cue
-/// goes after the others (after the controls, before `look`); a cue with
-/// no frames left goes; a formula that doesn't compile yet has its cues
-/// read all the same; and what comes out compiles to those frames.
+/// `cue` lines by `look::declare` (the frame strip's new cue, and the last
+/// frame taken out of one: js/formulas.js cueSet): a new cue goes after
+/// the controls and the other cues, before `look`; `nth` counts cues.
 #[test]
-fn cue_lines_set_from_the_strip() {
-    let src = "name \"Forge\"\nloop 1.28\ncue strike = 0, 4  -- the hammer lands\nlook\ngray(since(strike))\n";
-    let c = look::cue_lines(src);
-    assert_eq!(c.len(), 1);
-    assert_eq!((c[0].0.as_str(), c[0].1.as_slice()), ("strike", &[0u16, 4][..]));
-    let a = look::cue_set(src, "strike", &[0, 4, 12]);
-    assert_eq!(a, "name \"Forge\"\nloop 1.28\ncue strike = 0, 4, 12  -- the hammer lands\nlook\ngray(since(strike))\n");
-    assert_eq!(compile(&a).unwrap().cues().frames(0), &[0, 4, 12]);
-    let b = look::cue_set(&a, "glow", &[9]);
-    assert_eq!(b, "name \"Forge\"\nloop 1.28\ncue strike = 0, 4, 12  -- the hammer lands\ncue glow = 9\nlook\ngray(since(strike))\n");
+fn cue_lines_by_declare() {
+    let src = "name \"Forge\"\ncontrol k = 0.5\ncue strike = 0, 4  -- the hammer lands\nlook\ngray(since(strike))\n";
+    let b = look::declare(src, "cue", usize::MAX, "cue glow = 9");
+    assert_eq!(b, "name \"Forge\"\ncontrol k = 0.5\ncue strike = 0, 4  -- the hammer lands\ncue glow = 9\nlook\ngray(since(strike))\n");
     let p = compile(&b).unwrap();
-    assert_eq!((p.cues().n, p.cues().frames(1)), (2, &[9u16][..]));
-    // The last frame out: the line goes.
-    assert_eq!(look::cue_set(&b, "glow", &[]), a);
-    // A first cue in a formula with no header: at the top.
-    assert_eq!(look::cue_set("gray(x)\n", "hit", &[3]), "cue hit = 3\ngray(x)\n");
-    // A formula with an error further down: its cues still read.
-    let broken = "cue a = 1, 2\ngray(nope)\n";
-    assert!(compile(broken).is_err());
-    assert_eq!(look::cue_lines(broken)[0].1, [1, 2]);
-    // Not a cue: a value named cue, below the header.
-    assert!(look::cue_lines("cue = 1\ngray(cue)").is_empty());
-    assert!(look::cue_lines("v = 1\ncue a = 2\ngray(v)").is_empty());
+    assert_eq!((p.cues().n, p.cues().frames(0), p.cues().frames(1)), (2, &[0u16, 4][..], &[9u16][..]));
+    assert_eq!(look::declare(&b, "cue", 1, ""), src);
+    assert_eq!(look::declare("gray(x)\n", "cue", usize::MAX, "cue hit = 3"), "cue hit = 3\ngray(x)\n");
+    // The editor's starter: comments, its loop, then the cue.
+    let start = "-- This GIF's own Formula\nloop 1.28\npulse = 1\nrgb(ur, ug, ub)\n";
+    assert_eq!(
+        look::declare(start, "cue", usize::MAX, "cue hit = 3"),
+        "-- This GIF's own Formula\nloop 1.28\ncue hit = 3\npulse = 1\nrgb(ur, ug, ub)\n"
+    );
+    assert_eq!(look::declare(start, "name", usize::MAX, "name \"A\""), format!("name \"A\"\n{start}"));
 }

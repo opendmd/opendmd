@@ -17,7 +17,6 @@
 
 use crate::{Error, Program};
 use alloc::string::String;
-use alloc::vec::Vec;
 
 pub use crate::meta::BLENDS;
 
@@ -279,7 +278,8 @@ pub fn set(src: &str, blend: &str, amount: u8) -> Option<String> {
 /// `about`, `control`, `cue`, `look`; `nth` counts `control`s and `cue`s)
 /// replaced by `line`, taken out when `line` is empty, or — when there is
 /// none — `line` put in among the declarations at the top, in their usual
-/// order (`psi`, `name`, `about`, `control`, `cue`, `look`). Text only: the result is
+/// order (`psi`, `name`, `about`, `control`, `cue`, `look`); a first `cue`
+/// in a formula with no other declaration goes under its `loop` line. Text only: the result is
 /// not compiled (the caller does), and `line` is written as given. The
 /// declarations are the statements at the formula's top whose first word
 /// is one (blank lines and comments between them skipped), as the
@@ -299,6 +299,9 @@ pub fn declare(src: &str, word: &str, nth: usize, line: &str) -> String {
     // The match, and where a new one goes: after the last declaration
     // ranked at or before `word` (and how it ended), else before the first.
     let (mut found, mut after, mut first, mut seen, mut at) = (None, None, None, 0, 0);
+    // (Past the last `loop`, `fps` or `smooth` line before any declaration:
+    // where a first `cue` goes, under the starter's comments and its loop.)
+    let mut timing = None;
     while at < b.len() {
         while at < b.len() && matches!(b[at], b' ' | b'\t' | b'\r' | b'\n' | b';') {
             at += 1;
@@ -335,6 +338,9 @@ pub fn declare(src: &str, word: &str, nth: usize, line: &str) -> String {
         // (`loop`, `fps` and `smooth` lines are the header's too, in any
         // order among the declarations.)
         if matches!(w, "loop" | "fps" | "smooth") && b.get(k) != Some(&b'=') {
+            if first.is_none() {
+                timing = Some(next);
+            }
             at = next;
             continue;
         }
@@ -373,7 +379,7 @@ pub fn declare(src: &str, word: &str, nth: usize, line: &str) -> String {
         None => {
             let (p, semi) = match after {
                 Some(x) => x,
-                None => (first.unwrap_or(0), false),
+                None => (first.or(timing.filter(|_| word == "cue")).unwrap_or(0), false),
             };
             o.push_str(part(0, p));
             if semi {
@@ -427,104 +433,3 @@ fn decimal(s: &mut String, whole: u32, frac: u32, places: u32) {
     }
 }
 
-/// A formula's `cue` lines as written ([`cue_set`]'s): each cue's name and
-/// frames, in order, read from the text (a formula that does not compile
-/// yet has them too), and where its statement is: (start, end of its code
-/// before a comment, end, past its `;` or line break).
-#[cfg_attr(target_arch = "xtensa", optimize(size))]
-pub fn cue_lines(src: &str) -> Vec<(String, Vec<u16>, [usize; 4])> {
-    let b = src.as_bytes();
-    let part = |a: usize, e: usize| src.get(a..e).unwrap_or("");
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < b.len() {
-        while at < b.len() && matches!(b[at], b' ' | b'\t' | b'\r' | b'\n' | b';') {
-            at += 1;
-        }
-        let i = at;
-        let mut e = i;
-        while e < b.len() && word(b[e]) {
-            e += 1;
-        }
-        let w = part(i, e);
-        let mut k = e;
-        while k < b.len() && matches!(b[k], b' ' | b'\t') {
-            k += 1;
-        }
-        // Its end, and its code's end (before a comment, spaces off).
-        let (mut end, mut quote, mut code) = (i, false, None);
-        while end < b.len() && b[end] != b'\n' && (quote || b[end] != b';') {
-            if !quote && matches!(b[end], b'-' | b'/') && b.get(end + 1) == Some(&b[end]) {
-                code = Some(end);
-                while end < b.len() && b[end] != b'\n' {
-                    end += 1;
-                }
-                break;
-            }
-            quote ^= b[end] == b'"';
-            end += 1;
-        }
-        let mut c = code.unwrap_or(end);
-        while c > i && matches!(b[c - 1], b' ' | b'\t' | b'\r') {
-            c -= 1;
-        }
-        let next = (end + 1).min(b.len());
-        if e == i && end > i && matches!(b[i], b'-' | b'/') && b.get(i + 1) == Some(&b[i]) {
-            at = next;
-            continue;
-        }
-        let decl = matches!(w, "psi" | "name" | "about" | "control" | "look" | "cue" | "loop" | "fps" | "smooth");
-        if i >= b.len() || !decl || b.get(k) == Some(&b'=') {
-            break;
-        }
-        if w == "cue" {
-            let mut n = k;
-            while n < b.len() && word(b[n]) {
-                n += 1;
-            }
-            let name = part(k, n);
-            let frames = part(n, c)
-                .trim_start()
-                .strip_prefix('=')
-                .unwrap_or("")
-                .split(',')
-                .filter_map(|f| f.trim().parse::<u16>().ok())
-                .collect();
-            if !name.is_empty() {
-                out.push((String::from(name), frames, [i, c, end, next]));
-            }
-        }
-        at = next;
-    }
-    out
-}
-
-/// `src` with cue `name`'s frames set to `frames` (`cue name = 4, 12`; a
-/// comment after it kept), its line taken out when `frames` is empty, or
-/// put in after the other cues when it has none: the editor's frame strip.
-/// Text only, as [`declare`].
-#[cfg_attr(target_arch = "xtensa", optimize(size))]
-pub fn cue_set(src: &str, name: &str, frames: &[u16]) -> String {
-    let mut line = String::from("cue ");
-    line.push_str(name);
-    line.push_str(" =");
-    for (k, &f) in frames.iter().enumerate() {
-        line.push_str(if k == 0 { " " } else { ", " });
-        decimal(&mut line, u32::from(f), 0, 0);
-    }
-    let found = cue_lines(src).into_iter().position(|c| c.0 == name);
-    match (found, frames.is_empty()) {
-        (Some(k), false) => {
-            let [a, c, ..] = cue_lines(src)[k].2;
-            let mut o = String::with_capacity(src.len() + 8);
-            o.push_str(src.get(..a).unwrap_or(""));
-            o.push_str(&line);
-            o.push_str(src.get(c..).unwrap_or(""));
-            o
-        }
-        (Some(k), true) => declare(src, "cue", k, ""),
-        (None, false) => declare(src, "cue", usize::MAX, &line),
-        (None, true) => String::from(src),
-    }
-}

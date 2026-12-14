@@ -1731,7 +1731,7 @@ emu-look: emu-build emu-card
 	uv run --quiet tools/emu/run.py look --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)
 
 # The GIF's own Formula lane (tools/emu/gif_lane.py): the blacksmith GIF
-# (art/) and its own Formula (opendmd-core/tests/gif-formula/, a painting one)
+# (art/) and its own Formula (opendmd-core/tests/gif-formula/Blacksmith-cues.psi, a painting one with cues)
 # uploaded over the API, played: formula_look.source "gif", its buffers held
 # at every status read for 30 s, the setting's look back at the next file,
 # the Formula's files carried by a move and a delete. The release image (as
@@ -1739,7 +1739,7 @@ emu-look: emu-build emu-card
 EMU_GIF_PSB = $(EMU_DIR)/gif/Blacksmith.psb
 emu-gif-psb:
 	@mkdir -p $(EMU_DIR)/gif
-	cd $(PSICLI) && RUSTUP_TOOLCHAIN=stable cargo run -q --release -- build $(abspath opendmd-core/tests/gif-formula/Blacksmith.psi) -o $(EMU_GIF_PSB)
+	cd $(PSICLI) && RUSTUP_TOOLCHAIN=stable cargo run -q --release -- build $(abspath opendmd-core/tests/gif-formula/Blacksmith-cues.psi) -o $(EMU_GIF_PSB)
 emu-gif: emu-build emu-card emu-gif-psb
 	@start=$$(date +%s) && $(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-smoke &&) \
 	uv run --quiet tools/emu/run.py gif --image $(or $(FW_IMAGE),$(EMU_SMOKE_IMAGE)) --gif-psb $(EMU_GIF_PSB) $(if $(FW_IMAGE),,--built-after $$start) $(EMU_ARGS)

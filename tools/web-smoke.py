@@ -2281,6 +2281,64 @@ def gif_block(data: bytes) -> tuple[bytes, str] | None:
     return None
 
 
+def gif_fx_cues(page: Page, frames: list[bytes], size: str = "laptop") -> None:
+    """Cues in the editor (docs/guide/gif-formulas.md "Cues"): a frame held
+    in the strip offers New cue, which writes `cue hit = 3`; the strip says
+    which frames are in a cue; a tap puts another frame in and takes it out
+    again (the line's comment kept); the preview honours the cue in step:
+    held on frame 3 since(hit) is 0 (black), on frame 4 it is frame 3's
+    time up (blue); the hint knows the cue's name."""
+    blue = """() => { const c = document.querySelector('#psi-ed-panel'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let b = 0; for (let i = 2; i < d.length; i += 4) b = Math.max(b, d[i]); return b; }"""
+    page.fill("#psi-src", "-- cues\ngray(0)\n")
+    page.wait_for_timeout(300)
+    page.locator("#psi-frames button").nth(3).click()
+    page.wait_for_selector("#psi-cues:not([hidden]) #psi-cue-new", timeout=5000)
+    page.click("#psi-cue-new")
+    page.wait_for_timeout(300)
+    made = page.input_value("#psi-src")
+    mark = page.inner_text("#psi-frames button[data-k='3'] span")
+    check(made == "cue hit = 3\n-- cues\ngray(0)\n" and mark == "3 hit" and page.locator("#psi-cues [data-cue=hit][aria-pressed=true]").count() == 1,
+          f"gif fx cues ({size}): frame 3 held, New cue writes `cue hit = 3`; the strip marks it ({made!r}, {mark!r})")
+    page.fill("#psi-src", made.replace("gray(0)", "rgb(0, 0, min(since(hit)*5, 1))").replace("= 3", "= 3  -- the hammer"))
+    page.wait_for_timeout(400)
+    page.locator("#psi-frames button").nth(3).click()
+    page.wait_for_timeout(400)
+    at3 = page.evaluate(blue)
+    page.locator("#psi-frames button").nth(4).click()
+    page.wait_for_timeout(400)
+    at4 = page.evaluate(blue)
+    d3 = gif_delays((REPO / "art" / "Blacksmith.gif").read_bytes())[3]
+    want = round(min(1, (max(20, d3 * 10) if d3 else 100) / 200) * 255)
+    check(at3 <= 12 and abs(at4 - want) <= 24, f"gif fx cues ({size}): in step: held on frame 3 since(hit) is 0 (blue {at3}), on frame 4 frame 3's time, five times over (blue {at4}, ~{want})")
+    page.locator("#psi-frames button").nth(6).click()
+    page.wait_for_selector("#psi-cues [data-cue=hit][aria-pressed=false]", timeout=5000)
+    shot(page, "gif-fx-cues", size)
+    page.click("#psi-cues [data-cue=hit]")
+    page.wait_for_timeout(300)
+    two = page.input_value("#psi-src")
+    page.click("#psi-cues [data-cue=hit]")
+    page.wait_for_timeout(300)
+    one = page.input_value("#psi-src")
+    check("cue hit = 3, 6  -- the hammer\n" in two and "cue hit = 3  -- the hammer\n" in one and page.locator("#psi-frames button.cue").count() == 1,
+          f"gif fx cues ({size}): a tap puts frame 6 in and takes it out, the comment kept ({two.splitlines()[1]!r}, {one.splitlines()[1]!r})")
+    if size == "laptop":
+        page.click("#psi-src")
+        page.keyboard.press("Control+End")
+        page.keyboard.type("\nhi")
+        page.wait_for_selector("#psi-ac [role=option]", timeout=5000)
+        hint = page.inner_text("#psi-ac")
+        check("hit" in hint and "cue" in hint, f"gif fx cues: the hint knows the cue ({hint[:120]!r})")
+        page.keyboard.press("Escape")
+    # The rig's Formula (opendmd-core/tests/gif-formula/Blacksmith-cues.psi): held just after the blow, its sparks.
+    page.fill("#psi-src", (REPO / "opendmd-core/tests/gif-formula/Blacksmith-cues.psi").read_text())
+    page.wait_for_timeout(400)
+    page.locator("#psi-frames button").nth(1).click()
+    page.wait_for_selector("#psi-cues [data-cue=strike]", timeout=5000)
+    page.wait_for_timeout(300)
+    shot(page, "gif-fx-cues-forge", size)
+
+
 def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     """A GIF's own Formula (docs/guide/gif-formulas.md, js/gifpsi.js), in a
     fresh browser, over two of OpenDMD's own GIFs (art/) put in a folder of
@@ -2338,6 +2396,10 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     tnow = page.inner_text("#psi-t-now")
     check("in step with Blacksmith" in under and "frame 5 · loop" in tnow, f"gif fx: in step with the GIF; a frame in the strip holds it ({under!r}, {tnow!r})")
     shot(page, "gif-fx-editor", "laptop")
+    gif_fx_cues(page, frames)
+    # (The starter back, as Write a new one gave it.)
+    page.fill("#psi-src", start)
+    page.wait_for_timeout(400)
     page.click("#psi-save")
     wait_until(lambda: psb(g).exists() and psb(g).stat().st_size > 0, 15)
     compiled = page.evaluate("async (s) => { const m = await import('./js/gifpsi.js'); await m.psi(); return [...(await import('./js/psikit.js')).program(s)]; }", start)
@@ -2533,6 +2595,9 @@ def gif_fx_checks(browser, base: str, overlay: Path, errors: list[str]) -> None:
     w2 = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
     shot(page, "gif-fx-editor", "phone")
     check(w <= 0 and w2 <= 0 and page.input_value("#psi-src") == test, f"gif fx: phone: Details and the editor, no horizontal scroll ({w}, {w2})")
+    gif_fx_cues(page, frames, "phone")
+    w3 = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    check(w3 <= 0, f"gif fx: phone: a frame's cues, no horizontal scroll ({w3})")
     page.context.close()
     for p in (g, g2, f"/formulas/gifs/Fx_Smoke/Blacksmith.psi", "/sets/fxs.txt"):
         delete_path(base, p)

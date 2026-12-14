@@ -240,12 +240,14 @@ export function clock(d, pos) {
   return { k, laps, s, into, t: s + into, was: k ? k - 1 : laps ? n - 1 : 0, T };
 }
 // Draws the Formula `P` holds over `rgb` (the GIF's frame, 128 × 32 RGB) at
-// `c` (clock()), in place.
-export function drawOver(P, rgb, c) {
-  const d = new Date();
+// `c` (clock()), in place; its cues (`cue strike = 4, 12`) as the panel holds
+// them there in a GIF of delays `d` (a Uint32Array).
+export function drawOver(P, rgb, c, d) {
+  const now = new Date();
   new Uint8Array(P.mem.buffer, P.under(), 12288).set(rgb);
   P.gifAt(c.k, c.t - c.laps * c.T, c.laps, c.into, c.was);
-  P.frameOver(c.t, d.getHours(), d.getMinutes(), d.getSeconds(), Q(), Q(), Q());
+  if (d) P.cuesAt(d, c.t);
+  P.frameOver(c.t, now.getHours(), now.getMinutes(), now.getSeconds(), Q(), Q(), Q());
   rgb.set(new Uint8Array(P.mem.buffer, P.pixels(), 12288));
 }
 
@@ -258,7 +260,7 @@ export async function over(pv, g, bytes, src) {
   const me = {};
   pv.gfx = me;
   src ??= await read(g);
-  const P = await psi(), d = delays(bytes);
+  const P = await psi(), d = Uint32Array.from(delays(bytes));
   if (pv.gfx !== me || !src || !d.length || !P.compile(src)) return null;
   P.k = src;
   const ds = pv.canvas.dataset;
@@ -270,7 +272,7 @@ export async function over(pv, g, bytes, src) {
       // (One instance: anything compiled since puts this one back.)
       if (P.k !== src) { if (!P.compile(src)) throw 0; P.k = src; }
       const c = clock(d, Math.max(0, pos || 0)), inp = rgb.slice();
-      drawOver(P, rgb, c);
+      drawOver(P, rgb, c, d);
       // (For tools/web-smoke.py: the frame, what was under it, what was drawn.)
       ds.gfx = -~ds.gfx;
       pv.canvas._gfx = { c, inp, out: rgb.slice() };

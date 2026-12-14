@@ -81,6 +81,7 @@ decl      = "psi" NUMBER                      -- the language version, first lin
           | "control" NAME [ NUM ".." NUM ] [ "=" NUM ] [ TEXT ]   -- a slider: range (0..1), default (the low end), label
           | "control" NAME "=" WORD "," WORD { "," WORD } [ TEXT ] -- 2-6 words: buttons; the value is the word's number
           | "look" [ BLEND ] [ NUMBER ]       -- it may be the panel's look: blend (over), amount 0..100 (100)
+          | "cue" NAME "=" WHOLE { "," WHOLE } -- a GIF's own Formula: frames of its GIF (0..4095, each once; 8 at most)
 stmt      = "loop" NUMBER                     -- 0.1..3600 s, once, default 8
           | "loop" "forever"                  -- no loop: t grows without end (section 11)
           | "smooth"                          -- drawn every refresh, not every 2nd: once (a formula's own `smooth` aside)
@@ -211,6 +212,23 @@ Formula's `loop`. Write `loop` as the GIF's length (16 frames of 80 ms:
 the seconds the frame on screen has been up; `was(gif.frame)` the frame
 before. Anywhere else (a look, alone, a preview) `gif.frame` and
 `gif.loop` read 0 and `gif.t` reads `t`.
+
+A GIF's own Formula can name the frames where something happens with a
+**cue**, a header declaration: `cue strike = 0, 4` (up to 4 cues of up
+to 8 frames, whole numbers 0..4095, each once; E983, E984). `strike`
+reads which of its frames went up last (0 for frame 0, 1 for frame 4, in
+list order; 0 before any), `since(strike)` the seconds since that frame
+went up (counted in the GIF's own time from the frame's start, 0 on the
+refresh it is shown, 32767 before any has), `was(strike)` the one before.
+Outside a GIF's own Formula no cue frame ever goes up. Prefer a cue to
+`gif.frame == 4` with `since(gif.frame)`: a cue keeps counting after the
+frame has gone, so a spark can outlive its frame.
+
+```psi
+cue strike = 0, 4  -- the heavy blow, the tap
+k = max(0, 1 - since(strike)*6)
+rgb(ur + k, ug + k*(1 - strike)*0.6, ub)
+```
 
 `since(KEY)` is the seconds since `KEY` last changed (0..32766, held
 there after about 9 hours; 32767 only when it never has); `was(KEY)` is its value before that change (its default when

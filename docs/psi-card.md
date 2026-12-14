@@ -34,7 +34,10 @@ what you need for most formulas. Check with `psi check FILE`.
 - A GIF's own Formula (`/formulas/gifs/<folder>/<name>.psi`, drawn over
   that GIF): `gif.frame` (the frame on screen, from 0 each loop), `gif.t`
   (seconds into the GIF's loop), `gif.loop` (loops so far); `t` counts from
-  the GIF's frame 0. Elsewhere they read 0, `t` and 0.
+  the GIF's frame 0. Elsewhere they read 0, `t` and 0. A cue names frames
+  (header: `cue strike = 0, 4`, 4 cues of 8 frames at most): `since(strike)`
+  is the seconds since one of them last went up (32767 before the first),
+  `strike` which (0, 1, … in list order), `was(strike)` the one before.
 - Colour line, one of: `rgb(r, g, b)` (0..1 each), `hsv(h, s, v)` (h in
   turns), `gray(v)`, `pal(P, v)` (palettes `fire ice ocean chrono amber
   rainbow gray`), `cycle(P, v, speed)`, a colour expression with `#rrggbb`

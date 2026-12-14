@@ -242,6 +242,7 @@ function own(s) {
   all(/^[ \t]*fn[ \t]+([A-Za-z_]\w*)[ \t]*\(([^)]*)\)/gm, (m) => { add(m[1], 'your function', `${m[1]}(${m[2].trim()})`); for (const a of m[2].split(',')) if (a.trim()) add(a.trim(), `a value of ${m[1]}`); });
   all(/(?:^|;)[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)/gm, (m) => add(m[1], 'your value'));
   all(/^[ \t]*control[ \t]+([A-Za-z_]\w*)/gm, (m) => add(m[1], 'a control'));
+  all(/^[ \t]*cue[ \t]+([A-Za-z_]\w*)[ \t]*=/gm, (m) => add(m[1], `a cue: which of its frames went up last (0, 1, …); since(${m[1]}) the seconds since`));
   all(/\bfor[ \t]+([A-Za-z_]\w*)[ \t]*</g, (m) => add(m[1], 'a loop’s count'));
   all(/^[ \t]*table[ \t]+([A-Za-z_]\w*)/gm, (m) => add(m[1], 'your table', m[1] + '[k]'));
   all(/^[ \t]*sprite[ \t]+([A-Za-z_]\w*)([ \t]*\[)?/gm, (m) => add(m[1], m[2] ? 'your sprite with frames' : 'your sprite', m[1] + (m[2] ? '[f][u, v]' : '[u, v]')));

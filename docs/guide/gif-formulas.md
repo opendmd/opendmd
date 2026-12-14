@@ -37,6 +37,31 @@ rgb(ur + k*(gif.frame == 4), ug, ub)
 
 `t` counts from the GIF's first frame too. A Formula timed with `t` or `phase` keeps step with the picture only when its `loop` is the GIF's length; for one of those, the editor says when the two differ and offers **Set the loop to the GIF's length**. A Formula timed by `gif.frame` or `gif.t` follows the GIF whatever its `loop` says. [Drawing over a GIF](../psi-spec.md#drawing-over-a-gif) has the rest of the language.
 
+## Cues: the moments that matter
+
+A cue is a name for the frames where something happens in the GIF. In Blacksmith the hammer lands twice a loop: a heavy blow on frame 0 and a lighter tap on frame 4. Name them, and the Formula can throw sparks on exactly those moments:
+
+```
+cue strike = 0, 4
+k = max(0, 1 - since(strike)*6)
+rgb(ur + k, ug + k*(1 - strike)*0.6, ub)
+```
+
+`since(strike)` is how long ago the hammer last landed, in seconds: 0 on the frame it lands, growing until it lands again. So `k` is a flash that starts at full and is gone a sixth of a second later. `strike` on its own says which of the frames it was, in the order you listed them: 0 for the heavy blow on frame 0, 1 for the tap on frame 4. Here the blow flashes yellow and the tap red.
+
+The panel starts the clock on the very refresh it shows the frame, so a flash or a spark leaves as the hammer lands, never a frame late.
+
+You don't have to type the frame numbers. In the editor, tap a frame in the strip: the preview holds on it, and a row under the strip offers **New cue**, which adds a line such as `cue hit = 3`. With a cue already there, the row has a button for it: tap it to put the frame in that cue, tap it again to take it out. Frames in a cue have the cue's name under their number. Rename `hit` in the code to whatever suits; the hints under the code know your cue names as you type.
+
+A few things to know:
+
+- A Formula can have four cues, each of up to eight frames.
+- Before any of its frames has been on screen, `since` of a cue is very large (32767), so nothing flashes when the GIF comes on.
+- `was(strike)` is the one before the last, should you need it.
+- Cues need an OpenDMD newer than 1.1.0; an older panel plays the GIF without its Formula.
+
+The [language reference](../psi-spec.md#cues) has the details.
+
 **Save** keeps it with the GIF. **Play it on the panel** saves it and plays the GIF on your display. **‹ Back** returns to where you came from.
 
 ## Seeing which GIFs have one

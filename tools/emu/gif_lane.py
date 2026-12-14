@@ -5,7 +5,7 @@ up, as the API lane's). A GIF with a Formula of its own (`/formulas/gifs/<folder
 
   look    PUT /api/config look_formula (a bundled look): formula_look.source "setting"
   upload  the blacksmith GIF (art/Blacksmith.gif) to /gifs/EmuGif/, its Formula (--gif-formula,
-          a painting one: sparks with pset, firelight) and its .psb (--gif-psb) to
+          a painting one with cues: sparks with pset when the hammer lands, firelight) and its .psb (--gif-psb) to
           /formulas/gifs/EmuGif/: card_formulas.gifs.known >= 1
   reboot  POST /api/reboot (a copy of the card written through): the start-up walk of
           /formulas/gifs/ finds it (card_formulas.gifs: known 1, sources 1, current or prepared
@@ -46,7 +46,7 @@ def run(a, sim, rom, fail_rx) -> int:
     logs = a.log.parent if a.log else a.emu_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     log = a.log or logs / f"gif-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    src = Path(a.gif_formula or HERE / "opendmd-core/tests/gif-formula/Blacksmith.psi")
+    src = Path(a.gif_formula or HERE / "opendmd-core/tests/gif-formula/Blacksmith-cues.psi")
     psb = Path(a.gif_psb) if a.gif_psb else None
     if not psb or not psb.exists():
         print(f"EMU_GIF_FAIL: no compiled Formula (--gif-psb {psb}): run make emu-gif-psb")

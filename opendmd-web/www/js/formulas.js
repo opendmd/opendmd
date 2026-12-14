@@ -87,7 +87,8 @@ function draw(f, ms, still, gms = ms) {
     if (w) w.apply(P);
     wd = !!w;
     gw = !!g;
-    if (g) { const c = G.clock(U.d, gms); P.gifAt(c.k, c.t - c.laps * c.T, c.laps, c.into, c.was); ms = c.t; }
+    // (Its cues too, `cue strike = 4, 12`: as the panel holds them there.)
+    if (g) { const c = G.clock(U.d, gms); P.gifAt(c.k, c.t - c.laps * c.T, c.laps, c.into, c.was); P.cuesAt(U.du, c.t); ms = c.t; }
     const [hh, mm, ss] = still ? [10, 9, 30] : w?.hms || [d.getHours(), d.getMinutes(), d.getSeconds()];
     if (over) new Uint8Array(P.mem.buffer, P.under(), 12288).set(underAt(gms));
     P[over ? 'frameOver' : 'frame'](ms, hh, mm, ss, Q(f.a), Q(f.b), Q(f.c));
@@ -108,6 +109,8 @@ const isOver = (f) => !!(info(f.src)[5] & 32);
 // Whether `src` reads `t` or `phase` itself (not gif.t): its comments and texts aside.
 const readsT = (src) => /(^|[^.\w])(t|phase)\b/m.test(src.replace(/--.*$/gm, '').replace(/"[^"\n]*"/g, ''));
 // `src` with its loop line saying `ms` (put in at the top when it has none).
+// A `cue` line (`cue strike = 4, 12  -- …`): its start to the `=`, its name, its frames (js/formulas.js cueTap).
+const CUE = /^([ \t]*cue[ \t]+([A-Za-z_]\w*)[ \t]*=)((?:[^\n;/-]|-(?!-)|\/(?!\/))*?)(?=[ \t]*(?:--|\/\/|;|$))/gm;
 const loopTo = (src, ms) => { const l = `loop ${+(ms / 1000).toFixed(3)}`, re = /^[ \t]*loop\b.*$/m; return re.test(src) ? src.replace(re, l) : l + '\n' + src; };
 
 // --- What is under: the GIF picked (`U`: its name, RGB frames and when each
@@ -149,7 +152,8 @@ async function loadGif(name, bytes, path, quiet) {
       end.push(t += Math.max(20, d[i] || 100));
     }
     st.free();
-    setUnder({ name, f, end, total: t, d: end.map((e, i) => e - (end[i - 1] || 0)), path });
+    const dd = end.map((e, i) => e - (end[i - 1] || 0));
+    setUnder({ name, f, end, total: t, d: dd, du: Uint32Array.from(dd), path });
   } catch (e) { gifNext = null; toast(`Couldn’t read that GIF: ${e.message || e}`, 'bad'); }
 }
 // Which GIF: one of the playlist's (the Library's titles), a file, or none (black).
@@ -797,6 +801,8 @@ function editor() {
   // A GIF's own Formula (B.draft.gif): its frames, the one on screen lit, a tap holds on one; its loop against
   // the GIF's length; Play it on the panel (saved first); Save writes it to the GIF (js/gifpsi.js).
   const frames = h('div.psi-frames', { id: 'psi-frames', role: 'group', 'aria-label': 'The GIF’s frames' });
+  // A frame held: the cues it can go in (`cue strike = 4, 12`), a tap puts it in or takes it out (cueTap).
+  const cueRow = h('div.row.psi-cues', { id: 'psi-cues', hidden: true });
   const glSay = h('span.grow'), gloop = h('div.row.cap', { id: 'psi-ed-gloop', hidden: true }, glSay,
     h('button.sm', { id: 'psi-ed-gloop-set', onclick: () => edit(loopTo(ta.value, U.total)) }, 'Set the loop to the GIF’s length'));
   const gplay = app.device && h('button', { id: 'psi-ed-gplay', onclick: () => save().then(() => app.play(B.draft.gif), () => {}) }, 'Play it on the panel');
@@ -870,7 +876,7 @@ function editor() {
   });
   // One card: the preview (kept in view while pinned), the sliders, the
   // error over the code, the code, the actions.
-  const top = h('div.psi-top', canvas, trow, cap, under, frames, gloop);
+  const top = h('div.psi-top', canvas, trow, cap, under, frames, cueRow, gloop);
   top.addEventListener('keydown', (e) => { if ((e.key === ',' || e.key === '.') && e.target !== tr && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(e.key === '.' ? 1 : -1); } });
   // (.psi-band: the preview and the sliders, one box only while pinned on a wide screen.)
   const band = h('div.psi-band', top, h('div.psi-sl2', sl, heavy));
@@ -934,7 +940,8 @@ function editor() {
   let fc = null, fcs = [null];
   if (PAGE || app.demo) import('./fcost.js').then((m) => { fc = m.cost({ ta, gut, code: el.querySelector('.psi-code'), help, put }); fc.seen(...fcs); }, () => {});
   // What the preview plays: the last text that compiled, with the sliders as they are.
-  const live = { get name() { return B.draft.name; }, get src() { return good; }, get a() { return B.draft.a; }, get b() { return B.draft.b; }, get c() { return B.draft.c; }, get w() { return cond.hidden ? null : W?.w; } };
+  // (`gif`: a GIF's own Formula, drawn in step with its GIF, its cues too: draw().)
+  const live = { get name() { return B.draft.name; }, get gif() { return B.draft.gif; }, get src() { return good; }, get a() { return B.draft.a; }, get b() { return B.draft.b; }, get c() { return B.draft.c; }, get w() { return cond.hidden ? null : W?.w; } };
 
   // The draft kept in this browser (the web app's; the site's page tells its own of each change).
   const stash = PAGE ? () => PAGE.changed?.() : debounce(() => store.set('psi.draft', B.draft), 300);
@@ -954,8 +961,9 @@ function editor() {
     kick();
     tick();
   }
-  // Held on the GIF's frame `k`, this time round (the strip's tap).
+  // Held on the GIF's frame `k`, this time round (the strip's tap); its cues offered.
   function onFrame(k) {
+    frames.sel = k;
     const st = (k ? U.end[k - 1] : 0) + Math.floor(elapsed() / U.total) * U.total;
     seek(st, Math.floor(st / grain()));
   }
@@ -966,11 +974,46 @@ function editor() {
       const c = h('canvas', { width: 128, height: 32 }), img = new ImageData(128, 32);
       for (let p = 0, q = 0; p < 12288; p += 3, q += 4) img.data.set([px[p], px[p + 1], px[p + 2], 255], q);
       c.getContext('2d').putImageData(img, 0, 0);
-      return h('button', { 'data-k': k, title: `Frame ${k}: hold on it`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c, h('span', String(k)));
+      return h('button', { 'data-k': k, title: `Frame ${k}: hold on it, put it in a cue`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c, h('span', String(k)));
     }) : []);
     frames.hidden = !gifOn();
-    shown = '';
+    frames.sel = null;
+    shown = cueSaid = '';
     loopSay();
+    cueMarks();
+  }
+  // The cues as written (read from the text, working or not): `[[name, [frames], line's match], …]`.
+  // (`CUE`: a cue line, its frames and a comment after them apart.)
+  const cuesOf = (src = ta.value) => [...src.matchAll(CUE)].map((m) => [m[2], m[3].split(',').map((f) => f.trim()).filter((f) => /^\d{1,4}$/.test(f)).map(Number), m]);
+  // Each frame in a cue says so under its number (`4 strike`); the held frame's row: a button a cue,
+  // pressed when the frame is in it, and New cue.
+  let cueSaid = '';
+  function cueMarks() {
+    const cs = gifOn() ? cuesOf() : [], k = frames.sel, on = k != null && pv?.hold != null && gifOn();
+    if (cueSaid === (cueSaid = JSON.stringify([cs, on && k]))) return;
+    for (const b of frames.children) {
+      const n = +b.dataset.k, inn = cs.filter((c) => c[1].includes(n)).map((c) => c[0]);
+      b.classList.toggle('cue', inn.length > 0);
+      b.lastChild.textContent = inn.length ? `${n} ${inn.join(' ')}` : String(n);
+      b.title = `Frame ${n}${inn.length ? ` (in ${inn.join(', ')})` : ''}: hold on it, put it in a cue`;
+    }
+    cueRow.hidden = !on;
+    if (!on) return;
+    const full = (c) => c[1].length >= 8;
+    clear(cueRow, h('span.cap', `Frame ${k} in a cue:`), cs.map((c) => {
+      const inIt = c[1].includes(k);
+      return h('button.sm', { 'data-cue': c[0], 'aria-pressed': String(inIt), disabled: !inIt && full(c), title: inIt ? `Take frame ${k} out of ${c[0]}` : full(c) ? `${c[0]} has 8 frames, the most a cue has` : `Put frame ${k} in ${c[0]}: since(${c[0]}) starts again when it goes up`, onclick: () => cueTap(c[0], k) }, (inIt ? '✓ ' : '+ ') + c[0]);
+    }), cs.length < 4 && h('button.sm', { id: 'psi-cue-new', title: `A new cue with frame ${k} in it`, onclick: () => cueTap(null, k) }, 'New cue'));
+  }
+  // Frame `k` into cue `name` (out, when it is in; a new cue when `name` is null: hit, hit2, …).
+  function cueTap(name, k) {
+    const cs = cuesOf(), c = cs.find((x) => x[0] === name), used = new Set([...cs.map((x) => x[0]), ...ta.value.match(/[A-Za-z_]\w*/g) || []]);
+    if (!name) { name = 'hit'; for (let i = 2; used.has(name); i++) name = 'hit' + i; }
+    const fs = c ? (c[1].includes(k) ? c[1].filter((x) => x !== k) : [...c[1], k]) : [k];
+    // (A cue's frames in its line, the comment after them kept; a new one, or one with none left, by P.declare: in among the declarations.)
+    const v = ta.value, m = c?.[2], line = `cue ${name} = ${fs.join(', ')}`;
+    edit(c && fs.length ? v.slice(0, m.index) + m[1] + ' ' + fs.join(', ') + v.slice(m.index + m[1].length + m[3].length) : T(() => P.declare(v, 'cue', c ? cs.indexOf(c) : 1e9, c ? '' : line), v));
+    cueMarks();
   }
   // Its loop against the GIF's length (a loop of the GIF's length keeps `t` and the GIF together).
   // Only for one timed by `t` or `phase` (gif.t is the GIF's own whatever its loop).
@@ -993,6 +1036,7 @@ function editor() {
     const g = grain(), n = Math.max(1, Math.floor(len() / g)), k = shownStep(), i = pv.loopMs === 0 ? k : k % n, held = pv.hold != null;
     // (Only what changed: it runs every frame.)
     if (shown === (shown = `${n} ${i} ${g} ${held}`)) return;
+    cueMarks();
     tr.max = n - 1;
     tr.value = Math.min(i, n - 1);
     const c = gifOn() && G.clock(U.d, elapsed());
@@ -1066,6 +1110,8 @@ function editor() {
   function compile(all) {
     const f = B.draft, miss = paste(all);
     f.src = ta.value;
+    // (A frame's cues, from the text as it is now.)
+    cueMarks();
     // (The module restarting: the next compile catches up.)
     const ok = miss ? false : T(() => P.compile(f.src), null);
     if (ok == null) return;

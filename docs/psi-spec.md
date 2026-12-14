@@ -42,7 +42,7 @@ On the site, the search box filters the built-ins (press `/`), and
 - Any built-in value's, function's or drawing call's name may be set as a value of the formula's (`t = 0.5`, `sin = 0.25`, `line = 3`). From the line that sets it, the name reads as the formula's value wherever a value is read (setting `x` or `y` moves `px py i cx cy r angle` with it, as in a function). A call `name(…)` is still the built-in function, and `since`, `was`, `under` and `ink(n)` work the same way as `sin`.
 - The keywords (E204), the palettes (E208) and `sun`, `moon` and `replay` (E216) are not names.
 - A `fn`, table, sprite or palette of the formula's needs a name of its own. None may take the name of a value the formula has set (E203), and a `fn` may not take a built-in function's name either (E215).
-- `since(k)` and `was(k)` read the built-in inputs only. On a name the formula has set they are refused (E217), so a name is not read two ways on one line.
+- `since(k)` and `was(k)` read the built-in inputs and the cues only. On a name the formula has set they are refused (E217), so a name is not read two ways on one line.
 - A built-in added later is read only where a formula has not set its name, so a formula saved before it means what it meant.
 <!-- psi-builtins end -->
 
@@ -455,6 +455,41 @@ draw {
 rgb(ur, ug, ub)
 ```
 
+#### Cues
+
+A cue is a name for some of the GIF's frames: the moments that matter in
+it. Here the hammer lands on frame 0 (a heavy blow) and frame 4 (a tap):
+
+```psi
+name "Hammer flash"
+cue strike = 0, 4
+k = max(0, 1 - since(strike)*6)
+rgb(ur + k, ug + k*(1 - strike)*0.6, ub)
+```
+
+`since(strike)` is the seconds since one of those frames last went up,
+and `strike` alone is which one it was: 0 for frame 0, 1 for frame 4 (the
+order of the list). So the picture flashes yellow on the blow and red on
+the tap, and fades. `was(strike)` is the one before.
+
+- The panel notes the time on the refresh it shows the frame, so the
+  flash starts with the hammer, not a frame late.
+- `since` counts in the GIF's own time, from the start of that frame,
+  each loop again. Before any of its frames has gone up, `since(strike)`
+  reads 32767 and `strike` 0.
+- A cue line is a declaration: it goes in the header, after the
+  controls. A formula has four cues at most, of eight frames each;
+  frames are whole numbers from 0 to 4095, each once (E983, E984).
+- Outside a GIF's own Formula (as a look, in the gallery, in a
+  thumbnail) no cue frame ever goes up.
+- `psi check F.psi --over G.gif` draws it over the GIF with its cues,
+  and lists them.
+
+Cues, like the `gif.` names, need an OpenDMD newer than 1.1.0 (its
+compiled files are ABI 5). An older panel can't compile a formula with a
+`cue` line, refuses its compiled `.psb` as another version, and plays the
+GIF plain.
+
 It is saved beside the card's other Formulas, under the GIF's own name:
 the GIF `/gifs/Originals/Blacksmith.gif` has
 `/formulas/gifs/Originals/Blacksmith.psi` (and its compiled `.psb`). The
@@ -615,6 +650,7 @@ decl      = "psi" NUMBER                      -- the language version, first lin
           | "control" NAME [ NUM ".." NUM ] [ "=" NUM ] [ TEXT ]   -- a slider: range (0..1), default (the low end), label
           | "control" NAME "=" WORD "," WORD { "," WORD } [ TEXT ] -- 2-6 words: buttons; the value is the word's number
           | "look" [ BLEND ] [ NUMBER ]       -- it may be the panel's look: blend (over), amount 0..100 (100)
+          | "cue" NAME "=" WHOLE { "," WHOLE } -- a GIF's own Formula: frames of its GIF (0..4095, each once; 8 at most)
 stmt      = "loop" NUMBER                     -- 0.1..3600 s, once, default 8
           | "loop" "forever"                  -- no loop: t grows without end (section 11)
           | "smooth"                          -- drawn every refresh, not every 2nd: once (a formula's own `smooth` aside)
@@ -671,7 +707,7 @@ comment   = "--" or "//" to the end of the line
 
 
 The **header** comes first: the declarations (`decl`), each once
-(`control` up to three times), and the `loop` and `smooth` (or `fps`)
+(`control` up to three times, `cue` up to four), and the `loop` and `smooth` (or `fps`)
 lines, in any order among themselves, before every other line (a
 declaration below another line is E951). `loop` and `smooth` may also come
 later among the formula's own lines, outside layers. The colour line is the last line of the
@@ -696,7 +732,8 @@ of 1/65,536 (Q16.16). Arithmetic saturates rather than wrapping.
   gives the same bits as the same division done once a frame. The panel
   divides a row of pixels by one divisor exactly, with multiplies.
 
-`since(KEY)` is the seconds since a built-in input last changed. It is held
+`since(KEY)` is the seconds since a built-in input last changed (for a cue,
+since one of its frames last went up). It is held
 at 32766 (about 9 hours), and reads 32767 when the input has never changed,
 so `since(k) < 32767` means "it has changed". `was(KEY)` is the input's
 value before that change. A built-in input the panel has no value for reads

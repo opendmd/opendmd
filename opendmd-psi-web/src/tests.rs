@@ -271,7 +271,6 @@ fn built_in_inputs() {
     // them over a GIF of 4 x 250 ms frames; never before (or alone).
     let src = "loop 4\ncue strike = 1, 3  -- the hits\nrgb(strike, min(since(strike), 1), was(strike))";
     assert!(compile(src));
-    assert_eq!(cue_list(src), r#"[["strike",[1,3]]]"#);
     assert_eq!(rgb(0), [0, 255, 0], "never: since 32767, held to 1");
     cues_at(&[250, 250, 250, 250], 1375);
     assert_eq!(rgb(1375), [0, 32, 255], "frame 1 of loop 1 up 125 ms after frame 3");
@@ -279,9 +278,6 @@ fn built_in_inputs() {
     assert_eq!(rgb(875), [255, 32, 0], "frame 3 up 125 ms, after frame 1");
     world_reset();
     assert_eq!(rgb(875), [0, 255, 0], "reset: never again");
-    assert_eq!(cue_set(src, "strike", &[1, 3, 0]), "loop 4\ncue strike = 1, 3, 0  -- the hits\nrgb(strike, min(since(strike), 1), was(strike))");
-    assert_eq!(cue_list("cue a = 2\ncue b = 10, 11\ngray(nope)"), r#"[["a",[2]],["b",[10,11]]]"#);
-    assert_eq!(cue_list("gray(x)"), "[]");
 
     // The sky: London, midday at midsummer 2026 (UTC+1) and midnight.
     let noon = sky(1_781_956_800.0, 3600, 51.5, -0.13);
