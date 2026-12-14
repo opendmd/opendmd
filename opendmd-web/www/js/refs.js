@@ -2,9 +2,10 @@
 // are deleted (imported by js/details.js and the Library's bulk bar):
 // relink([{from, to | null}]) moves (POST /api/files/move: the device moves
 // the prepared copy and renames the Smooth motion and failure lines
-// itself) or deletes each GIF in turn, stopping at the first that fails,
-// then, for those done: every playlist's lines and favourites (one read and
-// at most one write each, however many GIFs), the user's tags
+// itself, and the GIF's own Formula's files) or deletes each GIF in turn,
+// stopping at the first that fails, then, for those done: every
+// playlist's lines and favourites (one read and at most one write each,
+// however many GIFs), the user's tags
 // (/sets/.tags), Smooth motion's list for a deleted GIF, the smart
 // playlists, the editor's draft, thumbnails and folder listings, and a
 // folder left empty goes. A GIF done leaves the Library's selection under
@@ -78,13 +79,13 @@ export async function relink(pairs, step, stopped) {
       // A name taken since it was picked (a names list gone stale): the
       // next number, as Add GIFs does.
       if (p.to) for (let k = 0; ; k++) {
-        try { await app.src.move(p.from, p.to); break; } catch (e) {
+        try { p.formula = (await app.src.move(p.from, p.to))?.formula; break; } catch (e) {
           if (e.status !== 409 || k >= 20) throw e;
           p.to = dir(p.to) + '/' + nextName(base(p.to));
         }
       }
       else {
-        await app.src.deleteFile(p.from);
+        p.formula = (await app.src.deleteFile(p.from))?.formula;
         // (The device's DELETE takes the prepared copy; this is the cleanup on one that did not.)
         await app.src.forget(p.from).catch(() => {});
       }
@@ -114,6 +115,8 @@ export async function relink(pairs, step, stopped) {
     if (p.to) dirs.set(dir(p.to), p.to);
   }
   for (const [d, p] of dirs) { await dropEmpty(p); emit('gifs', d.split('/')[2]); }
+  // (A GIF's own Formula went with it: js/gifpsi.js follows.)
+  emit('gifsmoved', done);
   if (!tidy) import('./smart.js').then((m) => m.refreshAll()).catch(() => {});
   emit('draft');
   return { done, failed, tidy };

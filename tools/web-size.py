@@ -439,6 +439,13 @@ TAGS_GZ_BUDGET = 6 * 1024
 TAGS = {"js/tags.js"}
 REFS_GZ_BUDGET = 4 * 1024
 REFS = {"js/refs.js"}
+# A GIF's own Formula (js/gifpsi.js, branch gif-app, 2026-12-14: which GIFs
+# have one, their two files, the previews drawn in step over the GIF, the
+# Library's Add a Formula… picker and the one-file Download; imported by
+# the Library, the playlist editor, Formulas, and Now only while the panel
+# draws one): a line of its own, <= 5 KB.
+GIFPSI_GZ_BUDGET = 5 * 1024
+GIFPSI = {"js/gifpsi.js"}
 # The error codes of the Formulas editor's messages (`js/psierr.js`: the
 # compiler's sentence fragments for each code, generated from
 # opendmd-psi/src/errors.rs, and the link to the language reference's
@@ -591,6 +598,8 @@ def main() -> int:
             kind = "tags"
         elif rel in REFS:
             kind = "refs"
+        elif rel in GIFPSI:
+            kind = "gifpsi"
         elif rel in PSIERR:
             kind = "psierr"
         elif rel in FHIST:
@@ -621,7 +630,7 @@ def main() -> int:
                          ("fsheet", FSHEET_GZ_BUDGET), ("fstore", FSTORE_GZ_BUDGET), ("fsubmit", FSUBMIT_GZ_BUDGET),
                          ("fconds", FCONDS_GZ_BUDGET), ("location", LOCATION_GZ_BUDGET),
                          ("font", FONT_GZ_BUDGET), ("licences", LICENCES_GZ_BUDGET),
-                         ("tree", TREE_GZ_BUDGET), ("editor", EDITOR_GZ_BUDGET), ("plbuild", PLBUILD_GZ_BUDGET), ("smart", SMART_GZ_BUDGET), ("tags", TAGS_GZ_BUDGET), ("refs", REFS_GZ_BUDGET), ("psierr", PSIERR_GZ_BUDGET), ("fhist", FHIST_GZ_BUDGET), ("fhint", FHINT_GZ_BUDGET),
+                         ("tree", TREE_GZ_BUDGET), ("editor", EDITOR_GZ_BUDGET), ("plbuild", PLBUILD_GZ_BUDGET), ("smart", SMART_GZ_BUDGET), ("tags", TAGS_GZ_BUDGET), ("refs", REFS_GZ_BUDGET), ("gifpsi", GIFPSI_GZ_BUDGET), ("psierr", PSIERR_GZ_BUDGET), ("fhist", FHIST_GZ_BUDGET), ("fhint", FHINT_GZ_BUDGET),
                          ("fsprite", FSPRITE_GZ_BUDGET),
                          ("other", None)):
         raw, gz = totals.get(kind, [0, 0])
