@@ -11,15 +11,17 @@ In the **Library**, pick the GIF, then **…** › **Add a Formula…**. There a
 - **Write a new one** opens the editor on the GIF, with a short starting point: the GIF as it is, brightening and dimming gently once a loop, and a few comments naming what you can use. Nothing is saved until you press **Save**.
 - Or pick one of the Formulas that go over a GIF, yours or the bundled ones, such as **Scanlines** or **Old TV**. It is copied onto the GIF at once. The copy is the GIF's own from then on: change it later and only this GIF changes.
 
-From **Formulas** it works the other way round. Open a Formula that goes over a GIF and press **Put on a GIF…**, then pick one of the GIFs in your playlist. If that GIF already has a Formula, the app asks before it replaces it.
+From **Formulas** it works the other way round. Open a Formula that goes over a GIF and press **Put on a GIF…**, then pick one of the GIFs in the playlist that is playing. If that GIF already has a Formula, the app asks before it replaces it.
 
 ## The editor, on its GIF
 
-When you edit a GIF's own Formula, the preview is the GIF itself with the Formula drawn over it, as the panel will show it. Under it, the line says *Its own Formula, in step with Blacksmith*, and beside the time you can see which frame is on screen: `t = 0.40 s · frame 5`.
+When you edit a GIF's own Formula, the preview is the GIF itself with the Formula drawn over it, as the panel will show it. Under it, the line says *Its own Formula, in step with Blacksmith*, and beside it you can see where the GIF is: `0.40 s · frame 5 · loop 2` is 0.4 seconds into its second time round, on frame 5.
 
-Below that is a strip of the GIF's frames. Tap one and the preview holds on that frame, so you can see exactly what your Formula draws there. Press ▶ to play on.
+Below that is a strip of the GIF's frames, numbered, with the one on screen lit. Tap one and the preview holds on that frame, so you can see exactly what your Formula draws there. Press ▶ to play on.
 
-Here is a Formula that flashes the picture red for a moment each time frame 4 comes on screen, and fades it out over a quarter of a second:
+![The editor on Blacksmith: the preview, the time line and the strip of its frames](../images/gif-formula-editor.png)
+
+Here is a Formula that turns the picture red while frame 4, the hammer landing, is on screen:
 
 ```
 loop 1.28
@@ -27,23 +29,27 @@ k = max(0, 1 - since(gif.frame)*4)
 rgb(ur + k*(gif.frame == 4), ug, ub)
 ```
 
-`ur`, `ug` and `ub` are the GIF's own colour under each pixel. Three names tell the Formula where its GIF is:
+`ur`, `ug` and `ub` are the GIF's own colour under each pixel. `since(gif.frame)` is how long the frame on screen has been up, so the red starts full and dims a little until the next frame takes over. Three names tell the Formula where its GIF is:
 
 - `gif.frame` is the frame on screen, counting from 0.
 - `gif.t` is the time into the GIF's loop, in seconds.
 - `gif.loop` is how many times the GIF has played through.
 
-`t` counts from the GIF's first frame too, so anything timed with `t` keeps step with the picture. A Formula's `loop` is best set to the GIF's length; when it isn't, the editor says so and offers **Set the loop to the GIF's length**. [Drawing over a GIF](../psi-spec.md#drawing-over-a-gif) has the rest of the language.
+`t` counts from the GIF's first frame too. A Formula timed with `t` or `phase` keeps step with the picture only when its `loop` is the GIF's length; for one of those, the editor says when the two differ and offers **Set the loop to the GIF's length**. A Formula timed by `gif.frame` or `gif.t` follows the GIF whatever its `loop` says. [Drawing over a GIF](../psi-spec.md#drawing-over-a-gif) has the rest of the language.
 
 **Save** keeps it with the GIF. **Play it on the panel** saves it and plays the GIF on your display. **‹ Back** returns to where you came from.
-
-The editor hides what doesn't apply to a GIF's own Formula: it isn't shown on the panel on its own, put in a playlist, or used as the panel's look.
 
 ## Seeing which GIFs have one
 
 - In the Library and in a playlist's list, such a GIF has a small **ƒ** beside its title.
+
+  ![The Library: Blacksmith with its ƒ, its details saying it has its own Formula](../images/gif-formula-library.png)
+
 - Its details say **Has its own Formula**, with the Formula's name if it has one, and the preview plays the two together.
 - **Formulas** lists them all under **On a GIF**, each with its GIF's picture. Pick one to edit it.
+
+  ![Formulas: On a GIF, with Blacksmith's Formula](../images/gif-formula-list.png)
+
 - **Now** draws it over the preview while the panel plays that GIF.
 
 ## Changing or removing it
