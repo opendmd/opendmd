@@ -427,6 +427,18 @@ pub struct NowPlaying {
     /// Frames decoded in this file since it started, loops included; the one
     /// on screen is number `frame` (1-based).
     pub frame: u64,
+    /// The frame on screen in its loop, from 0 (a GIF's own Formula's
+    /// `gif.frame`).
+    pub loop_frame: u32,
+    /// Where its loop began in the file's timeline (as
+    /// [`elapsed`](Self::elapsed)): `elapsed - loop_at` is the position in
+    /// the loop (`gif.t`).
+    pub loop_at: Duration,
+    /// The loops played since the file came on (`gif.loop`; a turn that
+    /// carries on counts on).
+    pub laps: u32,
+    /// The frame on screen's delay.
+    pub delay: Duration,
 }
 
 /// [`NowPlaying::index`] of a file started by [`Engine::play_now`]: it did not
@@ -665,6 +677,10 @@ struct Playing {
     /// Content position of the last decoded frame, and its delay.
     frame_at: Duration,
     frame_delay: Duration,
+    /// Where the loop on screen began (content time), and the loops
+    /// played since the file came on ([`NowPlaying::loop_at`], `laps`).
+    lap_at: Duration,
+    laps: u32,
     /// The last whole loop's length (content time; zero until the first
     /// loop has ended), and when it ended (the engine's clock) and where
     /// (content time): what [`Engine::turn_end`] predicts from.
@@ -725,6 +741,14 @@ impl Playing {
         }
         self.frame_delay = delay;
         self.frames += 1;
+        // (The decoder's count starts again with each loop: its first
+        // frame begins one.)
+        if self.gif.frames_decoded() <= 1 {
+            if self.frames > 1 {
+                self.laps = self.laps.saturating_add(1);
+            }
+            self.lap_at = self.frame_at;
+        }
     }
 
     fn now_playing(&self) -> NowPlaying {
@@ -735,6 +759,10 @@ impl Playing {
             ordinal: self.ordinal,
             elapsed: self.frame_at,
             frame: self.frames,
+            loop_frame: self.gif.frames_decoded().saturating_sub(1).min(u64::from(u32::MAX)) as u32,
+            loop_at: self.lap_at,
+            laps: self.laps,
+            delay: self.frame_delay,
         }
     }
 
@@ -763,6 +791,8 @@ impl Playing {
             frames: 0,
             frame_at: Duration::ZERO,
             frame_delay: Duration::ZERO,
+            lap_at: Duration::ZERO,
+            laps: 0,
             loop_len: Duration::ZERO,
             loop_at: Duration::ZERO,
             loop_pos: Duration::ZERO,
@@ -2092,6 +2122,8 @@ impl Engine {
             frames,
             frame_at,
             frame_delay,
+            lap_at,
+            laps,
             loop_len,
             loop_at,
             loop_pos,
@@ -2128,6 +2160,8 @@ impl Engine {
                     frames,
                     frame_at,
                     frame_delay,
+                    lap_at,
+                    laps,
                     loop_len,
                     loop_at,
                     loop_pos,
@@ -3023,6 +3057,28 @@ mod tests {
             }
         }
         out
+    }
+
+    /// What a GIF's own Formula reads of its GIF (`NowPlaying`): the frame
+    /// in its loop from 0, where the loop began and the loops so far,
+    /// across loops (a rewind) and a turn that carries on.
+    #[test]
+    fn now_playing_says_where_the_gif_is_in_its_loop() {
+        let dwell = DwellPolicy { min: Duration::from_secs(30), max: Duration::from_secs(60), min_loops: 1 };
+        let mut e = engine_with(&[("/gifs/Consoles/NES_A_01.gif", two_frame_gif())], "/gifs/Consoles/NES_A_01.gif", dwell);
+        let mut canvas = Canvas::new();
+        let mut seen = Vec::new();
+        let mut t = Duration::ZERO;
+        while seen.len() < 6 {
+            if let TickOutcome::Frame { playing, .. } = e.tick(t, &mut canvas).unwrap() {
+                seen.push((playing.loop_frame, playing.loop_at.as_millis(), playing.laps, playing.elapsed.as_millis(), playing.delay.as_millis()));
+            }
+            t += Duration::from_millis(10);
+        }
+        assert_eq!(
+            seen,
+            [(0, 0, 0, 0, 50), (1, 0, 0, 50, 50), (0, 100, 1, 100, 50), (1, 100, 1, 150, 50), (0, 200, 2, 200, 50), (1, 200, 2, 250, 50)]
+        );
     }
 
     /// Counts opens, so a loop can be shown not to open the file again.

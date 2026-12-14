@@ -2423,9 +2423,69 @@ pub struct FormulaLook {
     cold: u8,
     /// Never on the JIT (`vm` on its options), as [`PsiFx`]'s.
     vm_only: bool,
+    /// Its compiled bytes' key ([`jit_key`]): the JIT's verdict for it is
+    /// kept by this ([`look_verdict`]), so it is not tried again each time
+    /// it comes on.
+    key: u64,
+    /// A GIF's own Formula ([`FormulaLook::for_gif`]): its clock is the
+    /// GIF's, and the GIF's frame on screen (`None` until the first).
+    gif: Option<Option<GifAt>>,
     /// The JIT's kernel for its pixel stage (the ESP32 with `psi-jit`).
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     jit: jit::Jit,
+}
+
+/// The GIF under a GIF's own Formula as a frame of it goes up: where it is
+/// in the file's own timeline and in its loop ([`crate::engine::NowPlaying`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GifFrame {
+    /// Where the frame starts in the file's timeline since the GIF came on
+    /// (the sum of the delays before it, loops included).
+    pub pos: Duration,
+    /// Where its loop began (as `pos`).
+    pub loop_at: Duration,
+    /// The frame in its loop, from 0.
+    pub frame: u32,
+    /// The loops played since the GIF came on.
+    pub laps: u32,
+    /// The frame's delay.
+    pub delay: Duration,
+}
+
+impl GifFrame {
+    /// The frame a player's outcome says is on screen.
+    pub fn of(p: &crate::engine::NowPlaying) -> GifFrame {
+        GifFrame {
+            pos: p.elapsed,
+            loop_at: p.loop_at,
+            frame: p.loop_frame,
+            laps: p.laps,
+            delay: p.delay,
+        }
+    }
+}
+
+/// A GIF's frame on screen under its Formula, and when it went up (the
+/// look's clock).
+#[derive(Clone, Copy, Debug)]
+struct GifAt {
+    f: GifFrame,
+    at: Duration,
+    /// The frame before it (`was(gif.frame)`).
+    was: u32,
+    /// It went up since the look's last frame of its own: the next is one.
+    new: bool,
+}
+
+/// What a GIF's own Formula reads at `now` over the GIF frame `g` (which
+/// went up at `at`): the time into the frame (held to its delay: a late
+/// next frame does not run the Formula ahead of the GIF), the GIF's
+/// position in its own timeline (`t`'s, ms), and the seconds into its loop
+/// (`gif.t`, ms).
+pub fn gif_clock(g: &GifFrame, at: Duration, now: Duration) -> (Duration, u64, u64) {
+    let into = now.saturating_sub(at).min(g.delay);
+    let pos = g.pos + into;
+    (into, pos.as_millis() as u64, pos.saturating_sub(g.loop_at).as_millis() as u64)
 }
 
 struct LookBuffers {
@@ -2493,6 +2553,8 @@ impl FormulaLook {
             ink_tried: None,
             cold: Governor::SKIP,
             vm_only: q.vm_only,
+            key: jit_key(q.bytes()),
+            gif: None,
             #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
             jit: jit::Jit::default(),
         };
@@ -2559,6 +2621,42 @@ impl FormulaLook {
         self.cold = Governor::SKIP;
     }
 
+    /// A GIF's own Formula (`layout::gif_formula`) for the GIF a compiled
+    /// Formula file belongs to: as [`from_bytes`](Self::from_bytes), its
+    /// clock the GIF's ([`gif_frame`](Self::gif_frame)): `t` is the GIF's
+    /// position, 0 when frame 0 first goes up, counted in the GIF's own
+    /// time (the frames shown, and the time into the one on screen),
+    /// wrapped at the Formula's `loop`; `gif.frame`, `gif.t` and `gif.loop`
+    /// read the GIF.
+    pub fn for_gif(psb: &[u8]) -> Result<FormulaLook, psi::Error> {
+        let mut l = Self::from_bytes(psb, "")?;
+        l.gif = Some(None);
+        Ok(l)
+    }
+
+    /// It is a GIF's own Formula ([`for_gif`](Self::for_gif)).
+    pub fn is_gifs(&self) -> bool {
+        self.gif.is_some()
+    }
+
+    /// A frame of its GIF went up at `now` (a GIF's own Formula only): the
+    /// next [`apply`](Self::apply) is a frame of its own at the GIF's
+    /// position, and its own frames after it are timed from this one.
+    pub fn gif_frame(&mut self, f: GifFrame, now: Duration) {
+        let Some(g) = self.gif.as_mut() else { return };
+        let was = match g {
+            Some(a) if a.f.frame != f.frame || a.f.laps != f.laps => a.f.frame,
+            Some(a) => a.was,
+            None => f.frame,
+        };
+        *g = Some(GifAt { f, at: now, was, new: true });
+    }
+
+    /// The JIT's key for it ([`jit_key`] of its compiled bytes).
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
     /// Its mean render time, µs (the governor's).
     pub fn avg_us(&self) -> u32 {
         self.gov.avg_us()
@@ -2590,6 +2688,7 @@ impl FormulaLook {
         let q = resolve(Self::query_of(path))?;
         let (prog, est) = Self::compile(&q)?;
         self.vm_only = q.vm_only;
+        self.key = jit_key(q.bytes());
         self.prog = prog;
         // Another program: its kernel (if any) is made once the edits pause.
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -2771,7 +2870,9 @@ impl FormulaLook {
                 self.ink_tried = Some(now);
             }
         }
-        let own = self.fresh || (animated && self.next.is_none_or(|n| now >= n));
+        // (A GIF's own Formula: a frame of its own at each of its GIF's.)
+        let gif_new = matches!(self.gif, Some(Some(GifAt { new: true, .. })));
+        let own = self.fresh || (animated && (gif_new || self.next.is_none_or(|n| now >= n)));
         let rows = if own {
             u32::MAX
         } else {
@@ -2786,11 +2887,24 @@ impl FormulaLook {
             let el_ms = (el.as_secs() as u32)
                 .wrapping_mul(1000)
                 .wrapping_add(el.subsec_millis());
-            let n = (self.prog.loop_ms() / grid).max(1);
-            self.inputs.t = psi::Inputs::at_ms(el_ms / grid % n * grid);
-            // (One that never repeats: the time since it was taken on.)
-            self.inputs.tw =
-                psi::Inputs::wide_ms(el.as_millis() as u64 / u64::from(grid) * u64::from(grid));
+            // Over its GIF: the GIF's position, not the look's own clock.
+            let gif = match &mut self.gif {
+                Some(Some(g)) => {
+                    g.new = false;
+                    let (into, pos_ms, in_loop_ms) = gif_clock(&g.f, g.at, now);
+                    Some((*g, into, pos_ms, in_loop_ms))
+                }
+                _ => None,
+            };
+            if let Some((_, _, pos_ms, _)) = gif {
+                self.inputs.set_ms(&self.prog, pos_ms);
+            } else {
+                let n = (self.prog.loop_ms() / grid).max(1);
+                self.inputs.t = psi::Inputs::at_ms(el_ms / grid % n * grid);
+                // (One that never repeats: the time since it was taken on.)
+                self.inputs.tw =
+                    psi::Inputs::wide_ms(el.as_millis() as u64 / u64::from(grid) * u64::from(grid));
+            }
             if let Some(w) = reads_clock(&self.prog)
                 .then(crate::synth::wall_now)
                 .flatten()
@@ -2801,16 +2915,31 @@ impl FormulaLook {
             }
             if reads_world(&self.prog) {
                 fill_world(&mut self.inputs.world);
+                if let Some((g, into, _, in_loop_ms)) = gif {
+                    let into_ms = into.as_millis().min(u128::from(u32::MAX)) as u32;
+                    self.inputs.world.set_gif(
+                        g.f.frame,
+                        psi::Inputs::at_ms(in_loop_ms.min(u64::from(u32::MAX)) as u32),
+                        g.f.laps,
+                        psi::Inputs::at_ms(into_ms),
+                        g.was,
+                    );
+                }
             }
             // The next frame of its own: on its grid, held as the governor
-            // says, never in the past.
+            // says, never in the past (over its GIF, the grid starts again
+            // at each of the GIF's frames).
             let held = u64::from(if governed {
                 self.gov.delay_ms(grid)
             } else {
                 grid
             });
-            let k = el.as_millis() as u64 / held + 1;
-            self.next = Some(t0 + Duration::from_millis(k * held));
+            let (base, since) = match gif {
+                Some((g, ..)) => (g.at, now.saturating_sub(g.at)),
+                None => (t0, el),
+            };
+            let k = since.as_millis() as u64 / held + 1;
+            self.next = Some(base + Duration::from_millis(k * held));
         }
         let clock = clock();
         let t_start = clock.map_or(0, |c| c());
@@ -2821,7 +2950,7 @@ impl FormulaLook {
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         let trial = self.jit.trialing();
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
-        let drawn = match self.jit.kernel_for(1, &self.prog, self.vm_only, 0, false) {
+        let drawn = match self.jit.kernel_for(1, &self.prog, self.vm_only, self.key, false) {
             // (False when the VM drew it: the inputs out of range.)
             Some(k) => k.render(
                 &self.prog,
@@ -3295,6 +3424,12 @@ impl Default for Choice {
 }
 
 impl Choice {
+    /// Decided for the kernel with no trial (a look's kept verdict,
+    /// [`Verdicts`]): it draws every frame.
+    pub fn kernel_won() -> Self {
+        Choice { decided: true, ..Choice::default() }
+    }
+
     /// The trial is running.
     pub fn trialing(&self) -> bool {
         !self.decided
@@ -3418,6 +3553,66 @@ impl Dropped {
 
 static DROPPED: std::sync::Mutex<Dropped> = std::sync::Mutex::new(Dropped::new());
 
+/// The JIT's verdict on the looks drawn since boot (by [`jit_key`]: the
+/// kernel won its trial, or the VM did), so a look that comes on again (a
+/// GIF's own Formula each time its GIF plays) starts on the winner, with
+/// no trial: the VM's with no kernel built, the kernel's once it is built
+/// and checked. A few, the oldest forgotten first.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Verdicts {
+    keys: [u64; 16],
+    /// Bit k: `keys[k]`'s kernel won.
+    kernel: u16,
+    next: u8,
+}
+
+impl Verdicts {
+    pub const fn new() -> Self {
+        Verdicts { keys: [0; 16], kernel: 0, next: 0 }
+    }
+
+    /// The verdict for `key`: `Some(true)` the kernel, `Some(false)` the
+    /// VM, `None` not known (never for key 0).
+    pub fn get(&self, key: u64) -> Option<bool> {
+        let k = self.keys.iter().position(|&k| k == key && key != 0)?;
+        Some(self.kernel & (1 << k) != 0)
+    }
+
+    pub fn set(&mut self, key: u64, kernel: bool) {
+        if key == 0 {
+            return;
+        }
+        let k = match self.keys.iter().position(|&k| k == key) {
+            Some(k) => k,
+            None => {
+                let k = usize::from(self.next) % self.keys.len();
+                self.next = self.next.wrapping_add(1) % self.keys.len() as u8;
+                self.keys[k] = key;
+                k
+            }
+        };
+        if kernel {
+            self.kernel |= 1 << k;
+        } else {
+            self.kernel &= !(1 << k);
+        }
+    }
+}
+
+static VERDICTS: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(Verdicts::new());
+
+/// The kept verdict for the look whose key is `key` ([`Verdicts`]).
+pub fn look_verdict(key: u64) -> Option<bool> {
+    VERDICTS.lock().ok().and_then(|v| v.get(key))
+}
+
+#[allow(dead_code)]
+fn keep_look_verdict(key: u64, kernel: bool) {
+    if let Ok(mut v) = VERDICTS.lock() {
+        v.set(key, kernel);
+    }
+}
+
 #[allow(dead_code)]
 fn dropped_has(key: u64) -> bool {
     DROPPED.lock().is_ok_and(|d| d.has(key))
@@ -3531,6 +3726,10 @@ mod jit {
     const LOOK_RATE: &str = "a formula with `rate` as a look draws on the VM";
     /// Why, after a self-check found a difference.
     const DIFFERS: &str = "the kernel's bytes differed from the VM's (self-check)";
+    /// Why, for a look whose trial the VM won before (since boot).
+    const SLOWER_KEPT: &str = "the VM is faster for this formula (its trial before)";
+    /// How the kernel came to draw a look: its trial before won.
+    const BY_KEPT: &str = "kept";
 
     impl Jit {
         /// After a live edit: no kernel until the edits have paused for
@@ -3596,6 +3795,13 @@ mod jit {
                 return None;
             }
             self.key = key;
+            // (A look whose trial the VM won before: the VM, no build.)
+            if which == 1 && self.kernel.is_none() && self.why.is_none() && super::look_verdict(key) == Some(false) {
+                log::info!("formula look: on the VM ({SLOWER_KEPT})");
+                self.why = Some(SLOWER_KEPT);
+                set_jit_status(which, false, SLOWER_KEPT, 0);
+                return None;
+            }
             if self.kernel.is_none() && self.why.is_none() {
                 // (A short heap: on the VM for now, asked again a second
                 // later.)
@@ -3697,6 +3903,9 @@ mod jit {
                     );
                     set_jit_figures(which, 0, [kernel_us, vm_us]);
                     set_jit_status(which, true, BY_TRIAL, bytes);
+                    if which == 1 {
+                        super::keep_look_verdict(self.key, true);
+                    }
                 }
                 ChoiceEvent::TrialVm { kernel_us, vm_us } => {
                     log::info!("formula: kernel {kernel_us} us a frame against the VM's {vm_us}: the VM draws");
@@ -3704,6 +3913,9 @@ mod jit {
                     self.kernel = None;
                     self.why = Some(SLOWER);
                     set_jit_status(which, false, SLOWER, 0);
+                    if which == 1 {
+                        super::keep_look_verdict(self.key, false);
+                    }
                 }
                 // (The check's status frame by frame: `kernel_for`.)
                 ChoiceEvent::InPlayVm | ChoiceEvent::InPlayKernel => {}
@@ -3823,6 +4035,13 @@ mod jit {
             };
             self.worked = true;
             match k.check(prog, scratch, ink, inputs, &tables(), under, frame_bytes) {
+                Ok(true) if which == 1 && super::look_verdict(self.key) == Some(true) => {
+                    // (Its trial before was the kernel's: no trial again.)
+                    self.checked = true;
+                    self.choice = Choice::kernel_won();
+                    log::info!("formula look: kernel of {} B checked against the VM: the same bytes; it draws (its trial before)", k.code_bytes());
+                    set_jit_status(which, true, BY_KEPT, k.code_bytes() as u32);
+                }
                 Ok(true) => {
                     self.checked = true;
                     self.choice = Choice::default();
@@ -6836,6 +7055,129 @@ mod tests {
         let mut c2 = Canvas::new();
         d.frame(Duration::from_millis(0), &mut c2);
         assert_eq!(c.as_bytes(), c2.as_bytes());
+    }
+
+    /// A GIF's own Formula reads its GIF: `t` and `gif.t` the GIF's
+    /// position (0 at frame 0, counted in the GIF's own time, the time into
+    /// the frame on screen held to its delay), `gif.frame`, `gif.loop`,
+    /// `since(gif.frame)`. Each frame against the same Formula with those
+    /// values written in (a GIF of 4 frames of 250 ms, so every time here
+    /// is exact in Q16.16).
+    #[test]
+    fn a_gifs_own_formula_follows_its_gif() {
+        const F: &str = "loop 1\nrgb(ur*0.25 + gif.frame/8, t*0.5 + gif.t*0.25, gif.loop/8 + min(since(gif.frame), 1)*0.5)\n";
+        let lit = |frame: &str, t: &str, laps: &str, since: &str| {
+            format!("loop 1\nrgb(ur*0.25 + {frame}/8, {t}*0.5 + {t}*0.25, {laps}/8 + min({since}, 1)*0.5)\n")
+        };
+        let psb = psi::build(F).unwrap();
+        let mut look = FormulaLook::for_gif(&psb).unwrap();
+        assert!(look.is_gifs() && look.is_animated());
+        assert!(look.take());
+        let ms = Duration::from_millis;
+        let d = ms(250);
+        let frame = |pos: u64, loop_at: u64, frame: u32, laps: u32| GifFrame { pos: ms(pos), loop_at: ms(loop_at), frame, laps, delay: d };
+        let s10 = Duration::from_secs(10);
+        // (when the GIF frame goes up, the frame, when the look draws, what it reads)
+        type Step<'a> = (Option<(Duration, GifFrame)>, Duration, [&'a str; 4]);
+        let steps: [Step; 5] = [
+            (Some((s10, frame(0, 0, 0, 0))), s10, ["0", "0", "0", "0"]),
+            (Some((s10 + ms(500), frame(500, 0, 2, 0))), s10 + ms(625), ["2", "0.625", "0", "0.125"]),
+            (Some((s10 + ms(1250), frame(1250, 1000, 1, 1))), s10 + ms(1375), ["1", "0.375", "1", "0.125"]),
+            // A late next frame: held at the frame's end, never ahead of the GIF.
+            (None, s10 + ms(1250) + ms(400), ["1", "0.5", "1", "0.25"]),
+            // Frame 0 of the third loop: t starts the loop again.
+            (Some((s10 + ms(2250), frame(2000, 2000, 0, 2))), s10 + ms(2250), ["0", "0", "2", "0"]),
+        ];
+        for (k, (up, at, [f, t, l, since])) in steps.into_iter().enumerate() {
+            if let Some((when, g)) = up {
+                look.gif_frame(g, when);
+            }
+            let mut under = picture();
+            let got = look.apply(at, &mut under, 0).as_bytes().to_vec();
+            assert_eq!(got, over(&lit(f, t, l, since), 0, &picture()), "step {k}");
+        }
+        // The same Formula as a look (not its GIF's): gif.t is t, gif.frame 0.
+        let mut plain = FormulaLook::from_bytes(&psb, "").unwrap();
+        assert!(plain.take());
+        let mut under = picture();
+        let got = plain.apply(Duration::ZERO, &mut under, 0).as_bytes().to_vec();
+        assert_eq!(got, over(&lit("0", "0", "0", "32767"), 0, &picture()));
+    }
+
+    /// A painting Formula over its GIF (sparks thrown at a frame, by
+    /// `since(gif.frame)` and `gif.loop`): one canvas plane, the frames
+    /// the VM draws with the GIF's values at set positions, pinned.
+    #[test]
+    fn a_gifs_own_painting_formula_golden() {
+        const F: &str = "loop 1.28\ndraw {\n  age = since(gif.frame)\n  for k < 7 {\n    a = 0.04 + hash(k, gif.loop)*0.4\n    v = 30 + hash(k, 3)*14\n    pset(57 + cos(a)*v*age, 17 - sin(a)*v*age + 60*age*age, pal(fire, 1 - age*3))\n  }\n}\nrgb(ur*(1 + 0.2*sin(t*5)), ug, ub*(1 - 0.2*sin(t*5)))\n";
+        let psb = psi::build(F).unwrap();
+        let prog = psi::compile(F).unwrap();
+        assert!(prog.paint_only());
+        let mut look = FormulaLook::for_gif(&psb).unwrap();
+        assert_eq!(look.buffer_bytes(), FormulaLook::BUFFER_BYTES + core::mem::size_of::<psi::Ink>());
+        assert!(look.take());
+        let ms = Duration::from_millis;
+        let d = ms(80);
+        let mut hashes = Vec::new();
+        // Frame 4 of loop 0 and of loop 3, at the blow and 20, 40 and 60 ms on.
+        for (laps, base) in [(0u32, 0u64), (3, 3840)] {
+            let pos = base + 320;
+            let up = Duration::from_secs(5) + ms(pos);
+            look.gif_frame(GifFrame { pos: ms(pos), loop_at: ms(base), frame: 4, laps, delay: d }, up);
+            for into in [0u64, 20, 40, 60] {
+                let mut under = picture();
+                let got = look.apply(up + ms(into), &mut under, 0).as_bytes().to_vec();
+                let mut inputs = psi::Inputs::default();
+                inputs.set_ms(&prog, pos + into);
+                inputs.world.set_gif(4, psi::Inputs::at_ms(320 + into as u32), laps, psi::Inputs::at_ms(into as u32), 3);
+                let mut want = vec![0u8; psi::W * psi::H * 3];
+                psi::render_rows_ink(&prog, &mut psi::Scratch::<128>::new(), Some(&mut psi::Ink::boxed()), &inputs, &psi::OWN, Some(picture().as_bytes()), u32::MAX, &mut want);
+                assert_eq!(got, want, "loop {laps}, {into} ms into frame 4");
+                hashes.push(crate::sidecar::fnv1a64(crate::sidecar::FNV64_OFFSET, &got));
+            }
+        }
+        // Sparks move with the frame's age, and differ by loop.
+        assert!(hashes.windows(2).all(|w| w[0] != w[1]), "{hashes:x?}");
+        // (At the blow, age 0, every loop's sparks are at the anvil.)
+        assert_eq!(hashes[0], hashes[4]);
+        assert_eq!(
+            hashes,
+            [
+                0x40433ea3d137d211,
+                0xa6c917b04e0b9b4c,
+                0x3827c91c0be26666,
+                0xc1f40b5d44e384dc,
+                0x40433ea3d137d211,
+                0x5f4ffdb5b459a3f1,
+                0x68b669599c4f1d12,
+                0x5372b67fd6897be5,
+            ],
+            "{hashes:#x?}"
+        );
+    }
+
+    /// The verdicts kept for looks: by key, the oldest forgotten first, a
+    /// later verdict for the same key in its place; none for key 0.
+    #[test]
+    fn a_looks_jit_verdict_is_kept() {
+        let mut v = Verdicts::new();
+        assert_eq!(v.get(5), None);
+        v.set(5, true);
+        v.set(7, false);
+        assert_eq!((v.get(5), v.get(7)), (Some(true), Some(false)));
+        v.set(5, false);
+        assert_eq!(v.get(5), Some(false));
+        v.set(0, true);
+        assert_eq!(v.get(0), None);
+        for k in 100..116 {
+            v.set(k, true);
+        }
+        assert_eq!((v.get(5), v.get(7)), (None, None), "forgotten");
+        assert_eq!(v.get(115), Some(true));
+        assert!(!Choice::kernel_won().trialing() && Choice::kernel_won().kernel_draws(false));
+        // A look's key is its compiled bytes'.
+        let psb = psi::build("loop 1\nrgb(ur, ug, gif.t)").unwrap();
+        assert_eq!(FormulaLook::for_gif(&psb).unwrap().key(), jit_key(&psb));
     }
 
     #[test]
