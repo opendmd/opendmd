@@ -1,7 +1,7 @@
 -- author: OpenDMD
 -- licence: CC0-1.0
 name "Lighthouse"
-about "A lighthouse over a night sea: its beam sweeps round, flashes at you and swings away again"
+about "A lighthouse over a night sea: its beam sweeps round, fading away into the haze, flashes at you and swings away again"
 control turns 1..8 = 4 "Turns a loop"
 control haze 0..1 = 0.8 "Beam in the air"
 loop 10.24
@@ -12,21 +12,23 @@ smooth
 --  - The sea, the rocks and the boat are lines in draw { }, with a number
 --    last: `ink`, read below as an entry of the palette.
 --  - The beam is worked out for every pixel from the lamp's angle, and is an
---    entry of the same palette. The last line takes the higher of the two:
+--    entry of the same palette, brighter or dimmer. The last line takes the higher of the two:
 --    the ink where there is some, a step or two up where the beam lights it,
 --    and the beam everywhere else.
 --  - The stars, the tower and the flash are in draw { } too, but have colours
 --    of their own (#hex). That is paint: it goes on top of the finished
 --    picture, so the beam passes behind it and does not light it.
 
--- Four rows of eight. 0 to 3 are black: where nothing is drawn. 4 to 7 are
--- the beam, from its faint edge to its white middle. From 8 on they go in
--- fours: a thing in the dark, then the same one step lit and two. 8 and 12
--- are the sea, 16 and 20 the rocks, 24 the boat's sail, 28 its hull
-palette night = #000000, #000000, #000000, #000000, #4c4434, #94866a, #d2c090, #fff0c0,
-  #182468, #3048c0, #94866a, #94866a, #182468, #3048c0, #94866a, #94866a,
-  #6a5a98, #9898b0, #d4d8dc, #d4d8dc, #9898b0, #d4d8dc, #d4d8dc, #d4d8dc,
-  #6a5a98, #9898b0, #d4d8dc, #d4d8dc, #a03420, #ec6c1c, #ec6c1c, #ec6c1c
+-- 32 colours. 0 to 2 are black: where nothing is drawn. 3 to 16 are the
+-- beam: 6 tones of the lamp's cream, each written 2 times over, so the
+-- beam's brightness, which changes evenly, shows as 6 flat bands.
+-- From 17 on they go in threes: a thing in the dark, then the same one step
+-- lit and two. 17 is the sea, 20 and 23 the rocks, 26 the boat's sail, 29
+-- its hull
+palette night = #000000, #000000, #000000, #242016, #242016, #383125, #383125, #4c4434,
+  #4c4434, #94866a, #94866a, #d2c090, #d2c090, #fff0c0, #fff0c0, #fff0c0,
+  #fff0c0, #182468, #3048c0, #94866a, #6a5a98, #9898b0, #d4d8dc, #9898b0,
+  #d4d8dc, #d4d8dc, #6a5a98, #9898b0, #d4d8dc, #a03420, #ec6c1c, #ec6c1c
 -- The top of the tower, three frames: the lamp turned away, lit, flashing at us
 sprite top[3] {
   key . 0, s #6a5a98, m #9898b0, S #d4d8dc, r #a03420, o #ec6c1c, y #ffbc38, Y #fff0c0
@@ -107,55 +109,62 @@ near = max(s, 0)                            -- how much it points toward us
 away = min(s, 0)                            -- and away (negative)
 flash = (s > 0) * clamp(1 - abs(c)*4, 0, 1) -- the lamp looks at us
 
--- the beam: a level cone of light in perspective. As it turns to face us
--- its far end comes nearer, so the cone gets shorter and wider until we
--- look straight into its round mouth; turning away, it shrinks. Four cones,
--- one inside the other, are its four tones, 4 the widest. For each: e,
--- where it ends along the beam (0 to 1; the widest ends at 1); z, how much
--- nearer that makes it look; x, how far out that is on the panel; h, half
--- the height of its mouth
-ac = haze*94*abs(c)
-hot = near*near*near*near*near*near
-z4 = 1 / (1 - 0.7*s)
-x4 = ac*z4 + 0.1
-h4 = 1.5 + 5*z4
-e3 = clamp(0.55 + 0.25*near + 0.15*hot + 0.35*away, 0.01, 1)
-z3 = e3 / (1 - 0.7*e3*s)
-x3 = ac*z3 + 0.1
-h3 = 1.5 + 5*z3
-e2 = clamp(0.3 + 0.3*near + 0.3*hot + 0.35*away, 0.01, 1)
-z2 = e2 / (1 - 0.7*e2*s)
-x2 = ac*z2 + 0.1
-h2 = 1.5 + 5*z2
-e1 = clamp(0.12 + 0.18*near + 0.4*hot + 0.2*away, 0.01, 1)
-z1 = e1 / (1 - 0.7*e1*s)
-x1 = ac*z1 + 0.1
-h1 = 1.5 + 5*z1
+-- the beam: light in hazy air, level, seen from the side, drawn in flat
+-- bands. It has no end: it is brightest at the lamp and only gets dimmer
+-- out along the beam, a band at a time, until it is dark. Its sides are
+-- sharp. Each band's front is a blunt nose: the middle line is a little
+-- brighter than the sides. So it is three numbers for each column of the
+-- panel: how bright its middle line is there, how many rows it reaches to
+-- each side, and how much dimmer it gets a row off the middle.
+-- How many columns out it goes dark: along the panel that is its whole
+-- length, set by haze; as it turns it is seen more and more end on and
+-- draws in, so the same light fades over fewer columns. The side toward us
+-- looks longer than the side going away (z: how much nearer it looks)
+z = 1 / (1 - 0.7*s)
+ac = haze*140*abs(c)
+-- the lamp's own glow, so many columns round it: small, and wide open when
+-- it looks straight at us. It is all that is left of the beam then
+glow = 2 + 18*flash*flash - 6*away
+ahead = 1 / (ac*z + glow) -- one over its reach on the beam's side
+back = 1/glow             -- and behind the lamp: the glow alone
+-- it is a cone: 2.5 rows to each side at the lamp, wider further out (ks a
+-- column), up to wmax. Facing us it opens fast; going away it is dimmer,
+-- and in the flash brighter (dim).
+-- In the flash the glow is round: rings, one for each band
+ks = 5/max(ac, 0.5)
+wmax = 2.5 + 4*z
+dim = 1 + 0.5*away + 1.5*flash
 
--- in one column of the panel a cone has one half-height (c1 to c4): that of
--- its straight side, or of its mouth, a disc seen at a slant: a line from
--- the side, a circle from the front. m1 to m4: how far across the mouth we
--- are
+-- for each column: u, how far out it is (0 at the lamp, 1 where the beam
+-- is dark); mid, how bright the middle line is, as a place in the palette
+-- above 2.9 of 32, which is just under the dimmest tone (16.9 is the
+-- brightest: near the lamp mid is more than that, so the beam has a core
+-- of full cream); w2, how many rows to each side it reaches, squared;
+-- nose, how much dimmer the beam's side is than its middle: as much as
+-- the middle line loses in 3 columns, so every band's front is a nose that
+-- many columns long; fall, what a pixel loses for each row (squared) off
+-- the middle line: nose by the beam's side, and in the flash all of it;
+-- light, the middle line's place in the palette
 dx = px - 44
 dxs = dx*sg -- columns out from the lamp, on the beam's side
 out = dxs > 0
-as = abs(s)
-m4 = (dxs - x4) / (h4*as + 1)
-c4 = max(out * (dxs < x4) * (1.5 + (h4 - 1.5)*dxs/x4), h4 * sqrt(max(1 - m4*m4, 0)))
-m3 = (dxs - x3) / (h3*as + 1)
-c3 = max(out * (dxs < x3) * (1.5 + (h3 - 1.5)*dxs/x3), h3 * sqrt(max(1 - m3*m3, 0)))
-m2 = (dxs - x2) / (h2*as + 1)
-c2 = max(out * (dxs < x2) * (1.5 + (h2 - 1.5)*dxs/x2), h2 * sqrt(max(1 - m2*m2, 0)))
-m1 = (dxs - x1) / (h1*as + 1)
-c1 = max(out * (dxs < x1) * (1.5 + (h1 - 1.5)*dxs/x1), h1 * sqrt(max(1 - m1*m1, 0)))
+u = clamp(max(dxs*ahead, 0 - dxs*back), 0, 1)
+mid = 0.375 * 1.15 * dim * (1 - u) * (1 - u)
+w = min(2.5 + ks*abs(dx), wmax)
+w2 = w*w*(1 - flash*u*u) + 0.01
+nose = 0.375 * 1.15 * dim * (1 - u) * ahead * 6
+fall = min((nose + flash*(mid - nose)) / w2, 0.6)
+light = 0.090625 + mid
 up = abs(py - 4.5)
--- the pixel is as bright as the number of cones it is in
-beam = (3 + (up < c4) + (up < c3) + (up < c2) + (up < c1)) * 1 / 31
+up2 = up*up
+beam = min((up2 < w2) * (light - up2*fall), 0.465625)
 
--- the beam lights what is under it: one step up the palette out to where it
--- ends, two near the lamp. In the flash, everything close by
-on = out * (dxs < x4)
-lit = max(on + on*(s > -0.1)*(dxs < x4*0.6), (flash > 0.6) * (abs(dx) < 40)) * 1 / 31
+-- the beam lights what is under it: one step up the palette out to far,
+-- where it is getting faint, two near the lamp. In the flash, everything
+-- close by
+far = ac*z*0.72 + 0.1
+on = out * (dxs < far)
+lit = max(on + on*(s > -0.1)*(dxs < far*0.6), (flash > 0.6) * (abs(dx) < 40)) * 1 / 31
 
 -- the sea: dashes sliding left 6.25 px a second, a whole pixel at a time.
 -- 64 px a loop: they are drawn three times, 64 px apart, so one is always
@@ -190,32 +199,32 @@ draw {
   for k < 39 {
     d = (k%13)*3
     x0 = (dash[d] - whole)%64 + floor(k/13)*64 - 64
-    line(x0, dash[d + 1], x0 + dash[d + 2] - 1, dash[d + 1], dash[d + 1] > 26 ? 12/31 : 8/31)
+    line(x0, dash[d + 1], x0 + dash[d + 2] - 1, dash[d + 1], 17/31)
   }
   -- the rocks: a light side and a dark one
-  line(32, 25, 34, 25, 20/31)
-  line(35, 25, 36, 25, 16/31)
-  line(26, 26, 31, 26, 20/31)
-  line(32, 26, 39, 26, 16/31)
-  line(50, 26, 52, 26, 20/31)
-  line(53, 26, 53, 26, 16/31)
-  line(22, 27, 25, 27, 20/31)
-  line(26, 27, 34, 27, 16/31)
-  line(37, 27, 44, 27, 16/31)
-  line(47, 27, 49, 27, 20/31)
-  line(50, 27, 56, 27, 16/31)
-  line(20, 28, 21, 28, 20/31)
-  line(22, 28, 34, 28, 16/31)
-  line(36, 28, 60, 28, 16/31)
+  line(32, 25, 34, 25, 23/31)
+  line(35, 25, 36, 25, 20/31)
+  line(26, 26, 31, 26, 23/31)
+  line(32, 26, 39, 26, 20/31)
+  line(50, 26, 52, 26, 23/31)
+  line(53, 26, 53, 26, 20/31)
+  line(22, 27, 25, 27, 23/31)
+  line(26, 27, 34, 27, 20/31)
+  line(37, 27, 44, 27, 20/31)
+  line(47, 27, 49, 27, 23/31)
+  line(50, 27, 56, 27, 20/31)
+  line(20, 28, 21, 28, 23/31)
+  line(22, 28, 34, 28, 20/31)
+  line(36, 28, 60, 28, 20/31)
   -- the boat: its sail, then its hull
   by = 21 + (sin(phase*4 + 0.1) > 0) -- bobbing a pixel
-  line(104, by, 104, by, 24/31)
-  line(104, by + 1, 105, by + 1, 24/31)
-  line(104, by + 2, 106, by + 2, 24/31)
-  line(104, by + 3, 107, by + 3, 24/31)
-  line(104, by + 4, 104, by + 4, 24/31)
-  line(100, by + 5, 108, by + 5, 28/31)
-  line(101, by + 6, 107, by + 6, 28/31)
+  line(104, by, 104, by, 26/31)
+  line(104, by + 1, 105, by + 1, 26/31)
+  line(104, by + 2, 106, by + 2, 26/31)
+  line(104, by + 3, 107, by + 3, 26/31)
+  line(104, by + 4, 104, by + 4, 26/31)
+  line(100, by + 5, 108, by + 5, 29/31)
+  line(101, by + 6, 107, by + 6, 29/31)
   -- the tower
   spr(shaft, 38, 10)
   spr(top[(s > -0.3) + (flash > 0.3)], 38, 1)
