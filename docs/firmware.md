@@ -291,10 +291,14 @@ Try it with `make api-load HOST=… WORKERS=1`.
 ### A look makes room for the network
 
 A look (a Formula drawn over every GIF, or a GIF's own Formula over that
-GIF) holds memory the panel can do
-without: about 21 KB, 25 KB if its Formula has `draw { }` (lines and
-dots, or paint), 29 KB if it both paints and draws lines or reads `ink`. When the network needs that memory, the panel gives it back and
-shows the plain GIF, then takes it again later.
+GIF) holds memory the panel can do without: about 10 KB, 14 KB if its
+Formula has `draw { }` (lines and dots, or paint), 18 KB if it both
+paints and draws lines or reads `ink`. It draws straight to the panel, a
+pair of rows at a time (rows 0 and 16, then 1 and 17, …), paced to the
+panel's refresh as a whole picture would be, so it keeps no picture of
+its own. With the glow on it does keep one, 12 KB more: the glow fades
+towards a whole picture. When the network needs that memory, the panel
+gives it back and shows the plain GIF, then takes it again later.
 
 A GIF's own Formula (`/formulas/gifs/<folder>/<name>.psi`, see
 `docs/api.md`) is held the same way and by the same rules. While its GIF
@@ -316,9 +320,9 @@ The rules:
 
 - **Taken only with room.** The look is taken when the free heap covers
   its own bytes, the 20 KB the network's transients need, and 8 KB more:
-  about 50 KB free for a look without `draw { }`, 54 KB with it, 58 KB
-  for one that both paints and draws lines. Taken at that point, a status read still leaves
-  15 KB free.
+  about 38 KB free for a look without `draw { }`, 42 KB with it, 46 KB
+  for one that both paints and draws lines (12 KB more each with the
+  glow on). Taken at that point, a status read still leaves 15 KB free.
 - **Given back for a cause, not for a passing dip.** The causes: an
   upload in hand or just finished; a request refused for want of memory
   a moment ago; the free heap under 20 KB while a file is being downloaded
