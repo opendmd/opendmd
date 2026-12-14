@@ -4262,6 +4262,15 @@ fn a_formula_that_only_paints_takes_one_plane() {
     let src = "loop 2\ndraw { circfill(64, 16, 6 + t*2, #f80)\n  line(0, 0, 127, 31, #0af) }\nrgb(ur, ug, ub)";
     let p = compile(src).unwrap();
     assert!(p.paints() && p.paint_only());
+    // The mark is the player's own: not in the compiled file, made again
+    // when the player loads it (and never taken from a file).
+    let b = crate::build(src).unwrap();
+    let mut raw = Program::default();
+    crate::psb::load_portable(&b, crate::psb::Which::Play, &mut raw).unwrap();
+    assert!(raw.paints() && !raw.paint_only());
+    let mut loaded = Program::default();
+    crate::psb::load_into(&b, crate::psb::Which::Play, &mut loaded).unwrap();
+    assert!(loaded.paint_only());
     let mut one = crate::Ink::try_boxed_for(&p).unwrap();
     assert!(one.1.is_none(), "one plane");
     let under: alloc::vec::Vec<u8> = (0..W * H * 3).map(|k| (k * 7 % 251) as u8).collect();

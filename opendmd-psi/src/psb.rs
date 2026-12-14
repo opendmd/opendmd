@@ -233,7 +233,8 @@ fn put_program(o: &mut dyn Sink, p: &Prog, meta: bool, ins: bool) {
     for v in [p.frame_end, p.draw_end, p.row_end, p.pixel_end] {
         o.extend_from_slice(&v.to_le_bytes());
     }
-    o.extend_from_slice(&[p.n_scalars, p.regs, p.uses, p.frame_ms]);
+    // (The player's paint-only mark is its own to make, as a lane loop's.)
+    o.extend_from_slice(&[p.n_scalars, p.regs, p.uses & !crate::program::PAINT_ONE, p.frame_ms]);
     o.extend_from_slice(&p.loop_ms.to_le_bytes());
     for op in &p.ops[..(p.pixel_end as usize).min(MAX_OPS)] {
         // A lane loop's mark is the player's to make.

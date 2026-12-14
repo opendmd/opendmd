@@ -737,6 +737,11 @@ impl Ins {
 /// over every layer).
 pub(crate) const PAINTS: u8 = 64;
 
+/// The draw stage only paints ([`ProgramOf::paint_only`]): the player's
+/// mark, made once in [`ProgramOf::finish`] (never in a compiled file:
+/// `psb` leaves it out, and refuses it).
+pub(crate) const PAINT_ONE: u8 = 128;
+
 /// Colours a formula may paint with (the paint palette; entry 0 is none).
 pub const MAX_PAINT: usize = 128;
 
@@ -1205,8 +1210,16 @@ impl Prog {
 
     /// Whether the draw stage only paints: it paints, draws no lines or
     /// dots and nothing reads `ink`. Its canvas is one plane, the paint
-    /// ([`crate::Ink`]), 4 KB less than one that does both.
+    /// ([`crate::Ink`]), 4 KB less than one that does both. Worked out once,
+    /// when the program is finished (compiled, or loaded by the player); a
+    /// program not finished (`psb::load_portable`) says no.
+    #[inline]
     pub fn paint_only(&self) -> bool {
+        self.uses & PAINT_ONE != 0
+    }
+
+    /// [`paint_only`](Self::paint_only), worked out from the steps.
+    fn paints_alone(&self) -> bool {
         self.paints()
             && self.uses & INKED == 0
             && !self.ops[self.frame_end as usize..(self.draw_end as usize).min(MAX_OPS)]
@@ -2668,6 +2681,8 @@ impl Prog {
             }
         }
         self.mark_lane_loops();
+        let one = self.paints_alone();
+        self.uses = (self.uses & !PAINT_ONE) | if one { PAINT_ONE } else { 0 };
         true
     }
 
