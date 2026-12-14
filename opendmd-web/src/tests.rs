@@ -320,6 +320,27 @@ fn raw_is_the_leds_before_the_look() {
     assert!(player.raw().is_none());
 }
 
+/// Synced and held for the panel to catch up, what is drawn over the
+/// preview is told the position of the frame on the canvas, not the
+/// panel's (a GIF's own Formula keeps step with the frame shown).
+#[test]
+fn over_is_told_where_the_frame_shown_is() {
+    let mut p = Player::new(1, Look { flat: true, ..LOOK });
+    p.load("/gifs/X/A.gif", counting_gif(), ms(0));
+    p.sync_to(ms(560), 1000.0, 1.0, 1000.0);
+    p.tick(ms(1000)).unwrap();
+    assert_eq!(lit_in_row0(&p), 4, "550..600");
+    let at = std::rc::Rc::new(std::cell::Cell::new(f64::NAN));
+    let a = at.clone();
+    p.set_over(Some(Box::new(move |_: &mut [u8], pos: f64| a.set(pos))));
+    // 150 ms ahead: the frame is held while the panel is at 410.
+    p.sync_to(ms(410), 1000.0, 1.0, 1000.0);
+    p.tick(ms(1000)).unwrap();
+    p.draw();
+    assert_eq!(lit_in_row0(&p), 4);
+    assert!((550.0..600.0).contains(&at.get()), "in the frame shown: {}", at.get());
+}
+
 #[test]
 fn over_draws_on_every_tick_before_the_look() {
     // The Formula look (the web demo's, drawn with Psi): the frame handed

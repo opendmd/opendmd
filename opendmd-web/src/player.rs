@@ -687,7 +687,14 @@ impl Player {
             Some(e) => e.display(&self.canvas),
             None => &self.canvas,
         };
-        let pos = self.position_at(ms_of(self.now)).unwrap_or(f64::NAN);
+        // (Where the frame on the canvas is: synced, the panel's position can
+        // be a moment past it or before it, around a seek or while the frame
+        // is held for the panel to catch up; what is drawn over it follows
+        // the frame shown. Not `f64::clamp`: see `sync_to`.)
+        let pos = self.position_at(ms_of(self.now)).map_or(f64::NAN, |p| {
+            let end = self.frame_at_ms + (self.frame_delay_ms - 0.5).max(0.0);
+            p.max(self.frame_at_ms).min(end)
+        });
         if let Some((f, c)) = self.over.as_mut() {
             let (px, dirty) = c.bytes_and_dirty_mut();
             px.copy_from_slice(shown.as_bytes());
