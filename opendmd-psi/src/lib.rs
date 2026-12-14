@@ -277,8 +277,12 @@ pub mod golden {
     /// The inputs a golden frame is rendered with (10:09:30, sliders ½,
     /// ¼, ¾; a `loop forever` formula's `t` the same `ms`, its `seed`
     /// 0.3).
+    ///
+    /// Their cues ([`cues`]) stand where they would `ms` into a GIF of
+    /// [`CUE_DELAYS`] (`crate::world::cues_at`): only a Formula that
+    /// reads a cue sees them.
     pub fn inputs(ms: u32) -> Inputs {
-        Inputs {
+        let mut i = Inputs {
             t: Inputs::at_ms(ms),
             hour: 10,
             minute: 9,
@@ -289,8 +293,28 @@ pub mod golden {
             tw: Inputs::wide_ms(ms as u64),
             seed: SEED,
             world: Default::default(),
-        }
+        };
+        crate::world::cues_at(&cues(), &CUE_DELAYS, ms, &mut i.world);
+        i
     }
+
+    /// The GIF the golden frames' cues follow: 8 frames (ms), 640 ms a loop.
+    pub const CUE_DELAYS: [u32; 8] = [80, 80, 120, 80, 60, 100, 80, 40];
+
+    /// The golden frames' cues: `cue strike = 0, 4` and `cue glow = 6, 2, 3`.
+    pub fn cues() -> crate::world::Cues {
+        let mut c = crate::world::Cues {
+            n: 2,
+            len: [2, 3, 0, 0],
+            ..Default::default()
+        };
+        c.frames[0][..2].copy_from_slice(&[0, 4]);
+        c.frames[1][..3].copy_from_slice(&[6, 2, 3]);
+        c
+    }
+
+    /// A golden Formula with cues ([`cues`]): sparks at each blow, a glow.
+    pub const CUED: &str = "loop 0.64\ncue strike = 0, 4\ncue glow = 6, 2, 3\ndraw {\n  age = since(strike)\n  for k < 9 {\n    a = 0.05 + hash(k, strike)*0.4\n    v = 30 + hash(k, 3)*14\n    pset(57 + cos(a)*v*age, 17 - sin(a)*v*age + 60*age*age, pal(fire, 1 - age*3))\n  }\n}\ng = max(0, 1 - since(glow)*4)\nrgb(ur*(1 + g*0.5), ug + was(glow)/8, ub*(1 - strike*0.3))";
 
     /// The golden frames' `seed`: 0.3.
     pub const SEED: i32 = 19_661;
@@ -457,6 +481,10 @@ pub mod golden {
         ("alone", "layer { hsv(x, 1, 1) }\nlayer add { gray(ur + 0.2, 0.5) }", 0, false, 0xb62345c4247f9a5),
         ("cover-colour", "layer multiply { mix(#fff, #400000, r*0.7) }\nlayer { rgb(#ffbf4d, step(abs(cy), 0.1)) }\nlayer screen { mix(rgb(ur, ug, ub), #304050, x) }", 0, true, 0x1e65516f4765655a),
         ("scoped", "s = sin(t)\nk = x*4\nlayer { v = frac(k + s)\nrgb(v, ub, 0) }\nlayer screen { v = frac(k*2 - y)\nq = cos(t)\npal(fire, v*q, 0.75) }", 2500, true, 0xe01c5295366f8613),
+        // Cues read by the pixels (`golden::cues`): just after the tap
+        // (frame 4), and in the third loop.
+        ("cue-pixels", "cue strike = 0, 4\ncue glow = 6, 2, 3\nk = max(0, 1 - since(strike)*4)\nrgb(ur*(1 - k) + k, ug*(1 - strike*k), ub + was(glow)*0.2*k)", 380, true, 0x64d1b83511cf7541),
+        ("cue-pixels", "cue strike = 0, 4\ncue glow = 6, 2, 3\nk = max(0, 1 - since(strike)*4)\nrgb(ur*(1 - k) + k, ug*(1 - strike*k), ub + was(glow)*0.2*k)", 1_310, true, 0xbdbcf8d37564129d),
     ];
 
     /// Frames of formulas that draw (`draw { }`, `for`, `table`, `line`,
@@ -487,6 +515,11 @@ pub mod golden {
     ("forever-rows", super::golden::FOREVER_ROWS, 3_500, false, 0xb103becafa6ec425),
     ("forever-rows", super::golden::FOREVER_ROWS, 40_000_000, true, 0x19e63a938a8b8dc0),
     ("ink-levels", "loop 2\ndraw {\n  for k < 16 { line(k*8, 0, k*8 + 7, 31, k/16) }\n  for j < 3 { dot(t*60 + j, 16, j/3) }\n}\nn = ink(16)\nrgb(pick(n, 0, 0.1, 0.3, 0.5, 0.7, 0.9, 1, 0.8, 0.6, 0.4, 0.2, 0.15, 0.25, 0.35, 0.45, 0.55), ink(3)/3, ink(255)/255)", 700, false, 0x1c96c08131bb6ba0),
+    // Cues (`golden::cues`): sparks at the blow, at the tap, and in a later loop.
+    ("cues", CUED, 30, true, 0x7aed8a3281a3624b),
+    ("cues", CUED, 380, true, 0x66704b70631f7207),
+    ("cues", CUED, 700, true, 0xec847084b1780050),
+    ("cues", CUED, 9_000, true, 0xc3aabe389ecf8975),
     ("ink-look", "loop 4.8\ndraw { for e < 6 { line(64 + 30*cos(e/6 + t/4.8), 16 + 12*sin(e/6 + t/4.8), 64 + 30*cos(e/6 + 1/6 + t/4.8), 16 + 12*sin(e/6 + 1/6 + t/4.8)) } }\nlayer screen { rgb(#40c0ff * ink, 0.4) }", 600, true, 0x7712d62a80b1dbca),
     ];
 }

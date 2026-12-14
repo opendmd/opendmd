@@ -2745,3 +2745,23 @@ fn rift_patrol_draws_its_frames() {
     });
     assert!(got == want, "got {got:#x?}");
 }
+
+/// The cue goldens read their cues: at the defaults (no cue ever up) the
+/// same frames differ, and the clock's cues at each position are those a
+/// panel fed every frame would hold.
+#[test]
+fn golden_cues_are_read() {
+    let mut under = vec![0u8; W * H * 3];
+    picture(&mut under);
+    let p = compile(opendmd_psi::golden::CUED).unwrap();
+    assert_eq!(*p.cues(), opendmd_psi::golden::cues());
+    for ms in [30, 380, 700] {
+        let mut s = Scratch::<128>::new();
+        let mut ink = Ink::boxed();
+        let mut out = vec![0x5a; W * H * 3];
+        let mut i = inputs(ms);
+        i.world = Default::default();
+        render_rows_ink::<128>(&p, &mut s, Some(&mut ink), &i, &OWN, Some(&under), u32::MAX, &mut out);
+        assert_ne!(out, frame_ink::<128>(&p, ms, Some(&under)), "{ms} ms: the cues make no difference");
+    }
+}
