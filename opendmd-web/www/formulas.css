@@ -128,3 +128,13 @@ html:has(.psied>#psi-ed.pin):has(#psi-src:focus){scroll-padding-top:calc(var(--p
 .psi-goes{position:absolute;left:4px;bottom:4px;display:flex;gap:4px;align-items:center;padding:1px 5px;border-radius:3px;background:#000b;color:var(--mut);font:11px/1.4 system-ui,sans-serif;pointer-events:none}
 .psi-goes[hidden]{display:none}
 #psi-err.hint{color:var(--mut)}#psi-err.hint code{color:var(--fg)}
+/* A GIF's own Formula in the editor (js/formulas.js, B.draft.gif): the GIF's frames, the one on screen lit; what
+   applies only to a Formula of its own hidden. */
+.psi-frames{display:flex;gap:4px;overflow-x:auto;padding:6px 0 2px}
+.psi-frames[hidden]{display:none}
+.psi-frames button{flex:none;padding:2px;min-height:0;border:2px solid transparent;border-radius:4px;background:#000}
+.psi-frames button.on{border-color:var(--acc)}
+.psi-frames canvas{display:block;width:64px;height:16px;image-rendering:pixelated}
+#psi-ed.gifmode :is(#psi-ed-copy,#psi-ed-pl,#psi-ed-look,#psi-ed-boot,#psi-ed-submit,#psi-ed-show,#psi-ed-put,#psi-ed-under-pick,#psi-ed-under-clear){display:none}
+#psi-ed:not(.gifmode) :is(#psi-ed-gplay,#psi-ed-gnote),#psi-ed.gifmode .psi-acts>p.cap:not(#psi-ed-gnote){display:none}
+.psi-pic>.gfx{position:absolute;right:4px;top:4px;padding:1px 5px;border-radius:3px;background:#000b}

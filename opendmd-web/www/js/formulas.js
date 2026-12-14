@@ -11,7 +11,10 @@
 // over the panel's GIF. A Formula's settings (js/fsheet.js: its name, about,
 // controls and look, as edits of its declaration lines) make it one that
 // can be the panel's look (js/looks.js). The site's Formula page (/f/)
-// mounts the editor alone (`editorPage`), with its own actions.
+// mounts the editor alone (`editorPage`), with its own actions. A GIF's own
+// Formula (js/gifpsi.js) opens in the editor on its GIF (`app.psiGif`): drawn
+// in step with it, a strip of its frames, and Save writes it to the GIF; Put
+// on a GIF… copies a see-through one onto a GIF, and On a GIF lists them.
 
 import { app } from './state.js';
 import { PanelPreview } from './preview.js';
@@ -22,6 +25,8 @@ import * as S from './fstore.js';
 import { load } from './wasm.js';
 
 let P = null, mod = null, gen = 0;
+// GIFs' own Formulas (js/gifpsi.js), once the view is up on a card.
+let G = null;
 // The site's Formula page's options (`editorPage`), else null: the web app.
 let PAGE = null;
 // The site whose gallery and reference these are: the demo's and /f/'s
@@ -70,13 +75,18 @@ const take = (src) => T(() => src != null && (src === held || (P.compile(src.sli
 // `gms`: where the GIF under it is (its own clock: ms since the preview started).
 // The built-in inputs are their defaults but in the editor's preview while its
 // controls are in use (`f.w`, js/fconds.js: the world and the clock it sets).
-let wd = 0;
+// A GIF's own Formula over its GIF (`f.gif`): `t` and the `gif.` values are
+// the GIF's, from `gms` (js/gifpsi.js `clock`, as the panel's).
+let wd = 0, gw = 0;
 function draw(f, ms, still, gms = ms) {
   if (!take(f.src)) return null;
-  const d = new Date(), w = !still && f.w?.on && f.w;
+  const d = new Date(), w = !still && f.w?.on && f.w, g = f.gif && U?.d && G;
   return T(() => {
-    if (w) w.apply(P); else if (wd) P.worldReset();
+    if ((wd && !w) || gw) P.worldReset();
+    if (w) w.apply(P);
     wd = !!w;
+    gw = !!g;
+    if (g) { const c = G.clock(U.d, gms); P.gifAt(c.k, c.t - c.laps * c.T, c.laps, c.into, c.was); ms = c.t; }
     const [hh, mm, ss] = still ? [10, 9, 30] : w?.hms || [d.getHours(), d.getMinutes(), d.getSeconds()];
     if (over) new Uint8Array(P.mem.buffer, P.under(), 12288).set(underAt(gms));
     P[over ? 'frameOver' : 'frame'](ms, hh, mm, ss, Q(f.a), Q(f.b), Q(f.c));
@@ -94,6 +104,8 @@ const ctlOf = (f) => T(() => controls(P, f.src), null);
 // Its name and line about it: its own lines, else the record's.
 const nameOf = (f) => ctlOf(f)?.name || f.name || '';
 const isOver = (f) => !!(info(f.src)[5] & 32);
+// `src` with its loop line saying `ms` (put in at the top when it has none).
+const loopTo = (src, ms) => { const l = `loop ${+(ms / 1000).toFixed(3)}`, re = /^[ \t]*loop\b.*$/m; return re.test(src) ? src.replace(re, l) : l + '\n' + src; };
 
 // --- What is under: the GIF picked (`U`: its name, RGB frames and when each
 // ends), else black, as on the panel when it plays one by itself (fx_psi: nothing
@@ -118,7 +130,7 @@ function setUnder(u) {
   kick();
 }
 // A GIF's frames, by pkg-art (its decoder: the frames the Library's preview shows).
-async function loadGif(name, bytes) {
+async function loadGif(name, bytes, path) {
   toast(`Reading “${name}”…`);
   try {
     const m = await (await import('./artmod.js')).art();
@@ -133,11 +145,12 @@ async function loadGif(name, bytes) {
       end.push(t += Math.max(20, d[i] || 100));
     }
     st.free();
-    setUnder({ name, f, end, total: t });
+    setUnder({ name, f, end, total: t, d: end.map((e, i) => e - (end[i - 1] || 0)), path });
   } catch (e) { gifNext = null; toast(`Couldn’t read that GIF: ${e.message || e}`, 'bad'); }
 }
 // Which GIF: one of the playlist's (the Library's titles), a file, or none (black).
-async function pickGif(btn) {
+// `then(path, title)`: a GIF of the card's picked for something else (Put on a GIF…).
+async function pickGif(btn, then) {
   const r = btn.getBoundingClientRect();
   const q = h('input', { type: 'search', id: 'psi-gq', placeholder: 'Find a GIF', 'aria-label': 'Find a GIF' });
   const list = h('div', { id: 'psi-glist', style: 'max-height:40vh;overflow:auto' });
@@ -147,12 +160,13 @@ async function pickGif(btn) {
   let all = [];
   const show = () => {
     const t = q.value.trim().toLowerCase();
-    clear(list, all.filter((e) => e.t.toLowerCase().includes(t)).slice(0, 40).map((e) => h('button.mi', { onclick: () => { chosen = true; closeMenu(); app.previewBytes(e.p).then((b) => loadGif(e.t, b), (er) => { gifNext = null; toast(`Couldn’t read that GIF: ${er.message}`, 'bad'); }); } }, e.t)));
+    clear(list, all.filter((e) => e.t.toLowerCase().includes(t)).slice(0, 40).map((e) => h('button.mi', { onclick: () => { chosen = true; closeMenu(); if (then) return then(e.p, e.t); app.previewBytes(e.p).then((b) => loadGif(e.t, b, e.p), (er) => { gifNext = null; toast(`Couldn’t read that GIF: ${er.message}`, 'bad'); }); } }, e.t)));
   };
   q.oninput = show;
-  const el = h('div.menu.wide', { id: 'psi-gif-pick', role: 'dialog', 'aria-label': 'Draw it over a GIF' }, h('div.mh', 'Draw it over a GIF'), app.src && q, app.src && list,
-    h('button.mi', { id: 'psi-gif-file', onclick: () => file.click() }, 'A GIF from this computer…'), file,
-    U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'No GIF'));
+  const head = then ? 'Put it on a GIF' : 'Draw it over a GIF';
+  const el = h('div.menu.wide', { id: 'psi-gif-pick', role: 'dialog', 'aria-label': head }, h('div.mh', head), app.src && q, app.src && list,
+    !then && [h('button.mi', { id: 'psi-gif-file', onclick: () => file.click() }, 'A GIF from this computer…'), file,
+      U && h('button.mi', { id: 'psi-gif-none', onclick: () => { closeMenu(); setUnder(null); } }, 'No GIF')]);
   el.onclose = () => { if (!chosen) gifNext = null; };
   popup(el, r.left, r.bottom + 4);
   if (app.src) {
@@ -176,11 +190,12 @@ function overRow(id) {
   const clr = h('button.sm', { id: id + '-clear', 'aria-label': 'Draw it over black again', title: 'No GIF', onclick: () => setUnder(null) }, '✕');
   const el = h('div.row.cap.psi-under', { id, hidden: true }, say, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'), clr);
   const upd = () => {
-    if (U) { name.textContent = U.name; clear(say, 'Drawn over ', name); } else say.textContent = 'Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here.';
+    if (U) { name.textContent = U.name; clear(say, B?.draft?.gif && B.editing ? 'Its own Formula, in step with ' : 'Drawn over ', name); } else say.textContent = 'Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here.';
     clr.hidden = !U;
   };
   underSet.push(upd);
   upd();
+  el.upd = upd;
   return el;
 }
 
@@ -214,6 +229,13 @@ async function toList(f, btn, keep) {
   actions(btn, 'psi-pl-menu', lists.map((x) => [{ 'data-path': x.path }, x.label, () => appendTo(x.path, [l])]), 'Add to');
 }
 const plBtn = (id, f, keep) => app.src && h('button', { id, onclick: (e) => toList(f(), e.currentTarget, keep) }, 'Add to playlist…');
+// Put on a GIF… (a see-through one, on a device): copied onto a GIF of the card's, its own from then on
+// (js/gifpsi.js); changing it there changes that GIF only.
+const putBtn = (id, f) => app.device && h('button', { id, hidden: true, onclick: (e) => { const b = e.currentTarget, x = f(); if (G && x?.src) pickGif(b, (p, t) => putOn(x, p, t, b)); } }, 'Put on a GIF…');
+async function putOn(f, p, t, at) {
+  if (G.has(p) && !(await choose(`“${t}” has a Formula of its own. Replace it?`, ['Replace it', 'Keep it'], at) === 0)) return;
+  try { await G.write(p, f.src); toast(`“${nameOf(f) || 'The Formula'}” is on “${t}” now: it plays over it wherever it plays`, 'ok'); } catch (e) { toast(`Couldn’t put it on “${t}”: ${e.message || e}`, 'bad'); }
+}
 
 const NOTE = () => (app.device ? 'Show on panel keeps it on the panel until something else plays (one that draws over a GIF: over the panel’s GIF, until the next one).' : 'Formulas play here in the browser. Save one as a GIF to play it on an OpenDMD panel.');
 
@@ -378,7 +400,7 @@ export async function mount(el) {
   return {
     show() { if (!B.editing) B.tiles(); kick(); remixed(); },
     sub(s) {
-      if (s !== 'edit') { if (B.editing) close(false); } else if (!B.editing || app.psiOpen || app.psiEdit) edit();
+      if (s !== 'edit') { if (B.editing) close(false); } else if (!B.editing || app.psiOpen || app.psiEdit || app.psiGif) edit();
       kick();
       remixed();
     },
@@ -523,12 +545,13 @@ function build(root) {
   const boot = BOOT() && h('button', { id: 'psi-boot', onclick: () => setBoot({ ...cur, name: nameOf(cur) }) }, 'Use at start-up');
   const sets = h('button', { id: 'psi-settings' }, 'Settings…');
   const pl = plBtn('psi-pl', () => cur);
+  const put = putBtn('psi-put', () => cur);
   const under = overRow('psi-under');
   const side = h('div.side', { id: 'psi-side' }, h('div.card', { id: 'psi-detail' },
     h('button.sm.close', { 'aria-label': 'Close', onclick: () => side.classList.remove('open') }, '✕'),
     h('div.psi-pic', canvas, dgoes), cap, under, h('div.dhead', h('div.grow', title, desc)), sl,
     h('div.row.acts', show, main, dup, gifBtn),
-    h('div.row.acts', pl, look, boot, sets, codeBtn, del), h('p.cap', NOTE())));
+    h('div.row.acts', pl, look, put, boot, sets, codeBtn, del), h('p.cap', NOTE())));
   const ed = editor();
   root.append(h('h1.ptitle', 'Formulas'), h('div.libgrid', gal, side), ed.el);
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && side.classList.contains('open') && !document.querySelector('.menu')) side.classList.remove('open'); });
@@ -548,6 +571,7 @@ function build(root) {
     under.hidden = !(i[5] & 32);
     dgoes.hidden = !(i[5] & 32) || !!U;
     if (look) look.hidden = !i.length || !c?.look;
+    if (put) put.hidden = !(i[5] & 32);
     if (boot) boot.hidden = !light(i);
     if (pl) pl.hidden = !i.length;
     PS?.mark();
@@ -592,28 +616,49 @@ function build(root) {
     }
     return t;
   }
+  // A GIF with a Formula of its own: its picture (the GIF's first frame), the Formula's name and the GIF's.
+  function gtile(g) {
+    const c = h('canvas', { width: 128, height: 32 }), t = G.title(g), n = G.nameIn(G.cached(g));
+    stills.get(g)?.then((b) => b && c.getContext('2d').drawImage(b, 0, 0, 128, 32));
+    return h('button.psi-tile', { 'data-gif': g, onclick: () => { app.psiGif = { path: g }; app.go('formulas/edit'); } },
+      h('span.psi-pic', c, G.mark()), h('b', n || t), h('span.cap', n ? `On “${t}”` : 'Its own Formula'));
+  }
   function tiles() {
     const ms = mine(), d = unsaved();
     clear(gal,
-      d && h('div.card.row', { id: 'psi-cont' }, h('span.grow', 'Not saved yet: “', h('b', d.name || 'Untitled formula'), '”'),
+      d && h('div.card.row', { id: 'psi-cont' }, h('span.grow', 'Not saved yet: “', h('b', d.name || (d.gif && G ? G.title(d.gif) + '’s Formula' : 'Untitled formula')), '”'),
         h('button.pri', { id: 'psi-cont-go', onclick: () => { B.draft = d; B.pushed = true; app.go('formulas/edit'); } }, 'Continue editing'),
         h('button.txt', { id: 'psi-cont-drop', onclick: () => { B.draft = null; store.set('psi.draft', null); tiles(); } }, 'Discard')),
       h('div.card.psi-intro', h('p', 'Formulas are a few lines of maths that draw on the panel, every pixel at once. Pick one to play with it, change a number and watch.'),
         h('div.row', h('button.pri', { id: 'psi-new', onclick: (e) => go({ name: '', src: STARTER }, e.currentTarget) }, '+ New formula'),
           h('span.cap', 'Written in Psi ', h('span.psi-mark', { title: 'Psi, the language formulas are written in' }, 'Ψ')))),
       ms.length > 0 && h('div.card', h('h3', 'Your formulas'), h('div.psi-tiles', { id: 'psi-mine' }, ms.map((f) => tile(f, true)))),
+      G?.list().length > 0 && h('div.card', h('h3', 'On a GIF'), h('p.cap', 'GIFs with a Formula of their own: it plays over its GIF wherever the GIF plays.'),
+        h('div.psi-tiles', { id: 'psi-ongif' }, G.list().map(gtile))),
       h('div.card', h('h3', 'Bundled'), h('p.cap', 'These come with the panel: clocks, screensavers, and looks that draw over what plays (pick a GIF to try them on).'),
         h('div.psi-tiles', { id: 'psi-ex' }, EX.map((f) => tile(f, false))),
         h('div.row', { style: 'margin-top:12px' }, h('a.btn', { id: 'psi-more', href: GALLERY(), target: app.demo ? null : '_blank', rel: 'noopener' }, 'More Formulas'),
           h('span.cap', 'In the online gallery: tunnels, plasma, fire and more. Open one there and send it to your panel.'))));
-    if (cur) for (const t of gal.querySelectorAll('.psi-tile')) t.classList.toggle('cur', t._f.src === cur.src && t._f.name === cur.name);
+    if (cur) for (const t of gal.querySelectorAll('.psi-tile')) t.classList.toggle('cur', t._f?.src === cur.src && t._f.name === cur.name);
     // Two columns: the details are never empty (a sheet on a phone waits for a pick).
     else if (EX[0] && matchMedia('(min-width:1001px)').matches) pick(EX[0], false);
   }
+  // GIFs' own Formulas (js/gifpsi.js; on a card): listed, their names read, their GIFs' first frames.
+  const stills = new Map();
+  const gifs = () => app.src && import('./gifpsi.js').then(async (m) => {
+    G = m;
+    await m.load();
+    for (const g of m.list().slice(0, 64)) {
+      await m.read(g).catch(() => null);
+      if (!stills.has(g)) stills.set(g, app.previewBytes(g).then((b) => createImageBitmap(new Blob([b], { type: 'image/gif' })), () => null));
+    }
+    if (!B.editing) tiles();
+  }).catch(() => {});
+  on('gifpsi', () => { if (B && !B.editing) tiles(); });
   B = { root, ed, tiles, pick, editing: false, draft: null };
   B.ready = Promise.all([psi(), app.device && import('./psishow.js').then((m) => { PS = m; m.init(shows, isOver, ctlOf); }), new Promise((res) => document.head.append(h('link', { rel: 'stylesheet', href: './formulas.css', onload: res, onerror: res }))), fetch('formulas.json').then((r) => r.json()).then((x) => { EX = Array.isArray(x) ? x.filter((f) => typeof f?.src == 'string') : []; }), S.load().then(async () => { await psi(); B.copied = await S.copyUp(); const bad = await S.prepare(() => toast('Getting your Formulas ready for the panel…')); if (bad.length) toast(`Couldn’t get ${bad.length == 1 ? '“' + bad[0] + '”' : bad.length + ' of your Formulas'} ready for the panel`, 'bad'); }, (e) => toast('Couldn’t read your Formulas on the panel: ' + (e.message || e), 'bad'))])
     // (Each says its own name: `[{src}]`.)
-    .then(() => { EX = EX.map((f) => ({ ...f, name: nameOf(f) })); tiles(); copied(B.copied); })
+    .then(() => { EX = EX.map((f) => ({ ...f, name: nameOf(f) })); tiles(); copied(B.copied); gifs(); })
     .catch((e) => { clear(gal, h('div.card', h('p.bad', 'Formulas could not be loaded: ' + (e.message || e)))); });
 }
 
@@ -720,6 +765,13 @@ function editor() {
   const cond = h('div', { hidden: true });
   let W = null;
   const under = overRow('psi-ed-under');
+  // A GIF's own Formula (B.draft.gif): its frames, the one on screen lit, a tap holds on one; its loop against
+  // the GIF's length; Play it on the panel (saved first); Save writes it to the GIF (js/gifpsi.js).
+  const frames = h('div.psi-frames', { id: 'psi-frames', role: 'group', 'aria-label': 'The GIF’s frames' });
+  const glSay = h('span.grow'), gloop = h('div.row.cap', { id: 'psi-ed-gloop', hidden: true }, glSay,
+    h('button.sm', { id: 'psi-ed-gloop-set', onclick: () => edit(loopTo(ta.value, U.total)) }, 'Set the loop to the GIF’s length'));
+  const gplay = app.device && h('button', { id: 'psi-ed-gplay', onclick: () => save().then(() => app.play(B.draft.gif), () => {}) }, 'Play it on the panel');
+  const putE = putBtn('psi-ed-put', () => (ready() && good ? { ...live } : null));
   const look = LOOK() && h('button', { id: 'psi-ed-look', hidden: true, onclick: () => { if (ready()) setLook({ ...live }, () => keep()); } }, 'Set as the panel’s look');
   const boot = BOOT() && h('button', { id: 'psi-ed-boot', hidden: true, onclick: () => { if (ready()) setBoot({ ...live }, () => keep()); } }, 'Use at start-up');
   // Save a copy (one of yours): a new Formula beside it, the editor on the copy.
@@ -789,16 +841,16 @@ function editor() {
   });
   // One card: the preview (kept in view while pinned), the sliders, the
   // error over the code, the code, the actions.
-  const top = h('div.psi-top', canvas, trow, cap, under);
+  const top = h('div.psi-top', canvas, trow, cap, under, frames, gloop);
   top.addEventListener('keydown', (e) => { if ((e.key === ',' || e.key === '.') && e.target !== tr && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(e.key === '.' ? 1 : -1); } });
   // (.psi-band: the preview and the sliders, one box only while pinned on a wide screen.)
   const band = h('div.psi-band', top, h('div.psi-sl2', sl, heavy));
   const edb = h('div.card.psi-edb', band, cond, err,
     h('div.psi-code', h('div.psi-src', { translate: 'no' }, gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
-    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, boot, copyB, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
+    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), gplay, plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, putE, boot, copyB, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),
-      h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE())]));
+      h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE()), h('p.cap', { id: 'psi-ed-gnote' }, 'Save keeps it with the GIF: it plays over the GIF wherever the GIF plays.')]));
   const el = h('div', { id: 'psi-ed' }, head, edb);
   // The actions: beside the preview on a wide screen (in the band, so they stay as at rest when it sticks, and
   // come before the code as they show), after the code on a narrower one.
@@ -858,7 +910,8 @@ function editor() {
   // The draft kept in this browser (the web app's; the site's page tells its own of each change).
   const stash = PAGE ? () => PAGE.changed?.() : debounce(() => store.set('psi.draft', B.draft), 300);
   // (The steps are the preview's own, a refresh or two or four, through the loop's whole length, as played.)
-  const grain = () => (pv.over ? pv.d || D : period(pv.d || D)), len = () => (pv.loopMs === 0 ? FOREVER : pv.loopMs || 8000), elapsed = () => pv.hold ?? performance.now() - pv.t0;
+  const gifOn = () => B.draft?.gif && U?.path === B.draft.gif && G;
+  const grain = () => (pv.over ? pv.d || D : period(pv.d || D)), len = () => (gifOn() ? U.total : pv.loopMs === 0 ? FOREVER : pv.loopMs || 8000), elapsed = () => pv.hold ?? performance.now() - pv.t0;
   // The step shown: the one held at (`pv.hi`, kept as an index: a refresh
   // that doesn't divide 1000, 117 Hz, makes the steps fractional ms, and
   // floored ms read back as an index land on the one before), else the
@@ -872,6 +925,31 @@ function editor() {
     kick();
     tick();
   }
+  // Held on the GIF's frame `k`, this time round (the strip's tap).
+  function onFrame(k) {
+    const st = (k ? U.end[k - 1] : 0) + Math.floor(elapsed() / U.total) * U.total;
+    seek(st, Math.floor(st / grain()));
+  }
+  // The strip: the GIF's frames (at most 400).
+  function frameStrip() {
+    frames.lit = -1;
+    clear(frames, gifOn() ? U.f.slice(0, 400).map((px, k) => {
+      const c = h('canvas', { width: 128, height: 32 }), img = new ImageData(128, 32);
+      for (let p = 0, q = 0; p < 12288; p += 3, q += 4) img.data.set([px[p], px[p + 1], px[p + 2], 255], q);
+      c.getContext('2d').putImageData(img, 0, 0);
+      return h('button', { 'data-k': k, title: `Frame ${k}: hold on it`, 'aria-label': `Hold on frame ${k}`, onclick: () => onFrame(k) }, c);
+    }) : []);
+    frames.hidden = !gifOn();
+    shown = '';
+    loopSay();
+  }
+  // Its loop against the GIF's length (a loop of the GIF's length keeps `t` and the GIF together).
+  function loopSay() {
+    const i = good && gifOn() ? info(good) : [];
+    gloop.hidden = !(i[4] > 0 && i[4] !== U.total);
+    if (!gloop.hidden) glSay.textContent = `Its loop is ${i[4] / 1000} s; the GIF’s is ${U.total / 1000} s.`;
+  }
+  underSet.push(() => { if (pv && B.draft?.gif) frameStrip(); });
   function step(k) {
     const g = grain(), n = Math.max(1, Math.floor(len() / g));
     let i = shownStep() + k;
@@ -887,7 +965,9 @@ function editor() {
     if (shown === (shown = `${n} ${i} ${g} ${held}`)) return;
     tr.max = n - 1;
     tr.value = Math.min(i, n - 1);
-    tnow.textContent = `t = ${(Math.floor(i * g) / 1000).toFixed(2)} s`;
+    const c = gifOn() && G.clock(U.d, elapsed());
+    tnow.textContent = `t = ${((c ? c.t : Math.floor(i * g)) / 1000).toFixed(2)} s` + (c ? ` · frame ${c.k}` : '');
+    if (c && frames.lit !== c.k) { frames.children[frames.lit]?.classList.remove('on'); frames.children[(frames.lit = c.k)]?.classList.add('on'); }
     pz.textContent = held ? '▶' : '❚❚';
     pz.setAttribute('aria-label', held ? 'Play' : 'Pause');
     top.classList.toggle('held', held);
@@ -972,6 +1052,7 @@ function editor() {
       heavy.textContent = refused(i) ? TOO_HEAVY(i) + '. Simplify it: noise, len, sqrt, atan2 and dividing by a changing value cost the most' : HEAVY;
       heavy.classList.toggle('bad', refused(i));
       under.hidden = !(i[5] & 32);
+      if (putE) putE.hidden = !(i[5] & 32);
       const c = ctlOf(f);
       if (look) look.hidden = !c?.look;
       if (boot) boot.hidden = !light(i);
@@ -984,11 +1065,13 @@ function editor() {
       top.classList.remove('stale');
       sliders(sl, f, () => { stash(); pv.dirty = true; PS?.follow(live); });
       // (What it reads, while the module holds it.)
-      const bi = i[5] & 128 && JSON.parse(T(() => P.builtins(), '[]'));
-      cond.hidden = !bi;
-      if (bi) import('./fconds.js').then((m) => { (W ??= m.conditions(P, cond)).keys(bi, i[5] & 16); });
+      // (A GIF's own, on its GIF: gif.* are the GIF's, not tried out.)
+      const bi = i[5] & 128 && JSON.parse(T(() => P.builtins(), '[]')).filter((k) => !(B.draft?.gif && k.name.startsWith('gif.')));
+      cond.hidden = !bi?.length;
+      if (bi?.length) import('./fconds.js').then((m) => { (W ??= m.conditions(P, cond)).keys(bi, i[5] & 16); });
       play(pv, live, i);
       PS?.follow(live);
+      loopSay();
       fcs = [f.src, est(i)];
       fc?.seen(...fcs);
     } else {
@@ -1291,7 +1374,7 @@ function editor() {
     if (!ready()) throw new Error('it doesn’t work yet');
     saving = true;
     for (const b of [saveB, copyB]) if (b) b.disabled = true;
-    try { return await saving1(how); } finally {
+    try { return await (B.draft.gif ? saveGif() : saving1(how)); } finally {
       setTimeout(() => {
         saving = false;
         for (const b of [saveB, copyB]) if (b) b.disabled = false;
@@ -1305,6 +1388,23 @@ function editor() {
     if (a && a !== saveB && a.isConnected && a.offsetParent && el.contains(a)) return a;
     saveB.scrollIntoView({ block: 'nearest' });
     return saveB;
+  }
+  // A GIF's own: its two files, by the GIF's name (js/gifpsi.js); its name, if any, its `name` line.
+  async function saveGif() {
+    const f = B.draft;
+    nameIn();
+    const src = ta.value;
+    let r;
+    await said(async () => {
+      await G.write(f.gif, src);
+      hist((m) => m.keep(hkey(f), { ...f, src }, 's'));
+      f.src = src;
+      f.base = sig(f);
+      stash();
+      r = { ...live };
+    });
+    if (!r) throw new Error('not saved');
+    return r;
   }
   async function saving1(how) {
     const f = B.draft, n0 = name.value, src0 = ta.value;
@@ -1383,6 +1483,12 @@ function editor() {
       // (One of yours: the name it was saved with, to tell a rename; a draft kept before there was one, its record's.)
       if (f.id != null) f.was ??= mine().find((x) => x.id === f.id)?.name ?? f.name;
       if (copyB) copyB.hidden = f.id == null;
+      // A GIF's own (js/gifpsi.js): over its GIF, in step; formulas.css hides what doesn't apply to one.
+      el.classList.toggle('gifmode', !!f.gif);
+      const bk = el.querySelector('#psi-back');
+      if (bk) bk.textContent = f.gif ? '‹ Back' : '‹ Formulas';
+      name.placeholder = f.gif ? 'Its name (optional)' : 'Untitled formula';
+      if (f.gif && G && U?.path !== f.gif) app.previewBytes(f.gif).then((b) => loadGif(G.title(f.gif), b, f.gif), (e) => toast(`Couldn’t read the GIF: ${e.message || e}`, 'bad'));
       name.value = f.name || '';
       ta.value = f.src;
       bad = null;
@@ -1392,6 +1498,8 @@ function editor() {
       if (!pv) { pv = view(canvas); pv.tick = tick; }
       pv.hold = pv.hi = null;
       compile();
+      frameStrip();
+      under.upd();
       tick();
       scrubbable();
       if (matchMedia('(pointer:fine)').matches) ta.focus({ preventScroll: true });
@@ -1435,6 +1543,9 @@ function go(f, at, sheet) {
 }
 function edit() {
   if (!P) return; // the module didn't load: the gallery says so; a link waits for a reload
+  const pg = app.psiGif;
+  app.psiGif = null;
+  if (pg) { gifEdit(pg); return; }
   B.draft ??= stored() || { name: '', src: STARTER };
   let later;
   // From Settings › Panel's Change…: that Formula (yours as saved), its settings open.
@@ -1463,6 +1574,28 @@ function edit() {
   scrollTo(0, 0);
   later?.();
   if (B.sheet) { B.sheet = 0; setTimeout(() => B.ed.settings(), 0); }
+}
+// A GIF's own Formula in the editor (`app.psiGif`, {path, fresh}: the
+// Library's Edit its Formula or Add a Formula › Write a new one, Formulas' On a
+// GIF): its text, or the starter with the GIF's length for a new one, as a
+// draft on that GIF. Save writes it to the GIF.
+async function gifEdit({ path, fresh }) {
+  G ??= await import('./gifpsi.js');
+  B.editing = true;
+  B.root.classList.add('psied');
+  B.pushed = true;
+  const t = G.title(path);
+  let src = fresh ? null : await G.read(path).catch(() => null);
+  if (src == null) {
+    if (U?.path !== path) await app.previewBytes(path).then((b) => loadGif(t, b, path), () => {});
+    src = G.starter(U?.path === path ? U.total : 1000);
+  }
+  const f = { name: G.nameIn(src), src, gif: path, hk: 'G' + path.toLowerCase() };
+  // (A new one is a draft not saved yet: Continue editing has it.)
+  f.base = src === G.cached(path) ? sig(f) : '';
+  const d = unsaved(), go = () => { B.draft = f; B.ed.open(f); scrollTo(0, 0); };
+  if (d && sig(d) !== sig(f) && d.gif !== path) ask(`Open “${t}”’s Formula? “${d.name || 'Untitled formula'}” isn’t saved yet and will be replaced.`, ['Open it', go], ['Keep mine', () => { B.ed.open(B.draft = d); }]);
+  else if (d?.gif === path) { B.draft = d; B.ed.open(d); } else go();
 }
 function close(nav) {
   B.ed.flush();
