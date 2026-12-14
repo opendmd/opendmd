@@ -1370,6 +1370,16 @@ fn grid(delay_ms: u8) -> u32 {
 /// can't start.
 pub const NO_CANVAS: &str = "the display is short of memory just now: try again in a moment";
 
+/// The heap a canvas for `prog` takes ([`canvas_for`]): none for one that
+/// doesn't draw, the ink plane for one that does, the paint plane too for
+/// one that paints.
+pub fn canvas_bytes(prog: &psi::Prog) -> usize {
+    if !prog.draws() {
+        return 0;
+    }
+    std::mem::size_of::<psi::Ink>() + if prog.paints() { std::mem::size_of::<psi::Plane>() } else { 0 }
+}
+
 /// A canvas for `prog` if it draws, with the planes it uses (taken from
 /// the heap only if it may fail: `None` for one that doesn't draw, `Err`
 /// when the heap hasn't them). `held`, the canvas on hand, is taken and
@@ -2445,16 +2455,12 @@ impl FormulaLook {
         + std::mem::size_of::<LookBuffers>();
 
     /// What [`take`](Self::take) asks for this formula: [`BUFFER_BYTES`]
-    /// and, when it draws, its canvas (4 KB).
+    /// and, when it draws, its canvas: the ink plane (4 KB), and the paint
+    /// plane (4 KB more) when it paints.
     ///
     /// [`BUFFER_BYTES`]: Self::BUFFER_BYTES
     pub fn buffer_bytes(&self) -> usize {
-        Self::BUFFER_BYTES
-            + if self.prog.draws() {
-                std::mem::size_of::<psi::Ink>()
-            } else {
-                0
-            }
+        Self::BUFFER_BYTES + canvas_bytes(&self.prog)
     }
 
     /// The look for a formula's `@formula?src=…` path (sliders and `fps=`
@@ -2593,10 +2599,7 @@ impl FormulaLook {
         self.ink_tried = None;
         if let Some(b) = self.held.as_mut() {
             b.ink = canvas_for(&self.prog, &mut b.ink).unwrap_or(None);
-            let ink = b
-                .ink
-                .as_ref()
-                .map_or(0, |_| std::mem::size_of::<psi::Ink>());
+            let ink = b.ink.as_ref().map_or(0, |_| canvas_bytes(&self.prog));
             LOOK_STATS[2].store((Self::BUFFER_BYTES + ink) as u32, Ordering::Relaxed);
         }
         self.set(&q, est, how);
@@ -6849,6 +6852,14 @@ mod tests {
         assert!(look.held.as_ref().unwrap().ink.is_none());
         look.retune(&super::path(&src, ""), Retune::Edit).unwrap();
         assert!(look.held.as_ref().unwrap().ink.is_some());
+        // One that paints counts its paint plane too (the take by need,
+        // `heap_hold`): what it holds is what it says.
+        let painter = as_look("draw { circfill(64, 16, 10, #f00) }\nrgb(ur, ug, ub)", "screen", 60);
+        let mut p = FormulaLook::from_path(&super::path(&painter, "")).unwrap();
+        let both = FormulaLook::BUFFER_BYTES + core::mem::size_of::<psi::Ink>() + core::mem::size_of::<psi::Plane>();
+        assert_eq!(p.buffer_bytes(), both);
+        assert!(p.take());
+        assert!(p.held.as_ref().unwrap().ink.as_ref().unwrap().1.is_some());
     }
 
     /// The built-in effects' rasteriser, from before they were Formulas
