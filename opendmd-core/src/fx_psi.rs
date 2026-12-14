@@ -2430,6 +2430,9 @@ pub struct FormulaLook {
     /// A GIF's own Formula ([`FormulaLook::for_gif`]): its clock is the
     /// GIF's, and the GIF's frame on screen (`None` until the first).
     gif: Option<Option<GifAt>>,
+    /// Streamed ([`set_stream`](Self::set_stream)): no picture of its own;
+    /// each pair of rows goes to the panel as it is drawn ([`PairOut`]).
+    stream: bool,
     /// The JIT's kernel for its pixel stage (the ESP32 with `psi-jit`).
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     jit: jit::Jit,
@@ -2490,10 +2493,36 @@ pub fn gif_clock(g: &GifFrame, at: Duration, now: Duration) -> (Duration, u64, u
 
 struct LookBuffers {
     scratch: Box<psi::Scratch<LANES>>,
-    out: Canvas,
+    /// Its picture; `None` streamed (the panel holds it).
+    out: Option<Canvas>,
+    /// Streamed: the pair of rows being drawn ([`psi::PAIR_BYTES`]).
+    pair: [u8; psi::PAIR_BYTES],
     /// The draw stage's canvas, while the look draws.
     ink: Option<Box<psi::Ink>>,
 }
+
+/// Where a look streamed to the panel ([`FormulaLook::set_stream`]) sends
+/// its rows: the panel's push, a pair at a time as they are drawn, paced
+/// to the scan as a blit is. The firmware's panel; a test's picture.
+pub trait PairOut {
+    /// A frame's rows start: `pairs` (bit `p`: pair `p`, rows `p` and
+    /// `p + 16`) will come, in order, each drawn in about `pair_us`.
+    fn begin(&mut self, pairs: u32, pair_us: u32);
+    /// Pair `p` drawn: `bytes` ([`psi::PAIR_BYTES`]) its top row then its
+    /// bottom row, each to be written if `top` / `bottom`. The µs it
+    /// waited for the scan (not the look's own time).
+    fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32;
+    /// The frame's last pair went.
+    fn end(&mut self);
+}
+
+/// A streamed look's call a pair, beyond its rows' share of the frame
+/// (µs, the pair's frame steps; [`PairOut::begin`]'s estimate).
+const PAIR_CALL_US: u32 = 40;
+
+/// A streamed look draws the rows changed under it a pair at a time for up
+/// to this many pairs; more, every row at once (one call).
+const STREAM_PAIRS_APART: u32 = 4;
 
 /// The formula drawn over the GIFs: its mean render (µs), its frame time
 /// (ms, 0: it has none of its own) and the heap it holds (B).
@@ -2516,6 +2545,9 @@ impl FormulaLook {
         + PIXELS * 3
         + std::mem::size_of::<LookBuffers>();
 
+    /// [`BUFFER_BYTES`](Self::BUFFER_BYTES) streamed: no picture of its own.
+    pub const STREAM_BYTES: usize = Self::BUFFER_BYTES - PIXELS * 3;
+
     /// What [`take`](Self::take) asks for this formula: [`BUFFER_BYTES`]
     /// and, when it draws, its canvas: the ink plane (4 KB), and the paint
     /// plane (4 KB more) when it paints too (one that only paints: one
@@ -2523,7 +2555,53 @@ impl FormulaLook {
     ///
     /// [`BUFFER_BYTES`]: Self::BUFFER_BYTES
     pub fn buffer_bytes(&self) -> usize {
-        Self::BUFFER_BYTES + canvas_bytes(&self.prog)
+        let base = if self.stream {
+            Self::STREAM_BYTES
+        } else {
+            Self::BUFFER_BYTES
+        };
+        base + canvas_bytes(&self.prog)
+    }
+
+    /// Stream it to the panel (`on`), or draw into a picture of its own:
+    /// streamed, it holds no picture (12 KB less: [`STREAM_BYTES`]) and
+    /// [`apply_to`](Self::apply_to) writes each pair of rows to the panel
+    /// as it is drawn ([`PairOut`]). The panel decides: not with the glow,
+    /// which fades towards a whole picture, nor double-buffered. Never a
+    /// `rate` formula (its slow layers' picture is a whole one). Held, it
+    /// changes at once: the picture let go, or taken (if the heap has it;
+    /// else the buffers go, `false`, `display` marked to be pushed again).
+    ///
+    /// [`STREAM_BYTES`]: Self::STREAM_BYTES
+    pub fn set_stream(&mut self, on: bool, display: &mut Canvas) -> bool {
+        let on = on && self.prog.rate().is_none();
+        if on == self.stream {
+            return true;
+        }
+        self.stream = on;
+        let Some(b) = self.held.as_mut() else {
+            return true;
+        };
+        if on {
+            b.out = None;
+        } else {
+            let mut px: Vec<Rgb> = Vec::new();
+            if px.try_reserve_exact(PIXELS).is_err() {
+                self.release(display);
+                return false;
+            }
+            px.resize(PIXELS, Rgb::BLACK);
+            b.out = Some(Canvas::from_parts(px, crate::canvas::DirtyMap::default()));
+        }
+        // (Every row drawn again, into the picture or to the panel.)
+        self.fresh = true;
+        LOOK_STATS[2].store(self.buffer_bytes() as u32, Ordering::Relaxed);
+        true
+    }
+
+    /// Whether it streams ([`set_stream`](Self::set_stream)).
+    pub fn streams(&self) -> bool {
+        self.stream
     }
 
     /// The look for a formula's `@formula?src=…` path (sliders and `fps=`
@@ -2555,6 +2633,7 @@ impl FormulaLook {
             vm_only: q.vm_only,
             key: jit_key(q.bytes()),
             gif: None,
+            stream: false,
             #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
             jit: jit::Jit::default(),
         };
@@ -2676,7 +2755,7 @@ impl FormulaLook {
     /// `None` when the panel shows the picture under it as it is.
     pub fn shown(&self) -> Option<&Canvas> {
         match &self.held {
-            Some(b) if !self.fresh => Some(&b.out),
+            Some(b) if !self.fresh => b.out.as_ref(),
             _ => None,
         }
     }
@@ -2712,7 +2791,8 @@ impl FormulaLook {
         if let Some(b) = self.held.as_mut() {
             b.ink = canvas_for(&self.prog, &mut b.ink).unwrap_or(None);
             let ink = b.ink.as_ref().map_or(0, |_| canvas_bytes(&self.prog));
-            LOOK_STATS[2].store((Self::BUFFER_BYTES + ink) as u32, Ordering::Relaxed);
+            let base = if b.out.is_some() { Self::BUFFER_BYTES } else { Self::STREAM_BYTES };
+            LOOK_STATS[2].store((base + ink) as u32, Ordering::Relaxed);
         }
         self.set(&q, est, how);
         Ok(())
@@ -2749,11 +2829,17 @@ impl FormulaLook {
         if self.held.is_some() {
             return true;
         }
-        let mut px: Vec<Rgb> = Vec::new();
-        if px.try_reserve_exact(PIXELS).is_err() {
-            return false;
-        }
-        px.resize(PIXELS, Rgb::BLACK);
+        // (Streamed: no picture of its own.)
+        let out = if self.stream {
+            None
+        } else {
+            let mut px: Vec<Rgb> = Vec::new();
+            if px.try_reserve_exact(PIXELS).is_err() {
+                return false;
+            }
+            px.resize(PIXELS, Rgb::BLACK);
+            Some(Canvas::from_parts(px, crate::canvas::DirtyMap::default()))
+        };
         let Ok(ink) = canvas_for(&self.prog, &mut None) else {
             return false;
         };
@@ -2779,7 +2865,8 @@ impl FormulaLook {
             }
             p.write(LookBuffers {
                 scratch,
-                out: Canvas::from_parts(px, crate::canvas::DirtyMap::default()),
+                out,
+                pair: [0; psi::PAIR_BYTES],
                 ink,
             });
             Box::from_raw(p)
@@ -2856,6 +2943,20 @@ impl FormulaLook {
         under: &'a mut Canvas,
         extra_us: u32,
     ) -> &'a mut Canvas {
+        self.apply_to(now, under, extra_us, None)
+    }
+
+    /// [`apply`](Self::apply), and streamed ([`set_stream`](Self::set_stream))
+    /// the rows drawn written to `panel` a pair at a time as they are
+    /// drawn: then `under` comes back, clean (the panel has what it needs).
+    /// Streamed without a `panel` it draws nothing.
+    pub fn apply_to<'a>(
+        &'a mut self,
+        now: Duration,
+        under: &'a mut Canvas,
+        extra_us: u32,
+        panel: Option<&mut dyn PairOut>,
+    ) -> &'a mut Canvas {
         let animated = self.is_animated();
         let grid = self.own_grid();
         // Only a formula that moves with `t` is governed.
@@ -2863,6 +2964,7 @@ impl FormulaLook {
         let Some(b) = self.held.as_mut() else {
             return under;
         };
+        let streamed = b.out.is_none();
         // No canvas yet (refused at a retune or a moment ago): asked again
         // once a second; when it comes, every row is drawn (the draw stage
         // runs only on a full render).
@@ -2888,8 +2990,11 @@ impl FormulaLook {
         } else {
             under.dirty().row_mask()
         };
+        if streamed && (rows == 0 || panel.is_none()) {
+            return under;
+        }
         if rows == 0 {
-            return &mut b.out;
+            return self.held.as_mut().and_then(|b| b.out.as_mut()).unwrap_or(under);
         }
         if own {
             let t0 = *self.t0.get_or_insert(now);
@@ -2953,7 +3058,13 @@ impl FormulaLook {
         }
         let clock = clock();
         let t_start = clock.map_or(0, |c| c());
-        let (bytes, dirty) = b.out.bytes_and_dirty_mut();
+        // The µs spent waiting for the scan while streamed (not its own).
+        let mut waited = 0u32;
+        if let (true, Some(o)) = (streamed, panel) {
+            waited = self.stream_rows(rows, under.as_bytes(), o, clock, t_start);
+        } else if let Some(b) = self.held.as_mut() {
+        let Some(out) = b.out.as_mut() else { unreachable!() };
+        let (bytes, dirty) = out.bytes_and_dirty_mut();
         let mut changed = [0u32; psi::H];
         // The kernel draws it when it is made, checked and (after the
         // trial, kernel and VM in turn, timed a row) the faster.
@@ -3027,12 +3138,13 @@ impl FormulaLook {
             // changed pixels, not their whole rows).
             mark_changed(dirty, &changed);
         }
+        }
         under.dirty_mut().clear();
         self.fresh = false;
         // Timed when it drew every row: a frame of its own steers the
         // governor (with the decoding next to it); any other only the mean.
         if let (Some(c), true) = (clock, rows == u32::MAX) {
-            let us = c().wrapping_sub(t_start).saturating_add(extra_us);
+            let us = c().wrapping_sub(t_start).saturating_sub(waited).saturating_add(extra_us);
             if governed && own && self.cold > 0 {
                 self.cold -= 1;
             } else if governed && own {
@@ -3054,7 +3166,121 @@ impl FormulaLook {
             };
             LOOK_STATS[1].store(ms, Ordering::Relaxed);
         }
-        &mut b.out
+        if streamed {
+            return under;
+        }
+        self.held.as_mut().and_then(|b| b.out.as_mut()).unwrap_or(under)
+    }
+
+    /// Streamed: the rows `rows` asks drawn into the pair's picture and
+    /// written to `panel` a pair at a time (every row, racing the pairs in
+    /// order: one call; some rows, a call a pair). The kernel draws when
+    /// it may, the VM otherwise, as [`apply`](Self::apply); a kernel not
+    /// yet checked is checked against the VM's [`psi::jit::CHECK_ROWS`],
+    /// kept as they go by. The µs waited for the scan.
+    #[allow(unused_variables)]
+    fn stream_rows(
+        &mut self,
+        rows: u32,
+        under: &[u8],
+        panel: &mut dyn PairOut,
+        clock: Option<fn() -> u32>,
+        t_start: u32,
+    ) -> u32 {
+        const HALF: usize = psi::H / 2;
+        let Some(b) = self.held.as_mut() else {
+            return 0;
+        };
+        let LookBuffers { scratch, pair, ink, .. } = &mut **b;
+        // Rows in more than a few pairs: every row in one call (the same
+        // inputs: the rows not asked come out as the panel has them), not
+        // a call a pair (each runs the frame's steps).
+        let pairs = (rows & 0xFFFF) | (rows >> HALF);
+        let rows = if pairs.count_ones() > STREAM_PAIRS_APART { u32::MAX } else { rows };
+        let pairs = (rows & 0xFFFF) | (rows >> HALF);
+        panel.begin(pairs, self.gov.avg_us() / HALF as u32 + PAIR_CALL_US);
+        let mut waited = 0u32;
+        let t = tables();
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        let trial = self.jit.trialing();
+        // (A kernel made at this frame is checked at the next.)
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        let unchecked = self.jit.unchecked();
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        let mut kernel = self.jit.kernel_for(1, &self.prog, self.vm_only, self.key, false);
+        #[cfg(not(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf")))]
+        let kernel: Option<()> = None;
+        let by_kernel = kernel.is_some();
+        // (The VM's check rows, for a kernel not yet checked: a frame of
+        // every row the VM drew.)
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        let mut kept: Vec<u8> = Vec::new();
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        let keep = !by_kernel
+            && rows == u32::MAX
+            && unchecked
+            && kept.try_reserve_exact(psi::jit::CHECK_ROWS.len() * psi::W * 3).is_ok();
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        if keep {
+            kept.resize(psi::jit::CHECK_ROWS.len() * psi::W * 3, 0);
+        }
+        #[allow(unused_mut)]
+        let mut drawn = false;
+        if rows == u32::MAX {
+            let mut tell = |q: usize, bytes: &[u8], _: u32, _: u32| {
+                if q == psi::BEAM_START || q & psi::BEAM_TOP != 0 {
+                    return;
+                }
+                #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+                if keep {
+                    let w = psi::W * 3;
+                    for (j, &r) in psi::jit::CHECK_ROWS.iter().enumerate() {
+                        if r % HALF == q {
+                            let at = (r / HALF) * w;
+                            kept[j * w..(j + 1) * w].copy_from_slice(&bytes[at..at + w]);
+                        }
+                    }
+                }
+                waited += panel.pair(q, bytes, true, true);
+            };
+            #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+            if let Some(k) = kernel.as_deref_mut() {
+                // (False: the inputs out of range, the VM drew it, told.)
+                drawn = k.render_beam(&self.prog, scratch, ink.as_deref_mut(), None, &self.inputs, &t, Some(under), pair, None, &mut tell);
+            }
+            if !by_kernel {
+                psi::render_rows_beam::<LANES>(&self.prog, scratch, ink.as_deref_mut(), None, &self.inputs, &t, Some(under), pair, None, &mut tell);
+            }
+        } else {
+            let mut r = pairs;
+            while r != 0 {
+                let q = r.trailing_zeros() as usize;
+                r &= r - 1;
+                let m = rows & ((1 << q) | (1 << (q + HALF)));
+                #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+                if let Some(k) = kernel.as_deref_mut() {
+                    drawn |= k.render(&self.prog, scratch, ink.as_deref_mut(), None, &self.inputs, &t, Some(under), m, pair, None);
+                }
+                if !by_kernel {
+                    psi::render_rows_ink::<LANES>(&self.prog, scratch, ink.as_deref_mut(), &self.inputs, &t, Some(under), m, pair);
+                }
+                waited += panel.pair(q, pair, m & (1 << q) != 0, m & (1 << (q + HALF)) != 0);
+            }
+        }
+        panel.end();
+        #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
+        {
+            if trial {
+                if let Some(c) = clock {
+                    let us = c().wrapping_sub(t_start).saturating_sub(waited);
+                    self.jit.timed(1, drawn, us / rows.count_ones().max(1), false, false);
+                }
+            } else if keep {
+                self.jit.check(1, &self.prog, scratch, ink.as_deref_mut(), &self.inputs, Some(under), &kept);
+            }
+        }
+        let _ = drawn;
+        waited
     }
 }
 
@@ -3873,6 +4099,11 @@ mod jit {
             }
         }
 
+        /// A kernel made and not yet checked against the VM's frame.
+        pub(super) fn unchecked(&self) -> bool {
+            self.kernel.is_some() && !self.checked
+        }
+
         /// Whether a frame now is one of the trial's (kernel against VM).
         pub(super) fn trialing(&self) -> bool {
             super::jit_allowed() && self.kernel.is_some() && self.checked && self.choice.trialing()
@@ -4263,8 +4494,9 @@ mod tests {
         let g = fx[k..].find(concat!("super::jit_refusal", "(vm_only)")).map(|x| x + k).expect("the gate in kernel_for");
         let e = fx.find(emit).unwrap();
         assert!(k < g && g < e, "the gate before the build");
-        assert_eq!(fx.matches(concat!(".kernel_", "for(")).count(), 2, "two callers");
-        assert_eq!(fx.matches(concat!(", self.vm_", "only, ")).count(), 2, "both pass vm_only");
+        // (The effect, the look into its picture, the look streamed.)
+        assert_eq!(fx.matches(concat!(".kernel_", "for(")).count(), 3, "three callers");
+        assert_eq!(fx.matches(concat!(", self.vm_", "only, ")).count(), 3, "each passes vm_only");
         for p in ["psi_probe.rs", "paint_probe.rs"] {
             let main = code(&root.join("../firmware/src/main.rs"));
             let module = p.trim_end_matches(".rs");
@@ -6638,6 +6870,99 @@ mod tests {
         assert_eq!(under.dirty().count(), 4096);
     }
 
+    /// A test's panel for a streamed look: the picture its pairs make,
+    /// and which rows came.
+    struct Panel {
+        px: Vec<u8>,
+        rows: u32,
+        frames: u32,
+    }
+
+    impl Panel {
+        fn new(under: &Canvas) -> Panel {
+            Panel { px: under.as_bytes().to_vec(), rows: 0, frames: 0 }
+        }
+    }
+
+    impl PairOut for Panel {
+        fn begin(&mut self, pairs: u32, _: u32) {
+            assert!(pairs != 0 && pairs >> 16 == 0);
+            self.rows = 0;
+        }
+        fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32 {
+            let w = psi::W * 3;
+            assert_eq!(bytes.len(), 2 * w);
+            for (y, on, at) in [(p, top, 0), (p + psi::H / 2, bottom, w)] {
+                if on {
+                    assert!(self.rows & (1 << y) == 0, "row {y} twice");
+                    self.rows |= 1 << y;
+                    self.px[y * w..(y + 1) * w].copy_from_slice(&bytes[at..at + w]);
+                }
+            }
+            7
+        }
+        fn end(&mut self) {
+            self.frames += 1;
+        }
+    }
+
+    /// Streamed, a look holds no picture (12 KB less) and its rows go to
+    /// the panel a pair at a time: the panel's picture is the one it drew
+    /// into its own, its own frames every row, the rows the picture under
+    /// it changed between them; the glow's way back (a picture of its own
+    /// again) at once, every row drawn.
+    #[test]
+    fn a_streamed_look_draws_the_same_picture_a_pair_at_a_time() {
+        const F: &str = "loop 2\ndraw { circfill(64, 16, 4 + t*3, #f80) }\nlayer add { gray(sin(t/2)*0.5 + 0.5, 0.3) }\n";
+        let mut look = FormulaLook::from_path(&super::path(F, "fps=25")).unwrap();
+        let mut under = picture();
+        assert_eq!(look.buffer_bytes(), FormulaLook::BUFFER_BYTES + canvas_bytes(look.program()));
+        assert!(look.set_stream(true, &mut under));
+        assert_eq!(look.buffer_bytes(), FormulaLook::STREAM_BYTES + canvas_bytes(look.program()));
+        assert_eq!(FormulaLook::BUFFER_BYTES - FormulaLook::STREAM_BYTES, 12_288);
+        assert!(look.take());
+        assert!(look.shown().is_none());
+        let mut panel = Panel::new(&under);
+        let ms = Duration::from_millis;
+        let back = look.apply_to(ms(1000), &mut under, 0, Some(&mut panel));
+        assert!(back.dirty().is_clean(), "the panel has it");
+        assert_eq!((panel.rows, panel.frames), (u32::MAX, 1));
+        assert!(panel.px == over(F, 0, &under), "its first frame");
+        // Between its frames: only the rows changed under it, the same `t`.
+        under.set(5, 20, Rgb::new(1, 2, 3));
+        look.apply_to(ms(1030), &mut under, 0, Some(&mut panel));
+        assert_eq!(panel.rows, 1 << 20);
+        assert!(panel.px == over(F, 0, &under));
+        // Nothing changed: nothing written.
+        look.apply_to(ms(1031), &mut under, 0, Some(&mut panel));
+        assert_eq!(panel.frames, 2);
+        // Changes in many pairs: every row in one call, the same picture.
+        for y in 0..10 {
+            under.set(9, y * 3, Rgb::new(y as u8, 9, 9));
+        }
+        look.apply_to(ms(1032), &mut under, 0, Some(&mut panel));
+        assert_eq!((panel.rows, panel.frames), (u32::MAX, 3));
+        assert!(panel.px == over(F, 0, &under));
+        // Its next frame: every row.
+        panel.frames = 2;
+        look.apply_to(ms(1041), &mut under, 0, Some(&mut panel));
+        assert_eq!((panel.rows, panel.frames), (u32::MAX, 3));
+        assert!(panel.px == over(F, 40, &under));
+        // Back to a picture of its own (the glow on): every row, into it.
+        assert!(look.set_stream(false, &mut under));
+        let want = over(F, 40, &under);
+        let out = look.apply_to(ms(1050), &mut under, 0, Some(&mut panel));
+        assert_eq!(out.dirty().count(), 4096);
+        assert!(out.as_bytes() == want.as_slice());
+        assert_eq!(panel.frames, 3, "nothing to the panel");
+        // And streamed again: the picture let go, every row to the panel.
+        assert!(look.set_stream(true, &mut under));
+        assert!(look.held.as_ref().unwrap().out.is_none());
+        look.apply_to(ms(1060), &mut under, 0, Some(&mut panel));
+        assert_eq!(panel.rows, u32::MAX);
+        assert!(panel.px == over(F, 40, &under));
+    }
+
     #[test]
     fn an_animated_look_has_frames_of_its_own_on_its_grid() {
         const F: &str = "loop 2\nlayer add { gray(sin(t/2)*0.5 + 0.5, 0.3) }\n";
@@ -6665,7 +6990,7 @@ mod tests {
         assert_eq!(look.due(), Some(ms(1120)));
         // Its loop: 2 s, then t starts again.
         look.apply(ms(3000), &mut under, 0);
-        assert!(look.held.as_ref().unwrap().out.as_bytes() == over(F, 0, &under).as_slice());
+        assert!(look.held.as_ref().unwrap().out.as_ref().unwrap().as_bytes() == over(F, 0, &under).as_slice());
         // A live edit: the buffers and the clock stay, drawn at once.
         look.retune(
             &super::path("loop 2\nlayer multiply { gray(1 - t/4) }", "fps=25"),
