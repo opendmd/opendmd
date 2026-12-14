@@ -670,7 +670,8 @@ the GIF comes on, its Formula is drawn over it, in step with it: `t` and
 screen and `gif.loop` the loops since it came on (`docs/psi-spec.md`). It
 takes the place of the `look_formula` look while that GIF plays; the look
 is back with the next file (`formula_look.source` says which is drawn). The
-editor's Formula over the GIF (`over_gif`) goes over both. It gives way to
+editor's Formula over the GIF (`over_gif`) takes the place of both while
+it is shown. It gives way to
 the network as a look does
 ([A look makes room for the network](firmware.md#a-look-makes-room-for-the-network)).
 A GIF moved or deleted through `/api/files` takes its Formula's files with

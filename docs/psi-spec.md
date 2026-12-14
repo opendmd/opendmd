@@ -443,7 +443,7 @@ about "For a GIF whose hammer lands on frame 0: a fan of sparks each time, a new
 loop 3600
 draw {
   for k < 10 {
-    s = gif.t -- seconds since the blow
+    s = min(gif.t, 0.4) -- seconds since the blow
     if s < 0.4 {
       vx = (hash(k, gif.loop) - 0.6) * 60
       vy = -20 - hash(k + 9, gif.loop)*30
@@ -459,9 +459,18 @@ the GIF `/gifs/Originals/Blacksmith.gif` has
 `/formulas/gifs/Originals/Blacksmith.psi` (and its compiled `.psb`). The
 panel draws it over that GIF whenever the GIF plays, in place of the look
 until the next file. Like a look it must read the picture under it. `psi
-check F.psi --over G.gif` draws it over the GIF's own frames. The `gif.`
-names need an OpenDMD newer than 1.1.0; an older panel says the name is
-unknown.
+check F.psi --over G.gif` draws it over the GIF's own frames.
+
+The `gif.` names need an OpenDMD newer than 1.1.0. An older panel can't
+play a Formula that reads them: its editor says the name is unknown, and
+its player refuses the compiled `.psb` as damaged. So a Formula for the
+gallery must not use them until the gallery can say which panels it is
+for.
+
+At each start the panel finds these Formulas by listing `/formulas/gifs/`
+and the folders in it: up to 64 folders, 4 deep, skipping any folder
+whose name starts with a dot. It keeps up to 256 of them; a GIF past that
+plays plain.
 
 ### A slow background with `rate`
 

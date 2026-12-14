@@ -33,7 +33,8 @@ formulas/gifs/Originals/Blacksmith.psb
 ```
 
 The GIF's bytes are never touched. At each start the display lists
-`/formulas/gifs/` once (a listing a folder) and keeps the GIFs that have one
+`/formulas/gifs/` once (a listing a folder: up to 64 folders, 4 deep, none
+whose name starts with a dot) and keeps the GIFs that have one
 in memory, 8 bytes each, 256 at most; a GIF starting asks that list, never
 the card.
 
