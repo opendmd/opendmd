@@ -4213,3 +4213,43 @@ fn a_guard_stops_a_compile_as_short_of_memory() {
     assert_eq!(e.unwrap_err().msg, crate::NO_MEMORY);
     assert!(crate::build("gray(x)").is_ok());
 }
+
+// --- a GIF's own Formula: `gif.frame`, `gif.t`, `gif.loop` -------------------------
+
+/// Alone (no GIF under it: a look, a preview) `gif.frame` and `gif.loop`
+/// read 0 and `gif.t` reads `t`; over its GIF they read the GIF's frame,
+/// position and loops, `since(gif.frame)` the time the frame has been up
+/// and `was(gif.frame)` the frame before. Each moves with time (bit 3).
+#[test]
+fn gif_keys_read_t_alone_and_the_gif_over_it() {
+    let p = compile("loop 2\ngray(gif.t/2 * x + gif.frame/16 * y)").unwrap();
+    assert_eq!(p.inputs() & 0x88, 0x88, "the gif keys move with time");
+    assert_eq!(compile("gray(gif.loop/4)").unwrap().inputs() & 0x88, 0x88);
+    let mut i = Inputs::default();
+    i.set_ms(&p, 500);
+    // Alone: gif.t is t (0.5 s), gif.frame 0.
+    assert_eq!(
+        frame_of(&p, &i),
+        frame_of(&compile("gray(0.25 * x)").unwrap(), &Inputs::default())
+    );
+    // Over its GIF: frame 4, 1 s into the loop.
+    i.world.set_gif(4, q(1.0), 2, q(0.02), 3);
+    assert_eq!(
+        frame_of(&p, &i),
+        frame_of(&compile("gray(0.5 * x + 0.25 * y)").unwrap(), &Inputs::default())
+    );
+    let f = world::input_byte(world::id::GIF_FRAME, world::VALUE);
+    assert_eq!(i.world.read(world::input_byte(world::id::GIF_FRAME, world::WAS)), q(3.0));
+    assert_eq!(i.world.read(world::input_byte(world::id::GIF_FRAME, world::SINCE)), q(0.02));
+    assert_eq!(i.world.read(world::input_byte(world::id::GIF_LOOP, world::VALUE)), q(2.0));
+    assert_eq!(i.world.read(f), q(4.0));
+    // Held to their ranges.
+    i.world.set_gif(1 << 20, q(1.0), u32::MAX, 0, 0);
+    assert_eq!(i.world.read(f), world::MAX_GIF_FRAME << 16);
+    assert_eq!(
+        i.world.read(world::input_byte(world::id::GIF_LOOP, world::VALUE)),
+        world::MAX_GIF_LOOP << 16
+    );
+    // `gif` alone is no name (the group).
+    assert!(compile("gif = 1\ngray(gif)").unwrap_err().msg.contains("is the built-in inputs' name"));
+}

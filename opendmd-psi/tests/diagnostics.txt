@@ -1030,7 +1030,7 @@ gray(sun.height)
 === E976
 v = 0.5
 gray(since(v))
---- 2:12 `since(…)` takes a built-in input's name, as in `since(replay.game)`: daylight, sun.alt, moon.phase, season, yearday, night, bright, replay.playing, replay.platform, replay.game
+--- 2:12 `since(…)` takes a built-in input's name, as in `since(replay.game)`: daylight, sun.alt, moon.phase, season, yearday, night, bright, replay.playing, replay.platform, replay.game, gif.frame, gif.t, gif.loop
 
 === E977
 gray((daylight + sun.alt + moon.phase + season + yearday + night + bright + replay.playing + replay.platform + replay.game + since(daylight) + since(sun.alt) + since(moon.phase) + since(season) + since(yearday) + since(night) + since(bright) + since(replay.playing) + since(replay.platform) + since(replay.game) + was(daylight) + was(sun.alt) + was(moon.phase) + was(season) + was(yearday)) * x)

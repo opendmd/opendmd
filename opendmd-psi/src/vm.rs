@@ -90,7 +90,7 @@ pub(crate) fn frame_inputs(prog: &Prog, sc: &mut Sc, inputs: &Inputs) {
         sc[S_SEED as usize] = inputs.seed;
     }
     for (slot, byte) in prog.ins.iter() {
-        sc[slot as usize] = inputs.world.read(byte);
+        sc[slot as usize] = inputs.world.read_at(byte, inputs.t);
     }
 }
 

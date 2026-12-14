@@ -248,7 +248,7 @@ pub(crate) fn render_scratch<const N: usize>(
 /// slow layers' picture is drawn again when one moves).
 fn world_key(prog: &Prog, inputs: &Inputs) -> i32 {
     prog.ins.iter().fold(0x811c_9dc5u32, |h, (_, b)| {
-        (h ^ inputs.world.read(b) as u32).wrapping_mul(0x0100_0193)
+        (h ^ inputs.world.read_at(b, inputs.t) as u32).wrapping_mul(0x0100_0193)
     }) as i32
 }
 

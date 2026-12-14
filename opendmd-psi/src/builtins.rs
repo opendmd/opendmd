@@ -261,6 +261,7 @@ pub mod cheat {
         ("moon.phase, season, yearday", "the moon (0 new, 0.5 full), the time of year (0 midwinter, 0.5 midsummer) and the day of the year (0 on 1 January)", ""),
         ("night, bright", "1 while night mode dims the panel; the panel's brightness, 0 to 1", ""),
         ("replay.playing, replay.platform, replay.game", "RePlayOS: 1 while a game plays; its platform as a number (0 none); a number 0 to 1 for the game, the same each time it plays", ""),
+        ("gif.frame, gif.t, gif.loop", "a GIF's own Formula: the GIF's frame on screen (from 0 each loop), seconds into its loop, and its loops so far. Elsewhere 0, t and 0", ""),
     ];
 
     pub const FUNCS: &[Row] = &[

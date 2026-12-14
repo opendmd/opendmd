@@ -35,6 +35,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("moon.phase, season, yearday", "hsv(season + 0.3, 0.6, (abs(px - 64) < 6) * (abs(py - 16) < 6) * step(x, moon.phase + 0.4))"),
     ("night, bright", "gray(mix(1, 0.3, night) * y)"),
     ("replay.playing, replay.platform, replay.game", "hsv(replay.game + x*0.2, replay.playing, 0.3 + 0.7*y)"),
+    ("gif.frame, gif.t, gif.loop", "loop 1.28; k = max(0, 1 - since(gif.frame)*4); rgb(ur + k*(gif.frame == 4), ug, ub)"),
     // Functions and statements
     ("sin(v) cos(v)", "loop 4; gray(abs(y - 0.5 - 0.4*sin(x*2 + t/4)) < 0.06)"),
     ("tri(v) saw(v) sqr(v)", "loop 4; k = floor(y*3); v = pick(k, tri(x*2 - t/4), saw(x*2 - t/4), sqr(x*2 - t/4)); hsv(k/3, 1, 0.5 + v/2)"),

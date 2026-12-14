@@ -31,6 +31,10 @@ what you need for most formulas. Check with `psi check FILE`.
   `replay.platform`, `replay.game` (0..1 per game). `since(k)`: seconds
   since `k` changed (held at 32766; 32767 never); `was(k)`: its value before. Previews use
   the defaults.
+- A GIF's own Formula (`/formulas/gifs/<folder>/<name>.psi`, drawn over
+  that GIF): `gif.frame` (the frame on screen, from 0 each loop), `gif.t`
+  (seconds into the GIF's loop), `gif.loop` (loops so far); `t` counts from
+  the GIF's frame 0. Elsewhere they read 0, `t` and 0.
 - Colour line, one of: `rgb(r, g, b)` (0..1 each), `hsv(h, s, v)` (h in
   turns), `gray(v)`, `pal(P, v)` (palettes `fire ice ocean chrono amber
   rainbow gray`), `cycle(P, v, speed)`, a colour expression with `#rrggbb`

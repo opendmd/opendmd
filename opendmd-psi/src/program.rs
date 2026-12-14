@@ -1298,8 +1298,8 @@ impl Prog {
     /// (the web app's editor shows a slider for each), bit 3 `t`, bit 4
     /// the wall clock (`hour`, `minute` or `second`), bit 5 the picture
     /// under the formula ([`Program::over`]), bit 6 `seed`, bit 7 a
-    /// built-in input (`crate::world`; a `since` also counts as `t`, bit 3:
-    /// it moves with time).
+    /// built-in input (`crate::world`; a `since` and the `gif.` keys also
+    /// count as `t`, bit 3: they move with time).
     pub fn inputs(&self) -> u8 {
         let mut m = if self.over() { 32 } else { 0 };
         if self.uses & SEEDED != 0 {
@@ -1308,7 +1308,8 @@ impl Prog {
         if self.ins.n != 0 {
             m |= 128;
         }
-        if self.ins.iter().any(|(_, b)| b >> 6 == crate::world::SINCE) {
+        // (A `since`, and the GIF's own keys: they move with time.)
+        if self.ins.iter().any(|(_, b)| b >> 6 == crate::world::SINCE || crate::world::is_gif_key(b & 63)) {
             m |= 8;
         }
         for op in &self.ops[..self.len()] {

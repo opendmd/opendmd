@@ -380,7 +380,7 @@ gray(T[0] * k)
 
 `loop`, `layer`, `use`, `draw`, `for`, `table` and `fn` start lines of their own, so they can't be names. `part` is reserved as well, although Psi has no parts (E750). The name of a built-in value or function can be used for a value of your own.
 
-Pick another name: `loop`, `layer`, `part`, `use`, `draw`, `for`, `table` and `fn` are the language's own words (any built-in value's name may be yours, and a built-in function's as a value; not a palette's or `sun`, `moon` or `replay`).
+Pick another name: `loop`, `layer`, `part`, `use`, `draw`, `for`, `table` and `fn` are the language's own words (any built-in value's name may be yours, and a built-in function's as a value; not a palette's or `sun`, `moon`, `replay` or `gif`).
 
 Before:
 
@@ -494,7 +494,7 @@ Name the function something else, as `fn wave(a) = …`. (A value may take a bui
 
 > `…` is the built-in inputs' name (…); pick another name
 
-Pick another name: `sun`, `moon` and `replay` are the start of the built-in inputs `sun.alt`, `moon.phase`, `replay.game` and the rest.
+Pick another name: `sun`, `moon`, `replay` and `gif` are the start of the built-in inputs `sun.alt`, `moon.phase`, `replay.game`, `gif.frame` and the rest.
 
 <h3 id="E217">E217 · <code>since(…)</code> or <code>was(…)</code> of the formula's own value</h3>
 

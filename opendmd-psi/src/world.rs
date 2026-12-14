@@ -42,6 +42,9 @@ pub mod id {
     pub const REPLAY_PLAYING: u8 = 8;
     pub const REPLAY_PLATFORM: u8 = 9;
     pub const REPLAY_GAME: u8 = 10;
+    pub const GIF_FRAME: u8 = 11;
+    pub const GIF_T: u8 = 12;
+    pub const GIF_LOOP: u8 = 13;
 }
 
 /// Room for this many keys (numbers 1 to `MAX_KEYS − 1`; 0 is none): the
@@ -70,8 +73,15 @@ pub const fn input_byte(id: u8, what: u8) -> u8 {
 /// platform list's places, 1 up; 0 none).
 pub const MAX_PLATFORM: i32 = 127;
 
+/// The most `gif.frame` reads: frames of a GIF's loop, counted from 0.
+pub const MAX_GIF_FRAME: i32 = 4095;
+/// The most `gif.t` reads: seconds into a GIF's loop.
+pub const MAX_GIF_T: i32 = 3600;
+/// The most `gif.loop` reads.
+pub const MAX_GIF_LOOP: i32 = 32767;
+
 /// The built-in keys.
-pub const KEYS: [Key; 10] = [
+pub const KEYS: [Key; 13] = [
     Key {
         id: id::DAYLIGHT,
         name: "daylight",
@@ -152,12 +162,39 @@ pub const KEYS: [Key; 10] = [
         default: 0,
         whole: false,
     },
+    // A GIF's own Formula reads the GIF under it (the player writes these
+    // for that Formula only; anywhere else they read their defaults, and
+    // `gif.t` reads `t`: [`World::gif`]).
+    Key {
+        id: id::GIF_FRAME,
+        name: "gif.frame",
+        lo: 0,
+        hi: MAX_GIF_FRAME << 16,
+        default: 0,
+        whole: true,
+    },
+    Key {
+        id: id::GIF_T,
+        name: "gif.t",
+        lo: 0,
+        hi: MAX_GIF_T << 16,
+        default: 0,
+        whole: false,
+    },
+    Key {
+        id: id::GIF_LOOP,
+        name: "gif.loop",
+        lo: 0,
+        hi: MAX_GIF_LOOP << 16,
+        default: 0,
+        whole: true,
+    },
 ];
 
 /// What each of [`KEYS`] means, in its order (the compiler's and the
 /// tools': the player carries none of it).
 #[cfg(feature = "compiler")]
-pub const ABOUT: [&str; 10] = [
+pub const ABOUT: [&str; 13] = [
     "how light it is outside, 0 at night to 1 by day (civil twilight between, the sun 6° under the horizon to 6° over); 1 without a location",
     "the sun's height in turns: 0 on the horizon, 0.25 straight up, below 0 at night; 0.1 without a location",
     "the moon's phase in turns: 0 new, 0.5 full; 0.5 before the clock is set",
@@ -168,6 +205,9 @@ pub const ABOUT: [&str; 10] = [
     "1 while RePlayOS plays a game, else 0 (and 0 when it isn't followed)",
     "the playing game's platform as a number (its place in the panel's platform list, from 1); 0 when none",
     "a number for the playing game, 0 to 1: different for each game, the same each time it plays (a hue, a seed); 0 when none",
+    "for a GIF's own Formula, the GIF's frame on screen, counting from 0 in each loop; 0 anywhere else",
+    "for a GIF's own Formula, seconds into the GIF's loop, moving between its frames; anywhere else the same as t",
+    "for a GIF's own Formula, how many times the GIF has looped since it came on; 0 anywhere else",
 ];
 
 /// What key `id` means ("" for none).
@@ -184,6 +224,12 @@ pub fn key(name: &str) -> Option<&'static Key> {
 /// The key numbered `id`.
 pub fn key_by_id(id: u8) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.id == id)
+}
+
+/// Whether key `id` is one of a GIF's own (`gif.frame`, `gif.t`,
+/// `gif.loop`): it moves with the GIF, as `t` does.
+pub const fn is_gif_key(id: u8) -> bool {
+    matches!(id, id::GIF_FRAME | id::GIF_T | id::GIF_LOOP)
 }
 
 /// Whether `name` is a group of dotted keys (`sun`, `moon`, `replay`).
@@ -210,6 +256,10 @@ pub struct World {
     pub value: [i32; MAX_KEYS],
     pub was: [i32; MAX_KEYS],
     pub since: [i32; MAX_KEYS],
+    /// A GIF is under the Formula (its own Formula): the `gif.` keys are
+    /// the GIF's. False, `gif.t` reads `t` (a Formula alone, a look, a
+    /// preview: it plays as it would over a GIF that starts with it).
+    pub gif: bool,
 }
 
 impl Default for World {
@@ -218,6 +268,7 @@ impl Default for World {
             value: [0; MAX_KEYS],
             was: [0; MAX_KEYS],
             since: [SINCE_NEVER; MAX_KEYS],
+            gif: false,
         };
         for k in &KEYS {
             w.value[k.id as usize] = k.default;
@@ -243,6 +294,39 @@ impl World {
         };
         let (lo, hi) = range(id, what);
         v.clamp(lo, hi)
+    }
+
+    /// The read of input byte `byte` in a frame whose `t` is `t`: `gif.t`
+    /// reads `t` (held to its range) when no GIF is under the Formula
+    /// ([`gif`](Self::gif)); anything else as [`read`](Self::read).
+    #[inline]
+    pub fn read_at(&self, byte: u8, t: i32) -> i32 {
+        if byte == input_byte(id::GIF_T, VALUE) && !self.gif {
+            return t.clamp(0, MAX_GIF_T << 16);
+        }
+        self.read(byte)
+    }
+
+    /// The GIF under a GIF's own Formula, for a frame: the frame on screen
+    /// (from 0 in each loop), the seconds into its loop and the loops
+    /// since it came on (Q16.16 seconds for `t`); `since(gif.frame)` is
+    /// the time the frame has been up (`into`, Q16.16 s) and
+    /// `was(gif.frame)` the frame before it.
+    pub fn set_gif(&mut self, frame: u32, t: i32, loops: u32, into: i32, was_frame: u32) {
+        let q = |v: u32, max: i32| (v.min(max as u32) as i32) << 16;
+        self.gif = true;
+        let f = id::GIF_FRAME as usize;
+        self.value[f] = q(frame, MAX_GIF_FRAME);
+        self.was[f] = q(was_frame, MAX_GIF_FRAME);
+        self.since[f] = into.max(0);
+        let g = id::GIF_T as usize;
+        self.value[g] = t;
+        self.was[g] = t;
+        self.since[g] = into.max(0);
+        let l = id::GIF_LOOP as usize;
+        self.value[l] = q(loops, MAX_GIF_LOOP);
+        self.was[l] = q(loops.saturating_sub(1), MAX_GIF_LOOP);
+        self.since[l] = if loops == 0 { SINCE_NEVER } else { t.max(0) };
     }
 
     /// Set key `id` to `v` at once as a live change (the preview's "make it

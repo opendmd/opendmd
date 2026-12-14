@@ -234,7 +234,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         code: 204,
         title: "a word of the language as a name",
         sentence: "`…` is a word of the language; pick another name",
-        fix: "Pick another name: `loop`, `layer`, `part`, `use`, `draw`, `for`, `table` and `fn` are the language's own words (any built-in value's name may be yours, and a built-in function's as a value; not a palette's or `sun`, `moon` or `replay`).",
+        fix: "Pick another name: `loop`, `layer`, `part`, `use`, `draw`, `for`, `table` and `fn` are the language's own words (any built-in value's name may be yours, and a built-in function's as a value; not a palette's or `sun`, `moon`, `replay` or `gif`).",
         matches: &["is a word of the language; pick another name"],
     },
     ErrorDoc {
@@ -318,7 +318,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         code: 216,
         title: "a name that is the dotted inputs' group",
         sentence: "`…` is the built-in inputs' name (…); pick another name",
-        fix: "Pick another name: `sun`, `moon` and `replay` are the start of the built-in inputs `sun.alt`, `moon.phase`, `replay.game` and the rest.",
+        fix: "Pick another name: `sun`, `moon`, `replay` and `gif` are the start of the built-in inputs `sun.alt`, `moon.phase`, `replay.game`, `gif.frame` and the rest.",
         matches: &["is the built-in inputs' name ("],
     },
     ErrorDoc {

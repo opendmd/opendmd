@@ -21,7 +21,7 @@ On the site, the search box filters the built-ins (press `/`), and
 | --- | --- |
 | values | `x`, `y`, `px`, `py`, `i`, `t`, `hour`, `minute`, `second`, `a`, `b`, `c`, `ur`, `ug`, `ub`, `ul`, `ink`, `seed`, `phase` |
 | values about the middle | `cx`, `cy`, `r`, `angle` |
-| built-in inputs (values from the panel) | `daylight`, `sun.alt`, `moon.phase`, `season`, `yearday`, `night`, `bright`, `replay.playing`, `replay.platform`, `replay.game` |
+| built-in inputs (values from the panel) | `daylight`, `sun.alt`, `moon.phase`, `season`, `yearday`, `night`, `bright`, `replay.playing`, `replay.platform`, `replay.game`, `gif.frame`, `gif.t`, `gif.loop` |
 | their events | `since(KEY)`, `was(KEY)` |
 | constants | `w`, `h` |
 | functions (how many values) | `sin` (1), `cos` (1), `tri` (1), `saw` (1), `sqr` (1), `abs` (1), `floor` (1), `frac` (1), `fract` (1), `sqrt` (1), `min` (2), `max` (2), `step` (2), `hash` (2), `len` (2), `atan2` (2), `clamp` (3), `mix` (3), `smoothstep` (3), `noise` (3), `select` (3), `bit` (2), `digit(…)` (3 values and a font), `glyph(…)` (3 values and a font), `pick(k, a, b, …)` |
@@ -76,6 +76,7 @@ the editor.
 | `moon.phase, season, yearday` | the moon (0 new, 0.5 full), the time of year (0 midwinter, 0.5 midsummer) and the day of the year (0 on 1 January) | <code class="psi-ex">hsv(season + 0.3, 0.6, (abs(px - 64) &lt; 6) &#42; (abs(py - 16) &lt; 6) &#42; step(x, moon.phase + 0.4))</code> |
 | `night, bright` | 1 while night mode dims the panel; the panel's brightness, 0 to 1 | <code class="psi-ex">gray(mix(1, 0.3, night) &#42; y)</code> |
 | `replay.playing, replay.platform, replay.game` | RePlayOS: 1 while a game plays; its platform as a number (0 none); a number 0 to 1 for the game, the same each time it plays | <code class="psi-ex">hsv(replay.game + x&#42;0.2, replay.playing, 0.3 + 0.7&#42;y)</code> |
+| `gif.frame, gif.t, gif.loop` | a GIF's own Formula: the GIF's frame on screen (from 0 each loop), seconds into its loop, and its loops so far. Elsewhere 0, t and 0 | <code class="psi-ex">loop 1.28; k = max(0, 1 - since(gif.frame)&#42;4); rgb(ur + k&#42;(gif.frame == 4), ug, ub)</code> |
 
 #### Functions and statements
 

@@ -198,13 +198,26 @@ off, and always in previews and the gallery) each reads its default:
 | `replay.playing` | 0 or 1 | 0 | RePlayOS plays a game |
 | `replay.platform` | 0..127 whole | 0 | the platform's place in the panel's platform list, from 1 |
 | `replay.game` | 0..1 | 0 | a hash of the game's name: the same each time it plays |
+| `gif.frame` | 0..4095 whole | 0 | a GIF's own Formula: the GIF's frame on screen, from 0 in each loop |
+| `gif.t` | 0..3600 s | `t` | a GIF's own Formula: seconds into the GIF's loop, moving between frames |
+| `gif.loop` | 0..32767 whole | 0 | a GIF's own Formula: the loops the GIF has played since it came on |
+
+The `gif.` keys are written only for **a GIF's own Formula** (the file
+`/formulas/gifs/<the GIF's folder>/<name>.psi` beside a GIF, drawn over
+that GIF whenever it plays). Then `t` is the GIF's position too: 0 when
+frame 0 first goes up, counted in the GIF's own time, wrapped at the
+Formula's `loop`. Write `loop` as the GIF's length (16 frames of 80 ms:
+`loop 1.28`) and `t` and `gif.t` are the same value. `since(gif.frame)` is
+the seconds the frame on screen has been up; `was(gif.frame)` the frame
+before. Anywhere else (a look, alone, a preview) `gif.frame` and
+`gif.loop` read 0 and `gif.t` reads `t`.
 
 `since(KEY)` is the seconds since `KEY` last changed (0..32766, held
 there after about 9 hours; 32767 only when it never has); `was(KEY)` is its value before that change (its default when
 it never changed). Both are frame values. `KEY` is written as above, dotted
 names whole. A name like `daylight` may be set as your own (then it is
 yours, and `since(daylight)` is refused: name yours something else); a
-dotted one can't, nor `sun`, `moon` or `replay` alone. A formula reads 24 of these at most (each
+dotted one can't, nor `sun`, `moon`, `replay` or `gif` alone. A formula reads 24 of these at most (each
 `since` and `was` one more). "The panel knows the sun" is `since(sun.alt) <
 32767` (the device moves `sun.alt` every minute or so once it has a
 location): a formula can follow the real sun when it can and its own cycle
@@ -216,7 +229,7 @@ are 0. **Any built-in value or function name may be set as your own value**
 (`b = 0.5`, `r = 3`, `len = 2`): from then on the name is yours (a call,
 `len(…)`, is still the function; so are `since(…)`, `was(…)`, `under(…)`
 and `ink(n)`). Only the words of the language (`loop layer part use draw
-for table fn`), palette names and `sun moon replay` can't be names, and a
+for table fn`), palette names and `sun moon replay gif` can't be names, and a
 `fn` can't take a built-in function's name (`fn sin` is E215).
 
 ### What a formula says it is: the declarations
