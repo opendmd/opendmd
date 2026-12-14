@@ -281,8 +281,9 @@ pub fn status_json() -> String {
         let (known, full) = crate::gif_formulas::counts();
         let g = GIF_LAST.lock().map(|g| g.unwrap_or_default()).unwrap_or_default();
         format!(
-            r#","gifs":{{"known":{known},"full":{full},"sources":{},"prepared":{},"failed":{},"unprepared":{}}}"#,
+            r#","gifs":{{"known":{known},"full":{full},"sources":{},"current":{},"prepared":{},"failed":{},"unprepared":{}}}"#,
             g.sources,
+            g.current,
             g.prepared,
             g.failed,
             g.short + g.queued + g.write_failed

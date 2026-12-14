@@ -1858,9 +1858,9 @@ def gif_formula(path: str):
 
 def gif_formula_counts(ctx) -> dict:
     """`card_formulas.gifs`: GIFs' own Formulas under /formulas/gifs (card_formulas.rs
-    gif_pass; a mock never compiles: a .psi with this ABI's .psb is prepared, an empty
+    gif_pass; a mock never compiles: a .psi with this ABI's .psb is current, an empty
     .psb failed, anything else unprepared)."""
-    c = {"known": 0, "full": False, "sources": 0, "prepared": 0, "failed": 0, "unprepared": 0}
+    c = {"known": 0, "full": False, "sources": 0, "current": 0, "prepared": 0, "failed": 0, "unprepared": 0}
     todo = ["formulas/gifs"]
     while todo:
         d = todo.pop()
@@ -1878,7 +1878,7 @@ def gif_formula_counts(ctx) -> dict:
             if p and p.stat().st_size == 0:
                 c["failed"] += 1
             elif head[:3] == b"PSB" and len(head) == 4 and head[3] == PSI_ABI:
-                c["prepared"] += 1
+                c["current"] += 1
             else:
                 c["unprepared"] += 1
     return c
