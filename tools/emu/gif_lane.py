@@ -108,10 +108,12 @@ def run(a, sim, rom, fail_rx) -> int:
 
         # reboot
         m = emu.mark()
+        emu.resets_allowed += 1
         _, r = api.json("POST", "/api/reboot")
         if r.get("rebooting") is not True:
             raise LaneFail(f"POST /api/reboot answered {r}")
         emu.wait_for(CONNECTED, 600, m, what="WiFi connected after the reboot")
+        api.wait_up(300)
         walk = emu.find(WALK, m)
         g = lambda s: ((s.get("card_formulas") or {}).get("gifs") or {})
         st = wait_status(lambda s: g(s).get("sources") == 1, 300, "card_formulas.gifs.sources 1 after the reboot")
