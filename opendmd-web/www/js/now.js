@@ -196,7 +196,8 @@ function mountDevice(el) {
   async function gifFx(s) {
     const p = s?.now_playing?.path || '', fl = s?.formula_look, own = fl?.source === 'gif' && /^\/gifs\//i.test(p);
     fxLine.hidden = !own || fl.held !== 0;
-    if (!own) { unfx?.(); unfx = null; fxAt = ''; return; }
+    // (Held back: the panel shows the GIF alone, and so does this.)
+    if (!own || fl.held === 0) { unfx?.(); unfx = null; fxAt = ''; return; }
     const k = `${p} ${fgen}`, g = fgen;
     if (!mirror() || fxAt === k || preview.path !== p || !gifBytes) return;
     fxAt = k;
@@ -205,6 +206,8 @@ function mountDevice(el) {
       if (g === fgen && preview.path === p) unfx = stop; else stop?.();
     } catch { if (g === fgen) fxAt = ''; }
   }
+  // (One saved, changed or removed: drawn again as it is now.)
+  on('gifpsi', () => { if (!unfx) return; unfx(); unfx = null; fxAt = ''; gifFx(app.status); });
   el.append(
     banner,
     h('div.card', canvas, cap, fxLine, sdLine,
@@ -314,6 +317,9 @@ function mountDevice(el) {
     }
     try {
       gifBytes = null;
+      unfx?.();
+      unfx = null;
+      fxAt = '';
       if (await preview.show(path, async (p) => (gifBytes = await app.previewBytes(p)))) { cap.textContent = ''; sync(); soonPoll(); gifFx(app.status); }
     } catch (e) { if (!again(e) && alive()) cap.textContent = NO_GIF; }
   }
