@@ -301,15 +301,16 @@ pub fn run(args: Vec<String>) -> i32 {
             prog.panel_limit_us(false) / 1000
         );
     }
-    // Over a GIF the panel also decodes the GIF's frame and puts the look's
-    // picture up beside it: two looks measured about 4 ms a frame more than
-    // this estimate (4.6 → 8.6 and 3.0 → 7.1 ms). A provisional figure
-    // until the board calibrates it.
+    // Over its GIF the panel draws the Formula over the GIF's picture,
+    // copied into the look's own, with the GIF's values: measured on a
+    // board, Forge sparks over the blacksmith (estimated 2.8 ms with the
+    // JIT) took 4.4-4.7 ms a frame. One measurement: a provisional figure.
     if let Some(g) = &gif {
         println!(
-            "over {}: ~{:.1} ms a frame by a provisional figure (the estimate + {OVER_GIF_MS} ms; not yet calibrated on the board); its {} frames, a loop of {} ms",
+            "over {}: ~{:.1} ms a frame by a provisional figure (the estimate + {:.1} ms, from one board measurement); its {} frames, a loop of {} ms",
             over_gif.as_deref().unwrap_or("the GIF"),
-            us as f64 / 1000.0 + f64::from(OVER_GIF_MS),
+            f64::from(us + OVER_GIF_US) / 1000.0,
+            f64::from(OVER_GIF_US) / 1000.0,
             g.frames.len(),
             g.loop_ms()
         );
@@ -899,9 +900,10 @@ fn sample() -> Vec<u8> {
     p
 }
 
-/// What a Formula over a GIF takes a frame beyond its own estimate (ms),
-/// provisionally: see `over` in [`run`].
-const OVER_GIF_MS: u32 = 4;
+/// What a Formula over its GIF takes a frame beyond its own estimate (µs),
+/// provisionally: see `over` in [`run`] (4.6 ms measured − 2.8 estimated,
+/// rounded down: 4.4-4.7 ms on the board).
+const OVER_GIF_US: u32 = 1_700;
 
 const COLS: usize = 4;
 const GAP: usize = 4;
