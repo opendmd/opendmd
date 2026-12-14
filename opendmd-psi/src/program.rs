@@ -1197,9 +1197,21 @@ impl Prog {
     }
 
     /// Whether the draw stage paints (`draw { }` with colours): the canvas's
-    /// paint plane, 4 KB more, laid over every layer once a row.
+    /// paint plane, laid over every layer once a row (4 KB more, unless
+    /// it only paints: [`paint_only`](Self::paint_only)).
     pub fn paints(&self) -> bool {
         self.uses & PAINTS != 0
+    }
+
+    /// Whether the draw stage only paints: it paints, draws no lines or
+    /// dots and nothing reads `ink`. Its canvas is one plane, the paint
+    /// ([`crate::Ink`]), 4 KB less than one that does both.
+    pub fn paint_only(&self) -> bool {
+        self.paints()
+            && self.uses & INKED == 0
+            && !self.ops[self.frame_end as usize..(self.draw_end as usize).min(MAX_OPS)]
+                .iter()
+                .any(|o| matches!(o.code, code::LINE_FROM | code::LINE_TO | code::DOT))
     }
 
     /// The lines and dots the draw stage draws a frame: every primitive

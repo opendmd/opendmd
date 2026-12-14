@@ -1377,7 +1377,9 @@ pub fn canvas_bytes(prog: &psi::Prog) -> usize {
     if !prog.draws() {
         return 0;
     }
-    std::mem::size_of::<psi::Ink>() + if prog.paints() { std::mem::size_of::<psi::Plane>() } else { 0 }
+    // (One that only paints paints into the ink plane: `psi::Ink`.)
+    std::mem::size_of::<psi::Ink>()
+        + if prog.paints() && !prog.paint_only() { std::mem::size_of::<psi::Plane>() } else { 0 }
 }
 
 /// A canvas for `prog` if it draws, with the planes it uses (taken from
@@ -2456,7 +2458,8 @@ impl FormulaLook {
 
     /// What [`take`](Self::take) asks for this formula: [`BUFFER_BYTES`]
     /// and, when it draws, its canvas: the ink plane (4 KB), and the paint
-    /// plane (4 KB more) when it paints.
+    /// plane (4 KB more) when it paints too (one that only paints: one
+    /// plane, `psi::Program::paint_only`).
     ///
     /// [`BUFFER_BYTES`]: Self::BUFFER_BYTES
     pub fn buffer_bytes(&self) -> usize {
@@ -6852,14 +6855,20 @@ mod tests {
         assert!(look.held.as_ref().unwrap().ink.is_none());
         look.retune(&super::path(&src, ""), Retune::Edit).unwrap();
         assert!(look.held.as_ref().unwrap().ink.is_some());
-        // One that paints counts its paint plane too (the take by need,
-        // `heap_hold`): what it holds is what it says.
-        let painter = as_look("draw { circfill(64, 16, 10, #f00) }\nrgb(ur, ug, ub)", "screen", 60);
+        // One that paints and draws lines counts its paint plane too (the
+        // take by need, `heap_hold`): what it holds is what it says.
+        let painter = as_look("draw { circfill(64, 16, 10, #f00)\n  line(0, 0, 9, 9, 1) }\nrgb(ur + ink, ug, ub)", "screen", 60);
         let mut p = FormulaLook::from_path(&super::path(&painter, "")).unwrap();
         let both = FormulaLook::BUFFER_BYTES + core::mem::size_of::<psi::Ink>() + core::mem::size_of::<psi::Plane>();
         assert_eq!(p.buffer_bytes(), both);
         assert!(p.take());
         assert!(p.held.as_ref().unwrap().ink.as_ref().unwrap().1.is_some());
+        // One that only paints: one plane, 4 KB less.
+        let sparks = as_look("draw { circfill(64, 16, 10, #f00) }\nrgb(ur, ug, ub)", "screen", 60);
+        let mut s = FormulaLook::from_path(&super::path(&sparks, "")).unwrap();
+        assert_eq!(s.buffer_bytes(), both - core::mem::size_of::<psi::Plane>());
+        assert!(s.take());
+        assert!(s.held.as_ref().unwrap().ink.as_ref().unwrap().1.is_none());
     }
 
     /// The built-in effects' rasteriser, from before they were Formulas

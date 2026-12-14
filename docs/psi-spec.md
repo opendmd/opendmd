@@ -211,7 +211,9 @@ values.
 `draw { }` runs once a frame, before the pixels. `line` and `dot` with an
 ink value write into a canvas that the pixels read back as `ink`. The paint
 calls (`cls`, `pset`, `rect`, `circ`, `spr`, `print` and the rest) write
-colours that are put over the finished pixels.
+colours that are put over the finished pixels. Each canvas is 4 KB of the
+panel's memory: a Formula that only paints (no `ink` lines, dots or
+reads) holds one, as one that only draws ink does.
 
 ### Time
 

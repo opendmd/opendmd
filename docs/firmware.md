@@ -291,8 +291,8 @@ Try it with `make api-load HOST=… WORKERS=1`.
 ### A look makes room for the network
 
 A look (a Formula drawn over every GIF) holds memory the panel can do
-without: about 21 KB, 25 KB if its Formula has `draw { }`, 29 KB if it
-paints. When the network needs that memory, the panel gives it back and
+without: about 21 KB, 25 KB if its Formula has `draw { }` (lines and
+dots, or paint), 29 KB if it both paints and draws lines or reads `ink`. When the network needs that memory, the panel gives it back and
 shows the plain GIF, then takes it again later.
 
 An example: a look is set and the web app reads the status every 2 s.
@@ -306,7 +306,7 @@ The rules:
 - **Taken only with room.** The look is taken when the free heap covers
   its own bytes, the 20 KB the network's transients need, and 8 KB more:
   about 50 KB free for a look without `draw { }`, 54 KB with it, 58 KB
-  for one that paints. Taken at that point, a status read still leaves
+  for one that both paints and draws lines. Taken at that point, a status read still leaves
   15 KB free.
 - **Given back for a cause, not for a passing dip.** The causes: an
   upload in hand or just finished; a request refused for want of memory

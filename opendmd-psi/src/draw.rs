@@ -45,8 +45,10 @@ pub type Plane = [u8; W * H];
 /// at full ink, the brighter wins) and, for a program that paints, the
 /// **paint** plane (`.1`: a colour of the program's paint palette, 0 none,
 /// the last drawn wins), laid over every layer. A formula pays for the
-/// planes it uses: 4 KB for one that only draws lines and dots, 8 KB for
-/// one that paints ([`try_fit`](Self::try_fit)). All zero is a valid value
+/// planes it uses: 4 KB for one that only draws lines and dots or only
+/// paints, 8 KB for one that does both ([`try_fit`](Self::try_fit)). One
+/// that only paints ([`Program::paint_only`]: no lines or dots, no `ink`
+/// read) paints into `.0` and holds no `.1`. All zero is a valid value
 /// (`.1` `None`), so a zeroed allocation is one. Only a program that
 /// [`draws`](Program::draws) needs one.
 #[repr(C)]
@@ -89,12 +91,24 @@ impl Ink {
     /// paints, let go when it doesn't. `false` when the heap hasn't the
     /// paint plane (the canvas is then ink only).
     pub fn try_fit(&mut self, prog: &Prog) -> bool {
-        if !prog.paints() {
+        if !prog.paints() || prog.paint_only() {
             self.1 = None;
-        } else if self.1.is_none() {
+            return true;
+        }
+        if self.1.is_none() {
             self.1 = plane();
         }
-        self.1.is_some() || !prog.paints()
+        self.1.is_some()
+    }
+
+    /// The plane `prog`'s paint goes to: `.0` for one that only paints,
+    /// else `.1` (`None` when the heap hadn't it).
+    fn paint_mut(&mut self, prog: &Prog) -> Option<&mut Plane> {
+        if prog.paint_only() {
+            Some(&mut self.0)
+        } else {
+            self.1.as_deref_mut()
+        }
     }
 
     const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<Ink>();
@@ -248,7 +262,7 @@ fn args_paint(
     }
     if op.code == code::PAINT {
         // (No paint plane: the heap hadn't it. Nothing painted.)
-        if let Some(p) = ink.1.as_deref_mut() {
+        if let Some(p) = ink.paint_mut(prog) {
             paint_prim(prog, t, p, pen, op.d, args);
         }
         *na = 0;
@@ -722,7 +736,12 @@ fn put(p: &mut [u8; W * H], x: i32, y: i32, c: u8) {
 /// call a row).
 #[inline]
 pub(crate) fn paint_of<'a>(prog: &Prog, ink: Option<&'a Ink>) -> Option<&'a Plane> {
-    ink.filter(|_| prog.paints()).and_then(|k| k.1.as_deref())
+    let k = ink.filter(|_| prog.paints())?;
+    if prog.paint_only() {
+        Some(&k.0)
+    } else {
+        k.1.as_deref()
+    }
 }
 
 /// The paint plane's colours over row `row` of the picture (`out`, its

@@ -18,7 +18,7 @@
 //!
 //! **Heap.** The program (2.8-10 KB) is held while a formula is set; its
 //! buffers (the VM's 8.5 KB, its 12 KB picture, and a `draw { }` canvas of
-//! 4 KB, 8 KB if it paints: `FormulaLook::buffer_bytes`) are taken by need:
+//! 4 KB, 8 KB if it paints and draws lines: `FormulaLook::buffer_bytes`) are taken by need:
 //! only with their bytes, the yield line ([`config::GLOW_YIELD_HEAP`]) and
 //! [`config::LOOK_TAKE_MARGIN`] free when it draws (asked again a second
 //! after a refusal, at each file, and between frames once it may). They

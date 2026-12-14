@@ -4253,3 +4253,36 @@ fn gif_keys_read_t_alone_and_the_gif_over_it() {
     // `gif` alone is no name (the group).
     assert!(compile("gif = 1\ngray(gif)").unwrap_err().msg.contains("is the built-in inputs' name"));
 }
+
+/// A draw stage that only paints holds one plane (its paint in the ink
+/// plane's place) and draws what it drew with two; one that also draws
+/// lines or reads `ink` keeps both.
+#[test]
+fn a_formula_that_only_paints_takes_one_plane() {
+    let src = "loop 2\ndraw { circfill(64, 16, 6 + t*2, #f80)\n  line(0, 0, 127, 31, #0af) }\nrgb(ur, ug, ub)";
+    let p = compile(src).unwrap();
+    assert!(p.paints() && p.paint_only());
+    let mut one = crate::Ink::try_boxed_for(&p).unwrap();
+    assert!(one.1.is_none(), "one plane");
+    let under: alloc::vec::Vec<u8> = (0..W * H * 3).map(|k| (k * 7 % 251) as u8).collect();
+    let mut i = Inputs::default();
+    i.set_ms(&p, 700);
+    let draw = |ink: &mut crate::Ink| {
+        let mut out = alloc::vec![0u8; W * H * 3];
+        render_rows_ink::<128>(&p, &mut Scratch::new(), Some(ink), &i, &OWN, Some(&under), u32::MAX, &mut out);
+        out
+    };
+    let a = draw(&mut one);
+    // Both planes (the hosts' canvas): the same picture.
+    let b = draw(&mut crate::Ink::boxed());
+    assert_eq!(a, b);
+    assert_ne!(a, under, "it painted");
+    for src in [
+        "draw { circfill(64, 16, 6, #f80)\n  line(0, 0, 127, 31, 1) }\nrgb(ur, ug, ub)",
+        "draw { circfill(64, 16, 6, #f80) }\nrgb(ur, ug + ink, ub)",
+    ] {
+        let p = compile(src).unwrap();
+        assert!(p.paints() && !p.paint_only(), "{src}");
+        assert!(crate::Ink::try_boxed_for(&p).unwrap().1.is_some(), "{src}");
+    }
+}
