@@ -53,17 +53,20 @@ export function load(fresh) {
   return (listing ??= (async () => {
     const m = new Map();
     // (Asked first: a listing of a folder that isn't there is a 404.)
-    const dirs = (await app.src.stat(DIR).catch(() => null))?.exists ? [[DIR, 0]] : [];
-    for (let n = 0; dirs.length && n < 65; n++) {
-      const [d, depth] = dirs.shift();
-      for (const f of await listOr(d)) {
-        if (f.dir) { if (f.name[0] != '.' && depth < 4) dirs.push([`${d}/${f.name}`, depth + 1]); } else if (/.\.psi$/i.test(f.name)) { const g = gifOf(`${d}/${f.name}`); m.set(lc(g), g); }
-      }
+    // (In the panel's order, card_formulas::gif_pass: a stack, each folder's folders on top.)
+    const todo = (await app.src.stat(DIR).catch(() => null))?.exists ? [[DIR, 0]] : [];
+    let walked = 0;
+    while (todo.length) {
+      const [d, depth] = todo.pop(), fs = await listOr(d);
+      walked++;
+      if (depth < 4 && walked + todo.length < 64) todo.push(...fs.filter((f) => f.dir && f.name[0] != '.').map((f) => [`${d}/${f.name}`, depth + 1]));
+      for (const f of fs) if (!f.dir && /.\.psi$/i.test(f.name)) { const g = gifOf(`${d}/${f.name}`); m.set(lc(g), g); }
     }
     known = m;
     emit('gifpsi');
     // (The panel compiles these only at a start: any it couldn't are written here.)
-    if (app.status?.card_formulas?.gifs?.unprepared) prepare();
+    // (Not awaited: the list is ready meanwhile.)
+    if (app.status?.card_formulas?.gifs?.unprepared) prepare().catch(() => {});
     return list();
   })().finally(() => { listing = null; }));
 }
@@ -86,7 +89,7 @@ export const psi = () => (M ??= wasm('pkg-psi', 'gif' + gen).then(([m, x]) => {
   return P;
 }).catch((e) => { M = null; throw e; }));
 const otherVersion = () => app.status?.psi_abi != null && app.status.psi_abi !== abi();
-const full = () => !!app.status?.card_formulas?.gifs?.full;
+const full = () => { const x = app.status?.card_formulas?.gifs; return !!x && (x.full || x.known >= 256); };
 
 // Both files: the text, then the panel's compiled form of it. The text is
 // the Formula: once it is written, the GIF has it; a compiled file that
@@ -129,6 +132,12 @@ export async function follow(done) {
     const src = texts.get(lc(p.from)), how = p.formula ?? (has(p.from) ? 'left' : 'none');
     try {
       if (how == 'left') {
+        // (Only the case changed: the same file on the card, nothing to move.)
+        if (p.to && lc(p.to) == lc(p.from)) {
+          known?.delete(lc(p.from));
+          known?.set(lc(p.to), p.to);
+          continue;
+        }
         const t = src ?? await app.src.readText(psiOf(p.from));
         if (t != null && p.to) {
           await app.src.writeFile(psiOf(p.to), t);
@@ -163,24 +172,26 @@ export async function adopt(g) {
 }
 
 // The compiled files the panel couldn't make (it compiles only at a start,
-// and only with room): those missing or of another version written, once
+// and only with room): those missing or not of the text as it is written, once
 // for each start of the panel (this browser's tab remembers).
 async function prepare() {
   const s = app.status, key = `odmd.gifprep.${s?.id}.${Math.round((Date.now() / 1000 - (s?.uptime_secs || 0)) / 600)}`;
-  if (!app.device || sessionStorage.getItem(key)) return;
-  sessionStorage.setItem(key, 1);
   try {
+    if (!app.device || sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, 1);
     await psi();
     if (otherVersion()) return;
     for (const g of list()) {
+      // (Compiled here; written when the panel's differs: missing, of another
+      // version, or of a text since changed. Never an empty one.)
+      const t = await read(g).catch(() => null), c = t ? program(t) : [];
+      if (!c.length) continue;
       // (Asked first: reading one that isn't there is a 404.)
       const b = (await app.src.stat(psbOf(g)).catch(() => null))?.exists ? await app.src.readBytes(psbOf(g)).catch(() => null) : null;
-      // (An empty one: its text didn't compile, as it doesn't here either.)
-      if (b && (b.length < 4 || b[3] === abi())) continue;
-      const t = await read(g).catch(() => null), c = t ? program(t) : [];
-      if (c.length) await app.src.writeFile(psbOf(g), new Blob([c])).catch(() => {});
+      if (b && b.length == c.length && b.every((x, i) => x === c[i])) continue;
+      await app.src.writeFile(psbOf(g), new Blob([c])).catch(() => {});
     }
-  } catch { sessionStorage.removeItem(key); }
+  } catch { try { sessionStorage.removeItem(key); } catch {} }
 }
 
 // --- Its mark ----------------------------------------------------------------
