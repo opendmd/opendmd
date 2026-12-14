@@ -44,6 +44,10 @@ export function editor(se, ctx) {
 
   const ov = new Overrides();
   ov.onChange = () => list.refresh();
+  // A GIF with a Formula of its own (js/gifpsi.js): its mark, as in the Library.
+  let G = null;
+  import('./gifpsi.js').then((m) => { G = m; return m.load(); }).then(() => list.refresh(), () => {});
+  on('gifpsi', () => list.refresh());
   // One of the user's Formulas on the card says its name in its `name`
   // line: read once, the row drawn again.
   const fnames = new Map();
@@ -65,7 +69,7 @@ export function editor(se, ctx) {
       const o = ov.get(p), cv = thumbsOn() && !drawn(p) && h('canvas.th', { width: 128, height: 32 });
       clear(row, selecting && h('input', { type: 'checkbox', checked: picked.has(i), tabIndex: -1, 'aria-label': 'Pick' }),
         h('button.grip', { title: 'Drag to move (or Alt+↑/↓)', 'aria-label': 'Move', onpointerdown: (ev) => drag(ev, row, i) }, '⠿'),
-        cv, h('span.t', fname(p) || label(e)), glyphs(o), (platName(e.platform) || isFormula(p)) && h('span.tag', platName(e.platform) || (skipped ? 'Formula: skipped on this display' : 'Formula')),
+        cv, h('span.t', fname(p) || label(e)), G?.has(p) && G.mark(), glyphs(o), (platName(e.platform) || isFormula(p)) && h('span.tag', platName(e.platform) || (skipped ? 'Formula: skipped on this display' : 'Formula')),
         h('button.sm.rm', { title: 'Remove', 'aria-label': 'Remove', onclick: (ev) => { ev.stopPropagation(); remove(i); } }, '✕'),
         moreButton(ov, p, rowItems(i)));
       if (cv) attach(cv, p);

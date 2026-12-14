@@ -189,9 +189,25 @@ function mountDevice(el) {
   const sdText = h('span.grow.bad', { id: 'now-sd-text' });
   const fmtBtn = h('button.sm', { id: 'now-format', onclick: () => import('./card.js').then((m) => m.formatCard()) }, 'Format card…');
   const sdLine = h('div.row', { id: 'now-sd', hidden: true, style: 'margin-top:12px' }, sdText, fmtBtn);
+  // A GIF with a Formula of its own, which the panel draws over it (`formula_look.source` "gif"): drawn over
+  // the preview too, in step (js/gifpsi.js, loaded then); one the panel holds back for memory, said once.
+  const fxLine = h('div.cap', { id: 'now-fx', hidden: true }, 'Its Formula is waiting for memory.');
+  let fxAt = '', unfx = null, gifBytes = null;
+  async function gifFx(s) {
+    const p = s?.now_playing?.path || '', fl = s?.formula_look, own = fl?.source === 'gif' && /^\/gifs\//i.test(p);
+    fxLine.hidden = !own || fl.held !== 0;
+    if (!own) { unfx?.(); unfx = null; fxAt = ''; return; }
+    const k = `${p} ${fgen}`, g = fgen;
+    if (!mirror() || fxAt === k || preview.path !== p || !gifBytes) return;
+    fxAt = k;
+    try {
+      const stop = await (await import('./gifpsi.js')).over(preview, p, gifBytes);
+      if (g === fgen && preview.path === p) unfx = stop; else stop?.();
+    } catch { if (g === fgen) fxAt = ''; }
+  }
   el.append(
     banner,
-    h('div.card', canvas, cap, sdLine,
+    h('div.card', canvas, cap, fxLine, sdLine,
       h('div.nowt', h('div', title, ' ', fb, ' ', unfilter), h('div.muted', tagsEl, ' ', followEl), h('div.muted', ord, nextEl, ' ', conn), meta, ed, keptRow),
       h('div.transport', h('button.pri', { id: 'now-skip', onclick: skip }, 'Skip'), pauseBtn, prevBtn, againBtn),
       from,
@@ -209,7 +225,7 @@ function mountDevice(el) {
   let shownPath = '', stopF = null, fgen = 0, restarts = 0, sentN = 0, frozen = null, run = {}, retry = null;
   const fkey = (p, np) => (p?.startsWith('@formula:~sent') ? (np.sent != null ? `${p} ${np.ordinal} ${np.sent} ${sentN}` : `${p} ${np.ordinal} ${restarts} ${sentN} ${np.title}`) : p) + (p && np.seed != null ? ` ${np.seed}` : '');
   on('psisent', () => { sentN++; app.soon('now', 300); });
-  const unfollow = () => { fgen++; stopF?.(); stopF = null; shownPath = ''; };
+  const unfollow = () => { fgen++; stopF?.(); stopF = null; shownPath = ''; unfx?.(); unfx = null; fxAt = ''; };
   let failures = 0;
   let clocks = [];   // polled: [{rtt, off, hi, t}]: off = device ms - local ms, at most `hi`
   let pushed = [];   // from the stream: [{off, t}]: off at least this (less the trip)
@@ -297,7 +313,8 @@ function mountDevice(el) {
       return;
     }
     try {
-      if (await preview.show(path, (p) => app.previewBytes(p))) { cap.textContent = ''; sync(); soonPoll(); }
+      gifBytes = null;
+      if (await preview.show(path, async (p) => (gifBytes = await app.previewBytes(p)))) { cap.textContent = ''; sync(); soonPoll(); gifFx(app.status); }
     } catch (e) { if (!again(e) && alive()) cap.textContent = NO_GIF; }
   }
   // The panel's ms into `p` now (from the last sample, on the device's
@@ -420,6 +437,7 @@ function mountDevice(el) {
     canvas.ariaLabel = 'Preview of ' + title.textContent;
     emit('now', s);
     follow_(np.path, fkey(np.path, np), np);
+    gifFx(s);
   }
 
   const good = () => {
