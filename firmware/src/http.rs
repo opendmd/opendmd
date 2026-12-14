@@ -3360,9 +3360,12 @@ fn rtc_heap_json() -> String {
 
 /// `formula_look` in the status: `null`, or what is drawn over the picture
 /// (`"setting"`, or `"over_gif"`: the editor's) with the heap its buffers
-/// hold (0: no room, the picture goes up as it is), its mean render (µs)
-/// and its own frame time (ms; 0: it only follows the picture), and
-/// `error` when the setting's formula can no longer be drawn.
+/// hold (0: no room, the picture goes up as it is), the lowest free heap
+/// while they are held (0: not held), their last give-back to the network
+/// (`null`, or why, the free heap then, how long ago, how many), the
+/// seconds before they may be taken again (0: not waiting), its mean
+/// render (µs) and its own frame time (ms; 0: it only follows the
+/// picture), and `error` when the setting's formula can no longer be drawn.
 fn formula_look_json() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     // (A saved formula that does not build draws nothing, source 0, but
@@ -3388,7 +3391,15 @@ fn formula_look_json() -> String {
         .ok()
         .filter(|e| !e.is_empty())
         .map_or(String::new(), |e| format!(r#","error":{}"#, json_string(&e)));
-    format!(r#"{{"source":"{source}","held":{held},"frame_us":{us},"frame_ms":{ms}{jit}{error}}}"#)
+    // The hold policy: the lowest free heap while held, the last
+    // give-back, the wait before the next take.
+    let note = &crate::formula_look::NOTE;
+    format!(
+        r#"{{"source":"{source}","held":{held},"low":{},"yielded":{},"back_in_s":{},"frame_us":{us},"frame_ms":{ms}{jit}{error}}}"#,
+        note.low(),
+        note.yielded_json(),
+        note.back_in_s()
+    )
 }
 
 /// `boot_formula` in the status: `null` (no Formula as the start-up show
@@ -3408,13 +3419,13 @@ fn boot_formula_json() -> String {
     }
 }
 
-/// The end of the status object: `"look","glow","glow_held","formula_look",
+/// The end of the status object: `"look","glow","glow_held","glow_yielded","formula_look",
 /// "boot_formula","max_brightness","brightness_safe_max","safe_start_until","scan"`
 /// (see the API table), from the settings and the main loop's flags.
 fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLevel, max_brightness: u8) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
-        r#""look":"{}","glow":"{}","glow_held":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
+        r#""look":"{}","glow":"{}","glow_held":{},"glow_yielded":{},"formula_look":{},"boot_formula":{},"max_brightness":{},"brightness_safe_max":{},"safe_start_until":{},"scan":{},"display":{}"#,
         look.name(),
         glow.name(),
         if crate::state::GLOW_HELD.load(Relaxed) {
@@ -3422,6 +3433,7 @@ fn looks_json(look: opendmd_core::look::Look, glow: opendmd_core::look::GlowLeve
         } else {
             0
         },
+        crate::state::GLOW_NOTE.yielded_json(),
         formula_look_json(),
         boot_formula_json(),
         max_brightness,

@@ -2527,7 +2527,7 @@ class Player:
         source = "over_gif" if self.over_on() else "setting" if setting else None
         if source is None:
             return None
-        return {"source": source, "held": 20480, "frame_us": 0, "frame_ms": 0}
+        return {"source": source, "held": 20480, "low": 30000, "yielded": None, "back_in_s": 0, "frame_us": 0, "frame_ms": 0}
 
     def retunes(self, live: bool) -> bool:
         """Engine::retune: a formula sent now goes in place, over the
@@ -3933,6 +3933,7 @@ def make_handler(ctx: Context, quiet: bool):
                     "look": ctx.settings["look"],
                     "glow": ctx.settings["glow"],
                     "glow_held": GLOW_HELD_BYTES if ctx.settings["glow"] != "off" and not player._frozen() else 0,
+                    "glow_yielded": None,
                     "formula_look": player.formula_look(ctx.settings["look_formula"]),
                     "boot_formula": {"played": True} if ctx.settings["boot_formula"] and ctx.settings["boot_show"] != "off" else None,
                     "max_brightness": ctx.settings["max_brightness"],

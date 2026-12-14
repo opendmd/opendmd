@@ -288,6 +288,57 @@ for 5 s, or takes over 120 s, is abandoned (`408`) and its partial file
 removed.
 Try it with `make api-load HOST=… WORKERS=1`.
 
+### Looks and the glow make room for the network
+
+A look (a Formula drawn over every GIF) and the Phosphor glow each hold a
+buffer the panel can do without: the look about 21 KB (25 KB if its
+Formula has `draw { }`, 29 KB if it paints), the glow 12 KB. When the
+network needs that memory, the panel gives the buffer back and shows the
+plain picture, then takes it again later.
+
+An example: a look is set and the web app reads the status every 2 s.
+Each read holds a few KB for about 25 ms, and the look stays. An upload
+starts: the look goes at once, and comes back 10 s after the upload ends.
+
+The rules, the same for both buffers:
+
+- **Taken only with room.** A buffer is taken when the free heap covers
+  its own bytes, the 20 KB the network's transients need, and a margin
+  (4 KB for a look, 8 KB for the glow, whose take stays at 40 KB free).
+- **Given back for a cause, not for a passing dip.** The causes: an
+  upload in hand or just finished; the free heap under 20 KB while several
+  files are being downloaded at once (a script, a page of thumbnails);
+  the free heap under 20 KB on every pass of the main loop for half a
+  second; the free heap under 12 KB at
+  any pass (heavy requests are refused under 13 KB). A status read that
+  dips the heap for a moment is ridden out, and so is one download at a
+  time (the Now page fetching the GIF on screen).
+- **Back 10 s after the last cause.** While a buffer is not held, the
+  panel still checks for causes on the heap as it would be with the buffer
+  held, so three downloads at once that would take a held look under the
+  floor keep it waiting, and the look does not flicker on and off under
+  load.
+
+The look is not given back during a transition: the transition's own
+check counts it and cuts the dissolve instead, and with a look held a
+dissolve is also cut while several downloads run at once. A cause met
+during a transition gives the look back as soon as it ends. The look
+also goes in night mode's dark, for the panel test and while paused.
+
+The console logs each take and each give-back with the free heap and the
+largest block, and the lowest free heap seen while the look was held (here a floor met
+during a dissolve: the look went as soon as it ended):
+
+```
+I opendmd_firmware: formula look: taken, 21548 B (51304 B free before, 29744 B after)
+I opendmd_firmware: formula look: given back for floor (44156 B free, 65716 B after, largest 24576 B; lowest while held 10472 B); back 10 s after the last cause
+```
+
+`/api/status` shows the same: `formula_look.low` (the lowest free heap
+while the look is held), `formula_look.yielded` and `glow_yielded` (the
+last give-back: why, the free heap then, how long ago, how many) and
+`formula_look.back_in_s` (the wait before the next take).
+
 Both `/api/status` and the serial heartbeat report the numbers this is judged
 on — frame-deadline misses, the worst lateness seen, and the sampled heap
 floor. The heartbeat line at the end of this log shows all three:

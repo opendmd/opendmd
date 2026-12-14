@@ -398,13 +398,50 @@ pub const AHEAD_LINGER: Duration = Duration::from_millis(80);
 
 /// Phosphor glow (`glow` short/long) keeps a 12 KB copy of the panel while
 /// it is lit (`Panel::blit`). It takes the copy only with at least this much
-/// free (so ~28 KB stay for everything else), and gives it back as soon as
-/// the main loop sees the free heap under [`GLOW_YIELD_HEAP`] — the network
-/// side's transients (an upload, three downloads at once) come first. Before
-/// the yield, `make api-load WORKERS=3` with glow on took the sampled floor
+/// free (so ~28 KB stay for everything else), and gives it back for a cause
+/// ([`HOLD_FLOOR`] and after it: an upload, the free heap under
+/// [`GLOW_YIELD_HEAP`] for a while or under the floor) — the network side's
+/// transients (an upload, three downloads at once) come first. Before the
+/// yield, `make api-load WORKERS=3` with glow on took the sampled floor
 /// from 16.9 KB (glow off) to 4.7 KB (largest block 1.5 KB) on a probe build.
 pub const GLOW_TAKE_HEAP: usize = 40 * 1024;
 pub const GLOW_YIELD_HEAP: usize = 20 * 1024;
+
+/// How the formula look's buffers and the glow's copy are held beside the
+/// network (`opendmd_core::heap_hold`): taken with their own bytes, the
+/// yield line ([`GLOW_YIELD_HEAP`]) and a margin free; given back for a
+/// cause — an upload in hand or a moment ago ([`HOLD_UPLOAD_S`]), the free
+/// heap under the line with several downloads at once
+/// (`stream::several_at_once`: one sent and another waiting; never a
+/// status reply, nor the Now preview's one file at a time) or on every
+/// pass for
+/// [`HOLD_SUSTAIN`], or under
+/// [`HOLD_FLOOR`] at any pass — never for a passing dip (a status read
+/// holds ~6-13 KB for ~25 ms and finishes either way); taken again
+/// [`HOLD_CALM`] after the last cause (the guard against taking and giving
+/// back in a loop under load, three downloads at once). While a buffer is
+/// not held its causes are read on the heap less its bytes. The floor is
+/// under `admit::FLOOR` (13 KB), where heavy requests are refused.
+pub const HOLD_FLOOR: usize = 12 * 1024;
+pub const HOLD_SUSTAIN: Duration = Duration::from_millis(500);
+pub const HOLD_CALM: Duration = Duration::from_secs(10);
+/// An upload counts as a cause while it is in hand and this long (s)
+/// after it was last asked for, taken or finished; the run's next upload
+/// comes within [`HOLD_CALM`] and keeps the wait going.
+pub const HOLD_UPLOAD_S: u32 = 1;
+/// The formula look's margin over its bytes and the line at a take.
+pub const LOOK_TAKE_MARGIN: usize = 4 * 1024;
+
+/// The rules for a buffer taken with `margin` over its bytes and the line.
+pub const fn hold_rules(margin: usize) -> opendmd_core::heap_hold::Rules {
+    opendmd_core::heap_hold::Rules {
+        line: GLOW_YIELD_HEAP as u32,
+        floor: HOLD_FLOOR as u32,
+        sustain: HOLD_SUSTAIN,
+        calm: HOLD_CALM,
+        margin: margin as u32,
+    }
+}
 
 /// A formula's still cache (16 KB a value it works out from the pixel's
 /// position alone, `opendmd_psi::Still`: the same picture either way,

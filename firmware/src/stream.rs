@@ -168,6 +168,19 @@ pub fn uploads_within(secs: u32) -> bool {
     let now = (unsafe { esp_idf_sys::esp_timer_get_time() } / 1_000_000) as u32;
     at != 0 && now.wrapping_sub(at) <= secs
 }
+/// Jobs waiting behind the one under way (pushed, not yet taken): read by
+/// the display loop without the queue's lock ([`several_at_once`]).
+static WAITING: AtomicU32 = AtomicU32::new(0);
+
+/// A transfer under way and another waiting behind it: several downloads
+/// at once (three from a script, a page of thumbnails), the network's big
+/// need the formula look and the glow make room for
+/// (`opendmd_core::heap_hold::Cause::Download`). One file at a time (the
+/// Now preview's fetch at each GIF) is not.
+pub fn several_at_once() -> bool {
+    BUSY.load(Ordering::Relaxed) && WAITING.load(Ordering::Relaxed) > 0
+}
+
 /// Transfers under way on the task (0 or 1): a heavy request elsewhere
 /// counts its swing against the heap (`opendmd_core::admit`).
 pub fn transfers() -> u32 {
@@ -368,6 +381,7 @@ fn hand_off_boxed(req: &mut Req, wait: Duration, work: Work) -> Result<()> {
                     req: req.detach()?,
                     work,
                 });
+                WAITING.fetch_add(1, Ordering::Relaxed);
                 queue.ready.notify_one();
                 return Ok(());
             }
@@ -467,6 +481,7 @@ fn receive_boxed(req: &mut Req, work: UploadWork) -> Result<()> {
         if !ahead && idle && UPLOADS.load(Ordering::Acquire) < MAX_UPLOADS {
             UPLOADS.fetch_add(1, Ordering::AcqRel);
             jobs.push_back(Job::Upload { up, work });
+            WAITING.fetch_add(1, Ordering::Relaxed);
             queue.ready.notify_one();
             drop(jobs);
             line.retain(|(k, _)| *k != key);
@@ -585,6 +600,7 @@ fn run(queue: &'static Queue) {
             let mut jobs = queue.jobs.lock().unwrap_or_else(|p| p.into_inner());
             loop {
                 if let Some(job) = jobs.pop_front() {
+                    WAITING.fetch_sub(1, Ordering::Relaxed);
                     BUSY.store(true, Ordering::Release);
                     break job;
                 }

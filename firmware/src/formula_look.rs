@@ -16,16 +16,22 @@
 //! After the transition, so a look stays put while one file dissolves into
 //! the next.
 //!
-//! **Heap.** The program (2.8 KB) is held while a formula is set; its
-//! buffers (the VM's 8 KB and its 12 KB picture) only while the main loop
-//! sees `TAKE_HEAP` free when it draws (asked again a second after a
-//! refusal, at each file, and between frames once the heap is back), and
-//! they are given back under [`config::GLOW_YIELD_HEAP`] (after the glow's
-//! copy; never during a transition: the transition gate counts the look
-//! instead, `config::LOOK_TRANSITION_MARGIN`, and cuts the dissolve), in
-//! night mode's dark, for the panel test, while paused (the panel keeps
-//! the last picture; taken again on resume) and while the editor's formula
-//! replaces the setting's. Without them the picture goes up as it is.
+//! **Heap.** The program (2.8-10 KB) is held while a formula is set; its
+//! buffers (the VM's 8.5 KB, its 12 KB picture, and a `draw { }` canvas of
+//! 4 KB, 8 KB if it paints: `FormulaLook::buffer_bytes`) are taken by need:
+//! only with their bytes, the yield line ([`config::GLOW_YIELD_HEAP`]) and
+//! [`config::LOOK_TAKE_MARGIN`] free when it draws (asked again a second
+//! after a refusal, at each file, and between frames once it may). They
+//! are given back for a cause, not for a passing dip
+//! (`opendmd_core::heap_hold`, `config::HOLD_FLOOR` and after): an upload,
+//! the free heap under the line with several downloads at once or for
+//! half a second on end, or under the floor (after the glow's copy; never during a transition: the
+//! transition gate counts the look instead, `config::LOOK_TRANSITION_MARGIN`,
+//! and cuts the dissolve); and taken again 10 s after the last cause. They
+//! also go in night mode's dark, for the panel test, while paused (the
+//! panel keeps the last picture; taken again on resume) and while the
+//! editor's formula replaces the setting's. Without them the picture goes
+//! up as it is.
 //!
 //! **The glow** fades towards what the panel shows: [`Looks::shown`] (the
 //! look's picture while it is held and drawn) is what every glow call gets.
@@ -40,12 +46,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// The buffers are taken only with this much free: theirs (20.5 KB) and
-/// the glow's yield level's worth (20 KB) and a margin, so a transition
-/// (24 KB) still usually fits beside them.
-#[cfg(feature = "psi")]
-pub const TAKE_HEAP: usize = 48 * 1024;
-
 /// What is drawn over the picture (`/api/status`, the still gate): 0
 /// nothing, 1 the setting's formula, 2 the editor's (over the GIF). A
 /// saved formula that does not build (an `@fx:` value from before no-fx,
@@ -57,6 +57,10 @@ pub static SOURCE: AtomicU8 = AtomicU8::new(0);
 
 /// The look's buffers are held (`main::transition_gate` counts them).
 pub static HELD: AtomicBool = AtomicBool::new(false);
+
+/// The look's give-backs, its lowest free heap while held and its wait
+/// (`/api/status` `formula_look.yielded`, `low`, `back_in_s`).
+pub static NOTE: crate::state::HoldNote = crate::state::HoldNote::new();
 
 /// Why the setting's formula is not drawn (it no longer compiles, e.g.
 /// after a firmware change): `/api/status` `formula_look.error`.
@@ -212,17 +216,17 @@ mod with_psi {
     use super::*;
     use crate::state::free_heap;
     use opendmd_core::fx_psi::FormulaLook;
+    use opendmd_core::heap_hold::{Cause, Hold};
     use std::time::Instant;
 
     /// A refused take is asked again no sooner than this.
     const RETRY: Duration = Duration::from_secs(1);
-    /// After a yield to low heap, the buffers are taken again only once
-    /// the heap has stayed at `TAKE_HEAP` for this long (a test board, 3
-    /// downloads at once: free swings above 48 KB between requests, and a
-    /// 1 s retry took and gave back the buffers in a loop).
-    const CALM: Duration = Duration::from_secs(10);
 
-    #[derive(Default)]
+    /// The hold policy's clock: the time since boot.
+    fn since_boot() -> Duration {
+        Duration::from_micros(crate::uclock::now_us())
+    }
+
     pub struct Looks {
         /// The setting's.
         saved: Option<FormulaLook>,
@@ -230,10 +234,11 @@ mod with_psi {
         over: Option<(FormulaLook, u64)>,
         /// When the buffers were last refused (the heap short).
         refused: Option<Instant>,
-        /// When they were last given back to low heap, and since when the
-        /// heap has been back at `TAKE_HEAP` (a yield's calm).
-        yielded: Option<Instant>,
-        calm_since: std::cell::Cell<Option<Instant>>,
+        /// When they may be taken and when they go back for the network
+        /// (`opendmd_core::heap_hold`: a cause, then 10 s; the three
+        /// downloads at once that took and gave back the buffers in a loop
+        /// on a test board keep it waiting).
+        hold: Hold,
         /// When the setting's formula is built again after a build short
         /// of memory (`fx_psi::look_retry`; `None`: not waiting).
         retry_at: Option<Instant>,
@@ -241,7 +246,13 @@ mod with_psi {
 
     impl Looks {
         pub fn new() -> Looks {
-            Looks::default()
+            Looks {
+                saved: None,
+                over: None,
+                refused: None,
+                hold: Hold::new(config::hold_rules(config::LOOK_TAKE_MARGIN)),
+                retry_at: None,
+            }
         }
 
         fn publish(&self) {
@@ -270,26 +281,15 @@ mod with_psi {
             }
         }
 
-        /// The buffers may be asked for now: not held, the heap has room,
-        /// and no refusal in the last second.
+        /// The buffers may be asked for now: not held, no refusal in the
+        /// last second, no cause to give them back in the last 10 s, and
+        /// room for them by need (their bytes, the line, the margin).
         fn may_take(&self) -> bool {
-            if !self.active_ref().is_some_and(|l| !l.is_held())
-                || self.refused.is_some_and(|t| t.elapsed() < RETRY)
-            {
+            let Some(l) = self.active_ref().filter(|l| !l.is_held()) else {
                 return false;
-            }
-            let room = free_heap() as usize >= TAKE_HEAP;
-            if self.yielded.is_none() {
-                return room;
-            }
-            // After a yield: the heap at TAKE_HEAP for CALM, unbroken.
-            if !room {
-                self.calm_since.set(None);
-                return false;
-            }
-            let since = self.calm_since.get().unwrap_or_else(Instant::now);
-            self.calm_since.set(Some(since));
-            since.elapsed() >= CALM
+            };
+            !self.refused.is_some_and(|t| t.elapsed() < RETRY)
+                && self.hold.may_take(since_boot(), free_heap(), l.buffer_bytes() as u32)
         }
 
         /// The setting's formula (`""`: none). One that does not build
@@ -323,7 +323,7 @@ mod with_psi {
                 *e = why;
             }
             self.refused = None;
-            self.yielded = None;
+            self.hold.reset();
             display.dirty_mut().mark_all();
             self.publish();
         }
@@ -344,7 +344,7 @@ mod with_psi {
                     l.release(display);
                 }
                 self.refused = None;
-                self.yielded = None;
+                self.hold.reset();
                 self.publish();
                 return Ok(());
             }
@@ -413,7 +413,7 @@ mod with_psi {
                 }
                 self.over = Some((l, ordinal));
                 self.refused = None;
-                self.yielded = None;
+                self.hold.reset();
             }
             self.publish();
             Ok(())
@@ -448,10 +448,16 @@ mod with_psi {
             decode_us: u32,
         ) -> &'a mut Canvas {
             if self.may_take() {
+                let free = free_heap();
                 let took = self.active().is_some_and(FormulaLook::take);
                 if took {
-                    self.yielded = None;
-                    self.calm_since.set(None);
+                    self.hold.took();
+                    log::info!(
+                        "formula look: taken, {} B ({} B free before, {} B after)",
+                        self.active_ref().map_or(0, FormulaLook::buffer_bytes),
+                        free,
+                        free_heap()
+                    );
                 } else {
                     self.refused = Some(Instant::now());
                     log::info!(
@@ -537,25 +543,39 @@ mod with_psi {
             }
         }
 
-        /// The heap is low (and no transition runs: during one, the gate
-        /// counts the look instead): give the buffers back. True if it did.
+        /// The pass's step of the hold policy (`upload`: one in hand or a
+        /// moment ago; `download`: several downloads at once): for a cause, the buffers go back (not while a
+        /// transition runs: during one, the gate counts the look instead).
+        /// The cause, the free heap just before and the lowest free heap
+        /// seen while they were held, if they went.
         #[inline(never)]
-        pub fn yield_heap(&mut self, display: &mut Canvas, transitioning: bool) -> bool {
-            if transitioning || free_heap() as usize >= config::GLOW_YIELD_HEAP {
-                return false;
-            }
-            let gave = match self.active().filter(|l| l.is_held()) {
-                Some(l) => {
-                    l.release(display);
-                    true
-                }
-                None => false,
+        pub fn yield_heap(
+            &mut self,
+            display: &mut Canvas,
+            transitioning: bool,
+            upload: bool,
+            download: bool,
+        ) -> Option<(Cause, u32, u32)> {
+            let (need, held) = {
+                let l = self.active_ref()?;
+                (l.buffer_bytes() as u32, l.is_held())
             };
-            if gave {
-                self.yielded = Some(Instant::now());
-                self.calm_since.set(None);
-                self.publish();
-            }
+            let now = since_boot();
+            let free = free_heap();
+            let cause = self.hold.step(now, free, need, held, upload, download);
+            let gave = match cause {
+                Some(c) if held && !transitioning => {
+                    if let Some(l) = self.active() {
+                        l.release(display);
+                    }
+                    let low = self.hold.low().unwrap_or(free);
+                    self.hold.gave_back(now, c, free);
+                    self.publish();
+                    Some((c, free, low))
+                }
+                _ => None,
+            };
+            NOTE.note(&self.hold, now);
             gave
         }
     }
@@ -610,9 +630,15 @@ mod without {
         pub fn release(&mut self, _: &mut Canvas) {}
         pub fn let_go(&mut self) {}
         pub fn redraw(&mut self) {}
-        pub fn yield_heap(&mut self, _: &mut Canvas, _: bool) -> bool {
-            let _ = (config::GLOW_YIELD_HEAP, &SOURCE, &HELD, &ERROR, Ordering::Relaxed);
-            false
+        pub fn yield_heap(
+            &mut self,
+            _: &mut Canvas,
+            _: bool,
+            _: bool,
+            _: bool,
+        ) -> Option<(opendmd_core::heap_hold::Cause, u32, u32)> {
+            let _ = (config::GLOW_YIELD_HEAP, &SOURCE, &HELD, &ERROR, &NOTE, Ordering::Relaxed);
+            None
         }
     }
 }

@@ -16,7 +16,7 @@
 //! loop blocking on the handler (which is not).
 
 use crate::chan as mpsc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::time::Duration;
 
 /// Which flash layout this build is for, compiled in by `build.rs`
@@ -191,6 +191,81 @@ pub fn largest_free_block() -> usize {
 /// pass costs the status object no heap; `look` and `glow` are read from
 /// the settings.
 pub static GLOW_HELD: AtomicBool = AtomicBool::new(false);
+
+/// The glow copy's give-backs (`/api/status` `glow_yielded`).
+pub static GLOW_NOTE: HoldNote = HoldNote::new();
+
+/// What a held buffer's [`opendmd_core::heap_hold::Hold`] says, for
+/// `/api/status` (written by the main loop, read by the handlers): its last
+/// give-back (why, the free heap just before, when), how many, the lowest
+/// free heap while held since the take, and when it may be taken again.
+/// Times in ms since boot.
+pub struct HoldNote {
+    cause: AtomicU8,
+    heap: AtomicU32,
+    at_ms: AtomicU32,
+    count: AtomicU32,
+    low: AtomicU32,
+    back_ms: AtomicU32,
+}
+
+impl HoldNote {
+    pub const fn new() -> HoldNote {
+        HoldNote {
+            cause: AtomicU8::new(0),
+            heap: AtomicU32::new(0),
+            at_ms: AtomicU32::new(0),
+            count: AtomicU32::new(0),
+            low: AtomicU32::new(0),
+            back_ms: AtomicU32::new(0),
+        }
+    }
+
+    /// From `hold` at `now` (since boot).
+    pub fn note(&self, hold: &opendmd_core::heap_hold::Hold, now: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(y) = hold.last_yield() {
+            self.cause.store(y.cause.as_u8(), Relaxed);
+            self.heap.store(y.free, Relaxed);
+            self.at_ms.store(y.at.as_millis() as u32, Relaxed);
+        }
+        self.count.store(hold.yields(), Relaxed);
+        self.low.store(hold.low().unwrap_or(0), Relaxed);
+        let back = hold.waiting(now).map_or(0, |w| (now + w).as_millis() as u32);
+        self.back_ms.store(back, Relaxed);
+    }
+
+    /// `null`, or `{"cause","heap","ago_s","count"}`: the last give-back.
+    pub fn yielded_json(&self) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(cause) = opendmd_core::heap_hold::Cause::from_u8(self.cause.load(Relaxed)) else {
+            return "null".to_string();
+        };
+        let ago = now_ms().saturating_sub(self.at_ms.load(Relaxed)) / 1000;
+        format!(
+            r#"{{"cause":"{}","heap":{},"ago_s":{ago},"count":{}}}"#,
+            cause.name(),
+            self.heap.load(Relaxed),
+            self.count.load(Relaxed)
+        )
+    }
+
+    /// The lowest free heap while held since the take (0: not held).
+    pub fn low(&self) -> u32 {
+        self.low.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Seconds until it may be taken again (0: not waiting).
+    pub fn back_in_s(&self) -> u32 {
+        let back = self.back_ms.load(std::sync::atomic::Ordering::Relaxed);
+        back.saturating_sub(now_ms()).div_ceil(1000)
+    }
+}
+
+/// Milliseconds since boot (wraps after 49 days; the notes' ages are short).
+fn now_ms() -> u32 {
+    (crate::uclock::now_us() / 1000) as u32
+}
 
 /// The display loop's command handling (step 1: what the HTTP handlers
 /// asked), timed: (loops that handled one, µs in all (wrapping), the

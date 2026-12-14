@@ -360,7 +360,8 @@ size it has today (10,000 B); with `draw`, the box is 4,096 B bigger
 (`PsiBox::new(prog.draws())` after compiling — the program is compiled into
 a temporary first, which `retune_from` already does). The look
 (`FormulaLook`'s `LookBuffers`, 20,480 B) likewise takes 24,576 B when the
-look draws; its `TAKE_HEAP` gate (48 KB free) stays. On the ESP32 that is
+look draws (28,672 B when it paints); it is taken by need, with its bytes,
+the 20 KB yield line and 4 KB free (`opendmd_core::heap_hold`). On the ESP32 that is
 within what the device has when a formula plays (~67-77 KB free [M]) and
 within the look's measured minimums (43-45 KB free with the look held [M]);
 the still cache (§3.6) is the one that needs a gate of its own.

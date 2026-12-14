@@ -291,6 +291,15 @@ fn transition_gate(need: usize) -> bool {
         TRANSITIONS_CUT_UPLOAD.fetch_add(1, Ordering::Relaxed);
         return false;
     }
+    // A formula look held and several downloads at once: the look rides
+    // out a dip (`opendmd_core::heap_hold`) and is not given back during a
+    // dissolve, so the dissolve is cut (the emulator's look lane: three
+    // downloads beside a dissolve and a held look took the heap to 4.9 KB).
+    // Without a look, or one file at a time, dissolves run as ever.
+    if !fallback && look > 0 && crate::stream::several_at_once() {
+        TRANSITIONS_CUT.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     let ok = free_heap() as usize >= need + config::TRANSITION_HEAP_RESERVE + look
         && largest_free_block() >= 16 * 1024;
     if !ok {
@@ -2435,9 +2444,17 @@ fn main() -> Result<()> {
         // picture goes up at once: `finish_transition` only marks what the
         // panel is owed, and a still or a slow GIF's next frame may be
         // seconds away, the half-dissolved blend on the panel meanwhile.
-        if eng.is_transitioning() && crate::stream::uploads_within(config::UPLOAD_QUIET_S) {
+        // The same with a formula look held and several downloads at once
+        // (as `transition_gate`): the dissolve ends, so the look can be
+        // given back at this pass's end if the heap has a cause.
+        let look_crowded = formula_look::HELD.load(Ordering::Relaxed) && crate::stream::several_at_once();
+        if eng.is_transitioning() && (look_crowded || crate::stream::uploads_within(config::UPLOAD_QUIET_S)) {
             eng.finish_transition(&mut canvas);
-            TRANSITIONS_CUT_UPLOAD.fetch_add(1, Ordering::Relaxed);
+            if look_crowded {
+                TRANSITIONS_CUT.fetch_add(1, Ordering::Relaxed);
+            } else {
+                TRANSITIONS_CUT_UPLOAD.fetch_add(1, Ordering::Relaxed);
+            }
             // (Over a formula look already held: its picture, which takes
             // nothing new; never one that would take its buffers now.)
             if formula_look::HELD.load(Ordering::Relaxed) {
@@ -2857,21 +2874,34 @@ fn main() -> Result<()> {
         if off {
             looks.release(eng.display_mut(&mut canvas));
         }
-        // And whenever the heap runs low: the network side comes first.
-        if panel.glow_yield(looks.shown(eng.display(&canvas))) {
+        // And for a cause (an upload, the heap under the line with
+        // several downloads at once or for a while, or under the floor,
+        // `opendmd_core::heap_hold`): the network side comes first. A
+        // passing dip (a status read) is ridden out.
+        let upload = crate::stream::uploads_within(config::HOLD_UPLOAD_S);
+        let download = crate::stream::several_at_once();
+        if let Some((cause, was)) = panel.glow_yield(looks.shown(eng.display(&canvas)), upload, download) {
             log::info!(
-                "glow: heap low ({} B free), its copy given back",
-                free_heap()
+                "glow: given back for {} ({} B free, {} B after, largest {} B)",
+                cause.name(),
+                was,
+                free_heap(),
+                state::largest_free_block()
             );
         }
         state::GLOW_HELD.store(panel.glow_bytes() > 0, Ordering::Relaxed);
         // Then the formula look's buffers.
         let transitioning = eng.is_transitioning();
         state::TRANSITIONING.store(transitioning, Ordering::Relaxed);
-        if looks.yield_heap(eng.display_mut(&mut canvas), transitioning) {
+        if let Some((cause, was, low)) = looks.yield_heap(eng.display_mut(&mut canvas), transitioning, upload, download) {
             log::info!(
-                "formula look: heap low ({} B free), its buffers given back",
-                free_heap()
+                "formula look: given back for {} ({} B free, {} B after, largest {} B; lowest while held {} B); back {} s after the last cause",
+                cause.name(),
+                was,
+                free_heap(),
+                state::largest_free_block(),
+                low,
+                config::HOLD_CALM.as_secs()
             );
         }
 
