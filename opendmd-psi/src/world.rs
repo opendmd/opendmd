@@ -48,8 +48,18 @@ pub mod id {
 }
 
 /// Room for this many keys (numbers 1 to `MAX_KEYS − 1`; 0 is none): the
-/// built-ins and room to grow.
-pub const MAX_KEYS: usize = 16;
+/// built-ins and room to grow (to 15), then a Formula's cues
+/// ([`CUE_FIRST`]).
+pub const MAX_KEYS: usize = CUE_FIRST as usize + MAX_CUES;
+
+/// A Formula's cues (`cue strike = 4, 12`): at most this many …
+pub const MAX_CUES: usize = 4;
+/// … of at most this many frames each.
+pub const MAX_CUE_FRAMES: usize = 8;
+/// Cue `k` is read as key `CUE_FIRST + k` (`strike`: which of its frames
+/// went up last, from 0; `since(strike)`: the seconds since; `was(strike)`:
+/// which before that). Not in [`KEYS`]: a cue's name is the Formula's own.
+pub const CUE_FIRST: u8 = 16;
 
 /// `since` of a key that never changed: 32,767 s (Q16.16's reach, ~9 h).
 pub const SINCE_NEVER: i32 = 32767 << 16;
@@ -232,6 +242,11 @@ pub const fn is_gif_key(id: u8) -> bool {
     matches!(id, id::GIF_FRAME | id::GIF_T | id::GIF_LOOP)
 }
 
+/// Whether key `id` is one of a Formula's cues ([`CUE_FIRST`]).
+pub const fn is_cue(id: u8) -> bool {
+    id >= CUE_FIRST && id < CUE_FIRST + MAX_CUES as u8
+}
+
 /// Whether `name` is a group of dotted keys (`sun`, `moon`, `replay`).
 pub fn is_group(name: &str) -> bool {
     KEYS.iter()
@@ -243,6 +258,7 @@ pub fn range(id: u8, what: u8) -> (i32, i32) {
     match (key_by_id(id), what) {
         (_, SINCE) => (0, SINCE_NEVER),
         (Some(k), _) => (k.lo, k.hi),
+        (None, _) if is_cue(id) => (0, (MAX_CUE_FRAMES as i32 - 1) << 16),
         (None, _) => (0, 0),
     }
 }
@@ -329,6 +345,16 @@ impl World {
         self.since[l] = if loops == 0 { SINCE_NEVER } else { t.max(0) };
     }
 
+    /// Cue `k` ([`CUE_FIRST`]) as [`CueClock`] keeps it: which of its
+    /// frames went up last, which before, and the seconds since (Q16.16;
+    /// [`SINCE_NEVER`] before the first).
+    pub fn set_cue(&mut self, k: usize, which: u8, was: u8, since: i32) {
+        let i = CUE_FIRST as usize + k.min(MAX_CUES - 1);
+        self.value[i] = i32::from(which) << 16;
+        self.was[i] = i32::from(was) << 16;
+        self.since[i] = since;
+    }
+
     /// Set key `id` to `v` at once as a live change (the preview's "make it
     /// change"): `was` the value it had, `since` 0. The same value is no
     /// change.
@@ -340,4 +366,162 @@ impl World {
             self.since[i] = 0;
         }
     }
+}
+
+/// A Formula's cues, `cue NAME = f, f, …`: frames of the GIF under a GIF's
+/// own Formula, named. Cue `k` is `frames[k][..len[k]]` (frame numbers
+/// in the GIF's loop, from 0); `n` cues. In the compiled program and its
+/// psb (flag bit 3, ABI 5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Cues {
+    pub n: u8,
+    pub len: [u8; MAX_CUES],
+    pub frames: [[u16; MAX_CUE_FRAMES]; MAX_CUES],
+}
+
+impl Cues {
+    /// Cue `k`'s frames.
+    pub fn frames(&self, k: usize) -> &[u16] {
+        match self.frames.get(k) {
+            Some(f) if k < self.n as usize => &f[..(self.len[k] as usize).min(MAX_CUE_FRAMES)],
+            _ => &[],
+        }
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Well formed: at most [`MAX_CUES`] cues of 1 to [`MAX_CUE_FRAMES`]
+    /// frames, each frame at most [`MAX_GIF_FRAME`] and once in its cue,
+    /// nothing past them.
+    pub fn valid(&self) -> bool {
+        let n = self.n as usize;
+        n <= MAX_CUES
+            && (0..MAX_CUES).all(|k| {
+                let l = self.len[k] as usize;
+                if k >= n {
+                    return l == 0 && self.frames[k].iter().all(|&f| f == 0);
+                }
+                let f = &self.frames[k];
+                (1..=MAX_CUE_FRAMES).contains(&l)
+                    && f[..l].iter().all(|&v| i32::from(v) <= MAX_GIF_FRAME)
+                    && f[l..].iter().all(|&v| v == 0)
+                    && (0..l).all(|i| !f[..i].contains(&f[i]))
+            })
+    }
+}
+
+/// When each cue last went up, as the panel keeps it for a GIF's own
+/// Formula: fed every GIF frame as it goes up ([`frame`](Self::frame): a
+/// compare per cue frame), read at each of the Formula's frames
+/// ([`write`](Self::write)). Times are the GIF's own position (ms since
+/// it came on, the sum of the frames' delays), so `since(NAME)` is 0 on the
+/// refresh the frame goes up and counts in the GIF's time, as `t` does.
+/// A few bytes a cue; nothing allocated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CueClock {
+    /// When cue `k` last went up (ms), [`u32::MAX`] never.
+    at: [u32; MAX_CUES],
+    /// Which of its frames that was, and which before.
+    which: [u8; MAX_CUES],
+    was: [u8; MAX_CUES],
+    /// The GIF frame last told: its loop and its frame in the loop.
+    last: Option<(u32, u32)>,
+}
+
+impl Default for CueClock {
+    fn default() -> Self {
+        CueClock {
+            at: [u32::MAX; MAX_CUES],
+            which: [0; MAX_CUES],
+            was: [0; MAX_CUES],
+            last: None,
+        }
+    }
+}
+
+impl CueClock {
+    /// GIF frame `frame` of loop `laps` went up at `pos_ms` (the GIF's
+    /// position). A frame the player passed without telling (none does
+    /// today; a transition's steps, a lost tick) counts as gone up with
+    /// this one: the frames after the last told, in its loop, then from 0
+    /// in this one. The same frame again is nothing new; an earlier one (a
+    /// new start) starts the record again.
+    pub fn frame(&mut self, cues: &Cues, laps: u32, frame: u32, pos_ms: u32) {
+        let prev = self.last;
+        if prev == Some((laps, frame)) {
+            return;
+        }
+        if prev.is_some_and(|(l, f)| laps < l || (laps == l && frame < f)) {
+            *self = CueClock::default();
+        }
+        let prev = self.last;
+        self.last = Some((laps, frame));
+        for k in 0..(cues.n as usize).min(MAX_CUES) {
+            // The latest of its frames gone up: the highest at or before
+            // this one in this loop, else (loops passed) the highest after
+            // the last told.
+            let mut best: Option<(bool, u32, u8)> = None;
+            for (i, &f) in cues.frames(k).iter().enumerate() {
+                let f = u32::from(f);
+                let now = f <= frame && prev.is_none_or(|(l, p)| l < laps || f > p);
+                let before = !now && prev.is_some_and(|(l, p)| l < laps && f > p);
+                if now || before {
+                    let c = (now, f, i as u8);
+                    if best.is_none_or(|b| (c.0, c.1) > (b.0, b.1)) {
+                        best = Some(c);
+                    }
+                }
+            }
+            // (Only the frame itself on a first tell: none passed.)
+            if let Some((.., i)) = best.filter(|b| prev.is_some() || b.1 == frame) {
+                self.was[k] = self.which[k];
+                self.which[k] = i;
+                self.at[k] = pos_ms;
+            }
+        }
+    }
+
+    /// The cues into `world` at the GIF's position `pos_ms`.
+    pub fn write(&self, cues: &Cues, world: &mut World, pos_ms: u32) {
+        for k in 0..(cues.n as usize).min(MAX_CUES) {
+            let since = match self.at[k] {
+                u32::MAX => SINCE_NEVER,
+                at => crate::Inputs::at_ms(pos_ms.saturating_sub(at)),
+            };
+            let was = if self.at[k] == u32::MAX { 0 } else { self.was[k] };
+            world.set_cue(k, self.which[k], was, since);
+        }
+    }
+}
+
+/// The cues at `pos_ms` into a GIF whose frames last `delays` ms (the
+/// previews' and `psi check --over`'s, which know the GIF's frames ahead):
+/// what a [`CueClock`] fed every frame from the GIF's start would hold,
+/// worked out from the two loops before (each cue frame comes round once a
+/// loop). Into `world` as [`CueClock::write`].
+pub fn cues_at(cues: &Cues, delays: &[u32], pos_ms: u32, world: &mut World) {
+    let mut c = CueClock::default();
+    let n = delays.len();
+    let len: u64 = delays.iter().map(|&d| u64::from(d)).sum();
+    if n == 0 || len == 0 || cues.is_empty() {
+        c.write(cues, world, pos_ms);
+        return;
+    }
+    let laps = (u64::from(pos_ms) / len) as u32;
+    let first = laps.saturating_sub(2);
+    let mut at = u64::from(first) * len;
+    'all: for lap in first..=laps {
+        for (f, &d) in delays.iter().enumerate() {
+            if at > u64::from(pos_ms) {
+                break 'all;
+            }
+            c.frame(cues, lap, f as u32, at.min(u64::from(u32::MAX)) as u32);
+            at += u64::from(d);
+        }
+    }
+    c.write(cues, world, pos_ms);
 }

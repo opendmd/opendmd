@@ -1525,9 +1525,9 @@ Use one of the names listed, as `sun.alt` or `replay.game`.
 
 <h3 id="E976">E976 · <code>since</code> or <code>was</code> of something that isn't a built-in input</h3>
 
-> `…(…)` takes a built-in input's name, as in `…(replay.game)`: …
+> `…(…)` takes a built-in input's name, as in `…(replay.game)`, or a cue's (`cue NAME = …`): …
 
-Give it one of the built-in inputs listed (`since` and `was` follow the panel's own values, not the formula's).
+Give it one of the built-in inputs listed, or a cue's name (`since` and `was` follow the panel's own values and the GIF's frames, not the formula's).
 
 <h3 id="E977">E977 · too many built-in inputs</h3>
 
@@ -1564,5 +1564,17 @@ Say which frame first: `walk[f][u, v]`.
 > `…` has no frames: write `…[u, v]`, or declare `sprite …[n] {`
 
 Read it as `s[u, v]` and draw it as `spr(s, x, y)`, or give it frames: `sprite s[3] {` and three frames of rows.
+
+<h3 id="E983">E983 · a cue's frames</h3>
+
+> a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`
+
+List the GIF's frames by number, counting from 0, with commas between: `cue strike = 4, 12`.
+
+<h3 id="E984">E984 · too many cues</h3>
+
+> a formula has 4 cues at most, of 8 frames each at most
+
+Use at most 4 `cue` lines of at most 8 frames each; a cue's own value says which of its frames went up.
 
 <!-- psi-errors end -->

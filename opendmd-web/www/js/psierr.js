@@ -184,7 +184,9 @@ const C = [
   [979, 44, "frames need a number of rows that divides by"],
   [980, 28, "rows: a frame has 32 at most"],
   [981, 15, ": read one as `"],
-  [982, 22, "has no frames: write `"]
+  [982, 22, "has no frames: write `"],
+  [983, 29, "a cue names frames of the GIF"],
+  [984, 14, "4 cues at most"]
 ];
 // psi-errors end
 

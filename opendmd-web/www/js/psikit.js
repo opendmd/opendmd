@@ -196,7 +196,7 @@ export const TOO_HEAVY = (i) => `Too heavy for the panel: drawn the slow way, it
 // number, as `fps 100`; `smooth` only alone on its line; `forever` only after `loop`; `rate` only after `layer`. A sprite block's rows
 // are its picture, `.p`, never numbers to drag.)
 // psi-builtins: highlighter (generated from opendmd-psi/src/builtins.rs: PSI_BLESS=1 cargo test --features docs --test builtins)
-const WORDS = /^(loop|layer|part|draw|for|table|fn|line|dot|pset|rect|rectfill|circ|circfill|trifill|cls|spr|print|ink)$/, DRAWS = /^(line|dot|pset|rect|rectfill|circ|circfill|trifill|cls|spr|print|ink)$/, DECLS = /^(psi|name|about|control|look)$/;
+const WORDS = /^(loop|layer|part|draw|for|table|fn|line|dot|pset|rect|rectfill|circ|circfill|trifill|cls|spr|print|ink)$/, DRAWS = /^(line|dot|pset|rect|rectfill|circ|circfill|trifill|cls|spr|print|ink)$/, DECLS = /^(psi|name|about|control|cue|look)$/;
 // psi-builtins end
 export function marks(s, bad) {
   const draws = /^\s*draw\s*\{/m.test(s.replace(/(--|\/\/).*/g, ''));

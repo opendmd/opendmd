@@ -31,7 +31,7 @@ On the site, the search box filters the built-ins (press `/`), and
 | blends | `over`, `add`, `multiply`, `screen`, `max`, `min` |
 | keywords | `loop`, `layer`, `part`, `use`, `draw`, `for`, `table`, `fn` |
 | drawing | `line`, `dot`, `pset`, `rect`, `rectfill`, `circ`, `circfill`, `trifill`, `cls`, `spr`, `print` |
-| declarations | `psi`, `name`, `about`, `control`, `look` |
+| declarations | `psi`, `name`, `about`, `control`, `cue`, `look` |
 | words that are keywords in one place only | `fps`, `smooth`, `forever`, `sprite`, `palette`, `key`, `rate` |
 | words of the draw stage and scenes (names elsewhere) | `if`, `else`, `when`, `scene`, `tween` |
 | the picture under | `under`, `under(x, y)` |
@@ -95,7 +95,7 @@ the editor.
 | `hash(a, b)` | random 0 to 1 | <code class="psi-ex">gray(hash(px, py) &gt; 0.9)</code> |
 | `select(c, a, b)` | a when c is true (not 0), else b; or c ? a : b | <code class="psi-ex">gray(select(x &lt; 0.5, y, 1 - y))</code> |
 | `pick(k, a, b, …)` | a at k = 0, b at 1, …; else 0 | <code class="psi-ex">pal(rainbow, pick(floor(x&#42;4), 0, 0.3, 0.6, 0.9))</code> |
-| `since(replay.game)` | seconds since a built-in input last changed, 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change | <code class="psi-ex">k = max(0, 1 - since(replay.game)); hsv(replay.game, 1 - k, max(k, y))</code> |
+| `since(replay.game)` | seconds since a built-in input last changed (or a cue's frame went up), 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change | <code class="psi-ex">k = max(0, 1 - since(replay.game)); hsv(replay.game, 1 - k, max(k, y))</code> |
 | `was(replay.game)` | a built-in input's value before its last change. mix(was(k), k, min(1, since(k))) fades from the old to the new | <code class="psi-ex">hsv(mix(was(replay.game), replay.game, min(1, since(replay.game))), 1, y)</code> |
 | `digit(n, col, row)` | 1 where digit n has a pixel in the panel’s font; col 0–4, row 0–6 from the top. Add , small or , bold (chunky digits) for another font | <code class="psi-ex">gray(digit(second % 10, floor(px/4) - 14, floor(py/4)))</code> |
 | `glyph('A', col, row)` | the same for a character | <code class="psi-ex">gray(glyph('A', floor(px/4) - 14, floor(py/4)))</code> |
@@ -163,6 +163,7 @@ the editor.
 | `about "…"` | one line about it (120 at most) | <code class="psi-ex">about "A warm glow"; pal(fire, y)</code> |
 | `control speed 0..1 = 0.5 "Speed"` | a slider: its name in the formula, range, default and label (three controls at most) | <code class="psi-ex">control speed 0..2 = 1 "Speed"; loop 4; gray(frac(x - t&#42;speed/4))</code> |
 | `control mode = calm, wild` | buttons: the value is the choice’s number, 0 for the first (pick(mode, …)); two words make a switch | <code class="psi-ex">control mode = calm, wild; hsv(x, 1, pick(mode, 0.5, 1))</code> |
+| `cue strike = 4, 12` | a GIF’s own Formula: names frames of its GIF, counted from 0 (4 cues of 8 frames at most). strike is which of them went up last (0, 1, …), since(strike) the seconds since | <code class="psi-ex">cue strike = 4, 12; k = max(0, 1 - since(strike)&#42;3); hsv(x + strike/2, 1 - k, max(k, y))</code> |
 | `look screen 40` | it can be the panel’s look, drawn over the GIF with a blend and an amount (look alone is over, 100) | <code class="psi-ex">look screen 40; pal(fire, y)</code> |
 <!-- psi-builtins end -->
 

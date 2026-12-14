@@ -219,10 +219,10 @@ pub const BLENDS: [(&str, u8); fixed::BLENDS] = [
 
 /// The declarations (formula-apps.md §2.1): statements at the top of a
 /// formula that say what it is rather than draw. None is a keyword: each is
-/// one only where its shape says so (`name "…"`, `control x …`, `look`
-/// alone or with a blend or amount, `psi 1`), so a formula that set a value
+/// one only where its shape says so (`name "…"`, `control x …`, `cue x =
+/// …`, `look` alone or with a blend or amount, `psi 1`), so a formula that set a value
 /// called `name` or `look` before them still compiles.
-pub const DECLARATIONS: [&str; 5] = ["psi", "name", "about", "control", "look"];
+pub const DECLARATIONS: [&str; 6] = ["psi", "name", "about", "control", "cue", "look"];
 
 /// The language version this compiler is (`psi 1`; an unversioned formula
 /// is version 1).
@@ -278,7 +278,7 @@ pub mod cheat {
         ("hash(a, b)", "random 0 to 1", ""),
         ("select(c, a, b)", "a when c is true (not 0), else b; or c ? a : b", ""),
         ("pick(k, a, b, …)", "a at k = 0, b at 1, …; else 0", ""),
-        ("since(replay.game)", "seconds since a built-in input last changed, 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change", ""),
+        ("since(replay.game)", "seconds since a built-in input last changed (or a cue's frame went up), 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change", ""),
         ("was(replay.game)", "a built-in input's value before its last change. mix(was(k), k, min(1, since(k))) fades from the old to the new", ""),
         ("digit(n, col, row)", "1 where digit n has a pixel in the panel’s font; col 0–4, row 0–6 from the top. Add , small or , bold (chunky digits) for another font", ""),
         ("glyph('A', col, row)", "the same for a character", ""),
@@ -341,6 +341,7 @@ pub mod cheat {
         ("about \"…\"", "one line about it (120 at most)", "about \"\"\n"),
         ("control speed 0..1 = 0.5 \"Speed\"", "a slider: its name in the formula, range, default and label (three controls at most)", "control speed 0..1 = 0.5 \"Speed\"\n"),
         ("control mode = calm, wild", "buttons: the value is the choice’s number, 0 for the first (pick(mode, …)); two words make a switch", "control mode = calm, wild\n"),
+        ("cue strike = 4, 12", "a GIF’s own Formula: names frames of its GIF, counted from 0 (4 cues of 8 frames at most). strike is which of them went up last (0, 1, …), since(strike) the seconds since", "cue strike = \n"),
         ("look screen 40", "it can be the panel’s look, drawn over the GIF with a blend and an amount (look alone is over, 100)", "look\n"),
     ];
 }

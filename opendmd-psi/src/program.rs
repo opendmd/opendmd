@@ -942,6 +942,9 @@ pub struct ProgramOf<S: ?Sized> {
     pub(crate) pals: [u32; MAX_PALETTES * 32],
     /// The built-in inputs it reads ([`Ins`]).
     pub(crate) ins: Ins,
+    /// Its cues (`cue NAME = f, f, …`: frames of its GIF, read as built-in
+    /// inputs `world::CUE_FIRST + k`).
+    pub(crate) cues: crate::world::Cues,
     /// The store: the `table` constants (Q16.16, each table's entries in a
     /// row), the sprites and the texts. Its length is a power of two (the
     /// steps' reads are masked into it, whatever the program).
@@ -970,8 +973,9 @@ pub const fn store_words(used: usize) -> usize {
 
 // (The budget: 6.3 KB at P0's limits, `opendmd-notes docs/research/endless-road-v2.md`
 // §5; +1.3 KB for 768 steps, P2; the store out of the fixed part, sized
-// by the formula (ABI 3), and 26 B for the inputs.)
-const _: () = assert!(core::mem::size_of::<ProgramOf<[i32; 0]>>() <= 6_500);
+// by the formula (ABI 3), and 26 B for the inputs; 68 B for the cues, ABI 5:
+// 6,508 B.)
+const _: () = assert!(core::mem::size_of::<ProgramOf<[i32; 0]>>() <= 6_520);
 
 impl Clone for Program {
     fn clone(&self) -> Self {
@@ -998,6 +1002,7 @@ impl PartialEq for Prog {
             && self.paint == o.paint
             && self.pals == o.pals
             && self.ins == o.ins
+            && self.cues == o.cues
             && self.used() == o.used()
             && self.tables[..self.used()] == o.tables[..o.used()]
     }
@@ -1145,6 +1150,7 @@ impl Default for Program {
             paint: [0; MAX_PAINT],
             pals: [0; MAX_PALETTES * 32],
             ins: Ins::default(),
+            cues: crate::world::Cues::default(),
             tables: [0; MAX_TABLE],
         }
     }
@@ -1334,7 +1340,9 @@ impl Prog {
             m |= 128;
         }
         // (A `since`, and the GIF's own keys: they move with time.)
-        if self.ins.iter().any(|(_, b)| b >> 6 == crate::world::SINCE || crate::world::is_gif_key(b & 63)) {
+        if self.ins.iter().any(|(_, b)| {
+            b >> 6 == crate::world::SINCE || crate::world::is_gif_key(b & 63) || crate::world::is_cue(b & 63)
+        }) {
             m |= 8;
         }
         for op in &self.ops[..self.len()] {
@@ -2391,6 +2399,7 @@ impl Prog {
         self.paint.fill(0);
         self.pals.fill(0);
         self.ins = Ins::default();
+        self.cues = crate::world::Cues::default();
     }
 
     /// The built-in inputs it reads, as (key, what: `world::VALUE`,
@@ -2399,6 +2408,12 @@ impl Prog {
         self.ins
             .iter()
             .filter_map(|(_, b)| Some((crate::world::key_by_id(b & 63)?, b >> 6)))
+    }
+
+    /// Its cues (`cue NAME = f, f, …`): the GIF frames a GIF's own Formula
+    /// names, which the player tells it of ([`crate::world::CueClock`]).
+    pub fn cues(&self) -> &crate::world::Cues {
+        &self.cues
     }
 
     /// What the formula declares: its controls (defaults for the slots a
@@ -2438,7 +2453,15 @@ impl Prog {
             } else if v == S_SEED && self.uses & SEEDED != 0 {
                 "seed".into()
             } else if let Some((_, b)) = self.ins.iter().find(|&(s, _)| s == v) {
-                let name = crate::world::key_by_id(b & 63).map_or("?", |k| k.name);
+                let cue;
+                let name = match crate::world::key_by_id(b & 63) {
+                    Some(k) => k.name,
+                    None if crate::world::is_cue(b & 63) => {
+                        cue = alloc::format!("cue{}", (b & 63) - crate::world::CUE_FIRST);
+                        cue.as_str()
+                    }
+                    None => "?",
+                };
                 match b >> 6 {
                     crate::world::SINCE => alloc::format!("since({name})"),
                     crate::world::WAS => alloc::format!("was({name})"),

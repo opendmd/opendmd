@@ -498,7 +498,7 @@ fn program_is_plain_data() {
     let mut p = Program::default();
     assert!(compile_into("gray(nope)", &mut p).is_err());
     assert_eq!(p, Program::default());
-    assert!(core::mem::size_of::<crate::ProgramOf<[i32; 0]>>() <= 6_500);
+    assert!(core::mem::size_of::<crate::ProgramOf<[i32; 0]>>() <= 6_520);
 }
 
 /// Names that became functions later stay usable as values in saved
@@ -618,9 +618,10 @@ fn sizes() {
     // B before P0, 6,156 at 512 steps.)
     // (ABI 3: the store sized by the formula, after the fixed part: a
     // whole `Program`'s 1,024 numbers, a player's `Prog` its own.)
-    assert_eq!(core::mem::size_of::<Program>(), 10_536);
-    assert_eq!(core::mem::size_of::<crate::ProgramOf<[i32; 0]>>(), 6_440);
-    assert_eq!(crate::Prog::layout(256).size(), 6_440 + 1_024);
+    // (ABI 5: + 68 B, the cues.)
+    assert_eq!(core::mem::size_of::<Program>(), 10_604);
+    assert_eq!(core::mem::size_of::<crate::ProgramOf<[i32; 0]>>(), 6_508);
+    assert_eq!(crate::Prog::layout(256).size(), 6_508 + 1_024);
     // The ink plane and the paint plane's pointer (the plane itself, 4 KB
     // more, only for a formula that paints).
     assert_eq!(
@@ -4343,4 +4344,195 @@ fn a_pair_at_a_time_draws_the_same_picture() {
             assert!(pair[W * 3..] == whole[(q + H / 2) * W * 3..(q + H / 2 + 1) * W * 3], "{src}: pair {q} bottom");
         }
     }
+}
+
+// --- cues: `cue NAME = f, f, …` ----------------------------------------------------
+
+/// A `cue` line names frames of the GIF: the program carries them, `NAME`
+/// reads which went up last, `since(NAME)` the seconds since and
+/// `was(NAME)` which before (each a built-in input of its own, moving with
+/// time); it needs compiler level 3.
+#[test]
+fn a_cue_names_frames_of_the_gif() {
+    let src = "loop 1.28\ncue strike = 0, 4\ncue glow = 9\ngray(min(since(strike), 1) * x + strike/2 * y + was(strike)/4 + since(glow)/64)";
+    let mut p = Program::default();
+    let info = crate::compile_into(src, &mut p).unwrap();
+    assert_eq!(info.level, 3);
+    let c = p.cues();
+    assert_eq!((c.n, c.frames(0), c.frames(1)), (2, &[0u16, 4][..], &[9u16][..]));
+    assert_eq!(p.inputs() & 0x88, 0x88, "a cue moves with time");
+    let reads: Vec<u8> = p.ins.iter().map(|(_, b)| b).collect();
+    let cue = |k: u8, w: u8| world::input_byte(world::CUE_FIRST + k, w);
+    assert_eq!(reads, [cue(0, world::VALUE), cue(0, world::SINCE), cue(1, world::SINCE), cue(0, world::WAS)]);
+    // Before any went up: since 32767 (held to 1 here), which and was 0.
+    let mut i = Inputs::default();
+    let alone = frame_of(&p, &i);
+    assert_eq!(alone, frame_of(&compile("gray(x + 32767/64)").unwrap(), &i));
+    // The tap (frame 4) went up 0.25 s ago after the blow (0).
+    i.world.set_cue(0, 1, 0, q(0.25));
+    i.world.set_cue(1, 0, 0, q(0.5));
+    assert_eq!(frame_of(&p, &i), frame_of(&compile("gray(0.25 * x + 0.5 * y + 0.5/64)").unwrap(), &Inputs::default()));
+    // Unused cues cost nothing.
+    let p2 = compile("cue a = 1\ncue b = 2, 3\ngray(since(b) * x)").unwrap();
+    assert_eq!(p2.cues().n, 2);
+    assert_eq!(p2.ins.n, 1);
+    // A Formula without one: none, level below 3.
+    let mut p3 = Program::default();
+    assert!(crate::compile_into("gray(x)", &mut p3).unwrap().level < 3);
+    assert!(p3.cues().is_empty());
+}
+
+/// What the compiler refuses in a `cue` line.
+#[test]
+fn a_cue_line_refused() {
+    let e = |s: &str| compile(s).unwrap_err().msg;
+    let how = "a cue names frames of the GIF, whole numbers from 0 to 4095";
+    for bad in ["cue a = 1.5\ngray(a)", "cue a = -1\ngray(a)", "cue a = 4096\ngray(a)", "cue a = 1, 1\ngray(a)", "cue a = x\ngray(a)", "cue a = 1,\ngray(a)", "cue a = 1 2\ngray(a)"] {
+        assert!(e(bad).contains(how), "{bad:?}: {}", e(bad));
+    }
+    let many = "cue a = 1\ncue b = 2\ncue c2 = 3\ncue d = 4\ncue e = 5\ngray(e)";
+    assert!(e(many).contains("4 cues at most"), "{}", e(many));
+    assert!(e("cue a = 0, 1, 2, 3, 4, 5, 6, 7, 8\ngray(a)").contains("8 frames each"));
+    // Its name is its own.
+    assert!(e("cue a = 1\ncue a = 2\ngray(a)").contains("already the name of a cue"), "{}", e("cue a = 1\ncue a = 2\ngray(a)"));
+    assert!(e("cue a = 1\na = 2\ngray(a)").contains("already the name of a cue"), "{}", e("cue a = 1\na = 2\ngray(a)"));
+    assert!(e("cue fire = 1\ngray(x)").contains("palette's name"));
+    // In the header only, and not inside a function.
+    let late = "cue a = 1\nv = 2\ncue b = 2\ngray(v)";
+    assert!(e(late).contains("goes in the formula's header"), "{}", e(late));
+    assert!(compile("fn f(x, y) {\n  cue a = 1\n  gray(x)\n}\nf(x, y)").is_err());
+    // `cue` is still a name otherwise.
+    assert!(compile("cue = 0.5\ngray(cue)").is_ok());
+}
+
+/// The cues in the compiled bytes (flag bit 3, ABI 5): back as they went
+/// in; the verifier refuses a read of a cue the file does not have, and a
+/// damaged list; ABI 4 bytes are another version's.
+#[test]
+fn cues_in_the_psb() {
+    let src = "loop 1.28\ncue strike = 0, 4\ncue far = 4095, 7, 3\ngray(since(strike) * x + far/8)";
+    let b = crate::build(src).unwrap();
+    assert_eq!(&b[..4], b"PSB\x05");
+    assert_eq!(b[4] & 8, 8);
+    let c = crate::psb::cues(&b).unwrap();
+    assert_eq!((c.n, c.frames(0), c.frames(1)), (2, &[0u16, 4][..], &[4095u16, 7, 3][..]));
+    let p = crate::psb::load_boxed(&b, crate::psb::Which::Play).unwrap();
+    assert_eq!(*p.cues(), c);
+    // Without cues: no flag, no list.
+    let plain = crate::build("gray(x)").unwrap();
+    assert_eq!(plain[4] & 8, 0);
+    assert!(crate::psb::cues(&plain).unwrap().is_empty());
+    // The same bytes marked ABI 4: another version's.
+    let mut old = b.clone();
+    old[3] = 4;
+    assert_eq!(crate::psb::load_boxed(&old, crate::psb::Which::Play).err(), Some(crate::psb::OTHER_ABI));
+    // A damaged list: a frame past 4,095, a cue of no frames, 5 cues, a frame twice.
+    let at = 6 + b[5] as usize;
+    assert_eq!(b[at], 2);
+    let mut d = b.clone();
+    d[at + 3] = 0x10; // frame 0 -> 4,096
+    assert_eq!(crate::psb::load_boxed(&d, crate::psb::Which::Play).err(), Some(crate::psb::DAMAGED));
+    let mut d = b.clone();
+    d[at + 1] = 0;
+    assert!(crate::psb::load_boxed(&d, crate::psb::Which::Play).is_err());
+    let mut d = b.clone();
+    d[at] = 5;
+    assert!(crate::psb::load_boxed(&d, crate::psb::Which::Play).is_err());
+    let mut d = b.clone();
+    d[at + 4] = 0; // strike = 0, 0
+    assert!(crate::psb::cues(&d).is_err());
+    // Its cues dropped (the flag off, the list cut out): the read of cue 0
+    // and cue 1 is a key the file does not have.
+    let mut d = b.clone();
+    d[4] &= !8;
+    let n = 1 + (1 + 2 * 2) + (1 + 3 * 2);
+    d.drain(at..at + n);
+    assert_eq!(crate::psb::load_boxed(&d, crate::psb::Which::Play).err(), Some(crate::psb::DAMAGED));
+}
+
+/// The panel's cue clock fed every GIF frame, and the previews' cues
+/// worked out from the GIF's delays at a position, agree everywhere on a
+/// GIF of uneven frames; frames passed untold count as gone up with the
+/// next; a new start starts again.
+#[test]
+fn the_cue_clock_and_cues_at_agree() {
+    use world::{cues_at, CueClock, Cues, World};
+    let mut cues = Cues { n: 3, len: [2, 1, 3, 0], ..Default::default() };
+    cues.frames[0][..2].copy_from_slice(&[0, 4]);
+    cues.frames[1][..1].copy_from_slice(&[6]);
+    cues.frames[2][..3].copy_from_slice(&[7, 2, 3]);
+    assert!(cues.valid());
+    let delays = [80u32, 80, 20, 140, 80, 60, 100, 40];
+    let len: u32 = delays.iter().sum();
+    let mut clock = CueClock::default();
+    let (mut pos, mut lap, mut f) = (0u32, 0u32, 0usize);
+    let mut checked = 0;
+    while lap < 5 {
+        clock.frame(&cues, lap, f as u32, pos);
+        // Through the frame, on a 20 ms grid.
+        let mut into = 0;
+        while into < delays[f] {
+            let (mut a, mut b) = (World::default(), World::default());
+            clock.write(&cues, &mut a, pos + into);
+            cues_at(&cues, &delays, pos + into, &mut b);
+            assert_eq!(a, b, "lap {lap} frame {f} +{into} ms");
+            checked += 1;
+            into += 20;
+        }
+        pos += delays[f];
+        f += 1;
+        if f == delays.len() {
+            f = 0;
+            lap += 1;
+        }
+    }
+    assert!(checked > 100);
+    let read = |w: &World, k: u8, what: u8| w.read(world::input_byte(world::CUE_FIRST + k, what));
+    // In loop 2, 30 ms into frame 5: strike went up at frame 4 (which 1,
+    // was 0) 110 ms ago; frame 6's cue last in loop 1; cue 2 at frame 3.
+    let at = 2 * len + 80 + 80 + 20 + 140 + 80 + 30;
+    let mut w = World::default();
+    cues_at(&cues, &delays, at, &mut w);
+    assert_eq!(read(&w, 0, world::VALUE), q(1.0));
+    assert_eq!(read(&w, 0, world::WAS), 0);
+    assert_eq!(read(&w, 0, world::SINCE), Inputs::at_ms(110));
+    assert_eq!(read(&w, 1, world::SINCE), Inputs::at_ms(at - (len + 80 + 80 + 20 + 140 + 80 + 60)));
+    assert_eq!(read(&w, 2, world::VALUE), q(2.0));
+    assert_eq!(read(&w, 2, world::WAS), q(1.0));
+    // Before frame 6 ever went up: never.
+    let mut w = World::default();
+    cues_at(&cues, &delays, 100, &mut w);
+    assert_eq!(read(&w, 1, world::SINCE), world::SINCE_NEVER);
+    assert_eq!(read(&w, 0, world::SINCE), Inputs::at_ms(100));
+    // Frames passed untold (3 to 5): cue 2's 3 and strike's 4 go up with 5.
+    let mut c = CueClock::default();
+    c.frame(&cues, 0, 1, 80);
+    c.frame(&cues, 0, 5, 400);
+    let mut w = World::default();
+    c.write(&cues, &mut w, 410);
+    assert_eq!(read(&w, 0, world::VALUE), q(1.0));
+    assert_eq!(read(&w, 0, world::SINCE), Inputs::at_ms(10));
+    assert_eq!(read(&w, 2, world::VALUE), q(2.0));
+    // Across a loop untold: from frame 7 of loop 0 to frame 1 of loop 1,
+    // strike's 0 went up (this loop's beats the last loop's 7).
+    let mut c = CueClock::default();
+    c.frame(&cues, 0, 7, 560);
+    c.frame(&cues, 1, 1, 680);
+    let mut w = World::default();
+    c.write(&cues, &mut w, 680);
+    assert_eq!(read(&w, 0, world::VALUE), 0);
+    assert_eq!(read(&w, 0, world::SINCE), 0);
+    assert_eq!(read(&w, 2, world::VALUE), 0, "7 went up when first told");
+    // The first frame told counts only itself; a new start starts again.
+    let mut c = CueClock::default();
+    c.frame(&cues, 0, 5, 400);
+    let mut w = World::default();
+    c.write(&cues, &mut w, 400);
+    assert_eq!(read(&w, 0, world::SINCE), world::SINCE_NEVER);
+    c.frame(&cues, 0, 6, 460);
+    c.frame(&cues, 0, 0, 0);
+    let mut w = World::default();
+    c.write(&cues, &mut w, 10);
+    assert_eq!(read(&w, 1, world::SINCE), world::SINCE_NEVER);
+    assert_eq!(read(&w, 0, world::SINCE), Inputs::at_ms(10));
 }

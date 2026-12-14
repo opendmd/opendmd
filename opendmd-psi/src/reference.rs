@@ -107,6 +107,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("about \"…\"", "about \"A warm glow\"; pal(fire, y)"),
     ("control speed 0..1 = 0.5 \"Speed\"", "control speed 0..2 = 1 \"Speed\"; loop 4; gray(frac(x - t*speed/4))"),
     ("control mode = calm, wild", "control mode = calm, wild; hsv(x, 1, pick(mode, 0.5, 1))"),
+    ("cue strike = 4, 12", "cue strike = 4, 12; k = max(0, 1 - since(strike)*3); hsv(x + strike/2, 1 - k, max(k, y))"),
     ("look screen 40", "look screen 40; pal(fire, y)"),
 ];
 

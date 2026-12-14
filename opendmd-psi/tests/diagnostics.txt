@@ -735,7 +735,7 @@ loop 4
 v = x
 name "Late"
 gray(v)
---- 3:1 `name` goes in the formula's header, at its top among the `name`, `about`, `control`, `look`, `loop` and `smooth` lines, before its other lines
+--- 3:1 `name` goes in the formula's header, at its top among the `name`, `about`, `control`, `cue`, `look`, `loop` and `smooth` lines, before its other lines
 
 === E952
 name "a"
@@ -1030,7 +1030,7 @@ gray(sun.height)
 === E976
 v = 0.5
 gray(since(v))
---- 2:12 `since(…)` takes a built-in input's name, as in `since(replay.game)`: daylight, sun.alt, moon.phase, season, yearday, night, bright, replay.playing, replay.platform, replay.game, gif.frame, gif.t, gif.loop
+--- 2:12 `since(…)` takes a built-in input's name, as in `since(replay.game)`, or a cue's (`cue NAME = …`): daylight, sun.alt, moon.phase, season, yearday, night, bright, replay.playing, replay.platform, replay.game, gif.frame, gif.t, gif.loop
 
 === E977
 gray((daylight + sun.alt + moon.phase + season + yearday + night + bright + replay.playing + replay.platform + replay.game + since(daylight) + since(sun.alt) + since(moon.phase) + since(season) + since(yearday) + since(night) + since(bright) + since(replay.playing) + since(replay.platform) + since(replay.game) + was(daylight) + was(sun.alt) + was(moon.phase) + was(season) + was(yearday)) * x)
@@ -1129,3 +1129,17 @@ sprite s {
 }
 gray(s[0][px, py])
 --- 5:6 `s` has no frames: write `s[u, v]`, or declare `sprite s[n] {`
+
+=== E983
+cue strike = 4, 12.5
+gray(since(strike))
+--- 1:17 a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`
+
+=== E984
+cue a = 1
+cue b = 2
+cue c2 = 3
+cue d = 4
+cue e = 5
+gray(since(e))
+--- 5:1 a formula has 4 cues at most, of 8 frames each at most

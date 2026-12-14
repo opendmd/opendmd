@@ -1227,8 +1227,8 @@ pub const ERRORS: &[ErrorDoc] = &[
     ErrorDoc {
         code: 976,
         title: "`since` or `was` of something that isn't a built-in input",
-        sentence: "`…(…)` takes a built-in input's name, as in `…(replay.game)`: …",
-        fix: "Give it one of the built-in inputs listed (`since` and `was` follow the panel's own values, not the formula's).",
+        sentence: "`…(…)` takes a built-in input's name, as in `…(replay.game)`, or a cue's (`cue NAME = …`): …",
+        fix: "Give it one of the built-in inputs listed, or a cue's name (`since` and `was` follow the panel's own values and the GIF's frames, not the formula's).",
         matches: &["takes a built-in input's name"],
     },
     ErrorDoc {
@@ -1272,6 +1272,20 @@ pub const ERRORS: &[ErrorDoc] = &[
         sentence: "`…` has no frames: write `…[u, v]`, or declare `sprite …[n] {`",
         fix: "Read it as `s[u, v]` and draw it as `spr(s, x, y)`, or give it frames: `sprite s[3] {` and three frames of rows.",
         matches: &["has no frames: write `"],
+    },
+    ErrorDoc {
+        code: 983,
+        title: "a cue's frames",
+        sentence: "a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`",
+        fix: "List the GIF's frames by number, counting from 0, with commas between: `cue strike = 4, 12`.",
+        matches: &["a cue names frames of the GIF"],
+    },
+    ErrorDoc {
+        code: 984,
+        title: "too many cues",
+        sentence: "a formula has 4 cues at most, of 8 frames each at most",
+        fix: "Use at most 4 `cue` lines of at most 8 frames each; a cue's own value says which of its frames went up.",
+        matches: &["4 cues at most"],
     },
 ];
 

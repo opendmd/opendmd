@@ -14,9 +14,12 @@
 //! ```text
 //! "PSB" ABI(u8)  flags(u8: bit 0, a look program follows; bit 1, the
 //!                       programs declare controls or a look: their meta;
-//!                       bit 2, they read built-in inputs: their list)
+//!                       bit 2, they read built-in inputs: their list;
+//!                       bit 3, the Formula has cues: their list)
 //! name_len(u8) name(UTF-8, ≤ 60)
+//! [cues]                                                  (with flag bit 3)
 //! program [look program]
+//! cues    = n(u8: 1 to 4)  n × (len(u8: 1 to 8)  len × frame(u16, ≤ 4,095))
 //! program = len(u16) header ops init tables paint store meta ins   (len: the bytes after it)
 //! header  = frame_end draw_end row_end pixel_end (u16 each)
 //!           n_scalars regs uses frame_ms (u8 each)  loop_ms(u32)
@@ -38,6 +41,10 @@
 //! are every frame's, and `spr`'s paint takes a fifth value, the frame (0
 //! for a plain sprite, whose store words are as before).
 //!
+//! ABI 5 (after 1.1.0): cues (`cue strike = 4, 12`), frames of a GIF's
+//! own Formula's GIF, read as built-in inputs `world::CUE_FIRST + k` (keys
+//! an ABI 4 player does not know).
+//!
 //! A program is *portable*: laid out by the compiler but not narrowed or
 //! fused, and with no lane-loop marks (every `FOR`'s `c` 0). [`ABI`]
 //! changes whenever what a program means does; a player refuses another
@@ -55,12 +62,13 @@ use alloc::vec::Vec;
 /// The program format and the meaning of its steps. Bumped with any change
 /// to either; the web app reads the player's from `/api/status`
 /// (`psi_abi`) and the www pack carries the compiler that writes it.
-pub const ABI: u8 = 4;
+pub const ABI: u8 = 5;
 
 const MAGIC: &[u8; 3] = b"PSB";
 const F_LOOK: u8 = 1;
 const F_META: u8 = 2;
 const F_INS: u8 = 4;
+const F_CUES: u8 = 8;
 /// A Formula's name: 60 characters (the compiler's `MAX_NAME_TEXT`), so
 /// at most this many bytes.
 pub const MAX_NAME: usize = 240;
@@ -208,10 +216,12 @@ fn write(o: &mut dyn Sink, name: &str, play: &Prog, look: Option<&Prog>) {
     let meta =
         *play.meta() != Meta::default() || look.is_some_and(|l| *l.meta() != Meta::default());
     let ins = play.ins.n != 0 || look.is_some_and(|l| l.ins.n != 0);
+    let cues = &play.cues;
     o.push(
         if look.is_some() { F_LOOK } else { 0 }
             | if meta { F_META } else { 0 }
-            | if ins { F_INS } else { 0 },
+            | if ins { F_INS } else { 0 }
+            | if cues.is_empty() { 0 } else { F_CUES },
     );
     let cut = name
         .char_indices()
@@ -220,6 +230,17 @@ fn write(o: &mut dyn Sink, name: &str, play: &Prog, look: Option<&Prog>) {
         .min(MAX_NAME);
     o.push(cut as u8);
     o.extend_from_slice(&name.as_bytes()[..cut]);
+    if !cues.is_empty() {
+        let n = (cues.n as usize).min(crate::world::MAX_CUES);
+        o.push(n as u8);
+        for k in 0..n {
+            let f = cues.frames(k);
+            o.push(f.len() as u8);
+            for v in f {
+                o.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
     put_program(o, play, meta, ins);
     if let Some(l) = look {
         put_program(o, l, meta, ins);
@@ -317,9 +338,15 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The header: (whether it has a look program, its name, where its first
-/// program starts).
+/// The header: (its flags, its name, where its first program starts);
+/// its cues, when it has them, are read past ([`cues`]).
 fn head(b: &[u8]) -> Result<(u8, &str, usize), Refusal> {
+    let (flags, name, at, _) = head_cues(b)?;
+    Ok((flags, name, at))
+}
+
+/// [`head`] and the cues.
+fn head_cues(b: &[u8]) -> Result<(u8, &str, usize, crate::world::Cues), Refusal> {
     if b.len() < 6 || &b[..3] != MAGIC {
         return Err(NOT_PSB);
     }
@@ -331,7 +358,7 @@ fn head(b: &[u8]) -> Result<(u8, &str, usize), Refusal> {
     }
     let mut r = Reader { b, at: 4 };
     let flags = r.u8()?;
-    if flags & !(F_LOOK | F_META | F_INS) != 0 {
+    if flags & !(F_LOOK | F_META | F_INS | F_CUES) != 0 {
         return Err(NOT_PSB);
     }
     let n = r.u8()? as usize;
@@ -339,7 +366,34 @@ fn head(b: &[u8]) -> Result<(u8, &str, usize), Refusal> {
         return Err(NOT_PSB);
     }
     let name = core::str::from_utf8(r.take(n)?).map_err(|_| NOT_PSB)?;
-    Ok((flags, name, r.at))
+    let mut cues = crate::world::Cues::default();
+    if flags & F_CUES != 0 {
+        let n = r.u8()? as usize;
+        if n == 0 || n > crate::world::MAX_CUES {
+            return Err(DAMAGED);
+        }
+        cues.n = n as u8;
+        for k in 0..n {
+            let l = r.u8()? as usize;
+            if l == 0 || l > crate::world::MAX_CUE_FRAMES {
+                return Err(DAMAGED);
+            }
+            cues.len[k] = l as u8;
+            for v in &mut cues.frames[k][..l] {
+                *v = r.u16()?;
+            }
+        }
+        if !cues.valid() {
+            return Err(DAMAGED);
+        }
+    }
+    Ok((flags, name, r.at, cues))
+}
+
+/// A compiled Formula's cues (none when it has none), or why the bytes are
+/// not one.
+pub fn cues(b: &[u8]) -> Result<crate::world::Cues, Refusal> {
+    head_cues(b).map(|h| h.3)
 }
 
 /// A compiled Formula's name ("" when it has none), or why the bytes are
@@ -383,7 +437,7 @@ pub fn load_portable(b: &[u8], which: Which, prog: &mut Prog) -> Result<(), Refu
 }
 
 fn load_raw(b: &[u8], which: Which, prog: &mut Prog) -> Result<(), Refusal> {
-    let (flags, _, at) = head(b)?;
+    let (flags, _, at, cues) = head_cues(b)?;
     let look = flags & F_LOOK != 0;
     let mut r = Reader { b, at };
     let len = r.u16()? as usize;
@@ -484,6 +538,7 @@ fn load_raw(b: &[u8], which: Which, prog: &mut Prog) -> Result<(), Refusal> {
     if r.at != body.len() {
         return Err(NOT_PSB);
     }
+    prog.cues = cues;
     Ok(())
 }
 
@@ -516,7 +571,7 @@ fn verify_codes(p: &Prog, fused: bool) -> Result<(), Refusal> {
     if p.uses & !127 != 0 || !matches!(p.frame_ms, 0 | 10 | 20 | 40) || p.loop_ms > 3_600_000 {
         return bad;
     }
-    if verify_meta(&p.meta).is_err() {
+    if verify_meta(&p.meta).is_err() || !p.cues.valid() {
         return bad;
     }
     // The built-in inputs: known keys, each read once, in slots of their
@@ -527,7 +582,11 @@ fn verify_codes(p: &Prog, fused: bool) -> Result<(), Refusal> {
         if (ins.base as usize) < S_FIRST_FREE as usize
             || ins.base as usize + keys.len() > ns
             || keys.iter().any(|&b| {
-                b >> 6 > crate::world::WAS || crate::world::key_by_id(b & 63).is_none()
+                let id = b & 63;
+                b >> 6 > crate::world::WAS
+                    || (crate::world::key_by_id(id).is_none()
+                        && !(crate::world::is_cue(id)
+                            && id - crate::world::CUE_FIRST < p.cues.n))
             })
             || keys.windows(2).any(|w| w[0] >= w[1])
         {

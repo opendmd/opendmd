@@ -2274,6 +2274,8 @@ struct Local<'s> {
     counter: bool,
     /// A `control` line's name (it keeps it: E203).
     control: bool,
+    /// A `cue` line's name (as a control's, kept; `control` is set too).
+    cue: bool,
     /// The scope it was set in ([`Parser::scopes`]).
     scope: u16,
 }
@@ -2493,6 +2495,8 @@ struct Decls {
     slots: [Id; 3],
     own: u8,
     text: Declared,
+    /// The `cue` lines' frames ([`crate::world::Cues`]).
+    cues: crate::world::Cues,
 }
 
 /// Where a formula's declarations are in its source (byte ranges), for
@@ -2512,6 +2516,9 @@ pub struct Declared {
     /// How many of them are the formula's own `control` lines (slots a, b,
     /// c in order); the rest are its parts'.
     pub own: u8,
+    /// Each `cue` line's name, in order (cue k, `world::CUE_FIRST + k`;
+    /// its frames are the program's, [`Program::cues`]).
+    pub cues: [Option<(u32, u32)>; crate::world::MAX_CUES],
 }
 
 /// A `control` line's pieces ([`Declared`]).
@@ -3025,6 +3032,19 @@ impl<'s> Parser<'s> {
         let f = if since { "since" } else { "was" };
         self.next();
         let n = self.peek();
+        let what = if since {
+            crate::world::SINCE
+        } else {
+            crate::world::WAS
+        };
+        if n.tok == Tok::Name {
+            if let Some(k) = self.cue_named(self.text(n)) {
+                self.next();
+                let close = self.expect(Tok::RParen, "`)`")?;
+                let byte = crate::world::input_byte(crate::world::CUE_FIRST + k, what);
+                return self.dag.key(byte, (t.start, close.end));
+            }
+        }
         let key = if n.tok == Tok::Name {
             self.next();
             let name = self.text(n);
@@ -3047,17 +3067,20 @@ impl<'s> Parser<'s> {
             // E976.
             return self.err(
                 n,
-                format!("`{f}(…)` takes a built-in input's name, as in `{f}(replay.game)`: {all}"),
+                format!("`{f}(…)` takes a built-in input's name, as in `{f}(replay.game)`, or a cue's (`cue NAME = …`): {all}"),
             );
         };
         let close = self.expect(Tok::RParen, "`)`")?;
-        let what = if since {
-            crate::world::SINCE
-        } else {
-            crate::world::WAS
-        };
         self.dag
             .key(crate::world::input_byte(k.id, what), (t.start, close.end))
+    }
+
+    /// The cue named `name` (its number, from 0), if the formula has one.
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn cue_named(&self, name: &str) -> Option<u8> {
+        let l = self.lookup_local(name).filter(|l| l.cue)?;
+        let b = key_byte(self.dag.nodes.get(l.id as usize)?)?;
+        Some((b & 63) - crate::world::CUE_FIRST)
     }
 
     /// `phase`, the position in the loop from 0 to 1: `t / LOOP`, the loop
@@ -3909,7 +3932,7 @@ impl<'s> Parser<'s> {
             ("palette", self.palette_names[k].at)
         } else {
             match (control, local) {
-                (Some(l), _) => ("control", l.at),
+                (Some(l), _) => (if l.cue { "cue" } else { "control" }, l.at),
                 (_, Some(l)) if matches!(kind, Naming::Thing | Naming::Control) => {
                     (if l.counter { "loop counter" } else { "value" }, l.at)
                 }
@@ -3950,6 +3973,7 @@ impl<'s> Parser<'s> {
                 in_frame,
                 counter: false,
                 control: false,
+                cue: false,
                 scope: self.scope,
             },
         )?;
@@ -5708,6 +5732,7 @@ impl<'s> Parser<'s> {
                 in_frame: false,
                 counter: true,
                 control: false,
+                cue: false,
                 scope: self.scope,
             },
         )?;
@@ -6080,6 +6105,7 @@ impl<'s> Parser<'s> {
                     in_frame: false,
                     counter: false,
                     control: false,
+                    cue: false,
                     scope: self.scope,
                 },
             )?;
@@ -6704,6 +6730,7 @@ impl<'s> Parser<'s> {
         match w {
             "name" | "about" => n.tok == Tok::Str || bare,
             "control" => n.tok == Tok::Name,
+            "cue" => n.tok == Tok::Name && self.tok(self.pos + 2).tok == Tok::Assign,
             "psi" => n.tok != Tok::Assign,
             "look" => bare,
             _ => false,
@@ -6722,7 +6749,7 @@ impl<'s> Parser<'s> {
         }
         self.fail_at(
             t,
-            format!("`{w}` goes in the formula's header, at its top among the `name`, `about`, `control`, `look`, `loop` and `smooth` lines, before its other lines"),
+            format!("`{w}` goes in the formula's header, at its top among the `name`, `about`, `control`, `cue`, `look`, `loop` and `smooth` lines, before its other lines"),
         )
     }
 
@@ -6780,6 +6807,7 @@ impl<'s> Parser<'s> {
                         *(if k == 0 { &mut d.name } else { &mut d.about }) = Some(inner);
                     }
                 }
+                "cue" => self.cue(t, host)?,
                 "look" => {
                     self.once(t, &mut seen[2])?;
                     let (blend, amount) = self.look_line()?;
@@ -7061,6 +7089,7 @@ impl<'s> Parser<'s> {
                     in_frame: false,
                     counter: false,
                     control: true,
+                    cue: false,
                     scope: self.scope,
                 },
             )?;
@@ -7080,6 +7109,77 @@ impl<'s> Parser<'s> {
                 words: words.map(|(a, b, _)| (a.start as u32, b.end as u32)),
             });
         }
+        Ok(())
+    }
+
+    /// `cue NAME = f, f, …` at `kw`: frames of the GIF under a GIF's own
+    /// Formula, named (`crate::world::Cues`). `NAME` reads which of them
+    /// went up last (0, 1, …), `since(NAME)` the seconds since, `was(NAME)`
+    /// which before. E983 a frame that is not a whole number from 0 to
+    /// 4,095 (or twice); E984 too many. (Only the formula's own header
+    /// has declarations: `host`.)
+    #[inline(never)]
+    #[cfg_attr(target_arch = "xtensa", optimize(size))]
+    fn cue(&mut self, kw: Token, host: bool) -> Result<(), Error> {
+        // E983.
+        const HOW: &str = "a cue names frames of the GIF, whole numbers from 0 to 4095, each once: `cue strike = 4, 12`";
+        debug_assert!(host);
+        let nt = self.next();
+        let name = self.new_name(nt, Naming::Control)?;
+        self.expect(Tok::Assign, "`=`")?;
+        let k = self.decls().cues.n as usize;
+        if k == crate::world::MAX_CUES {
+            // E984.
+            return self.err(kw, "a formula has 4 cues at most, of 8 frames each at most");
+        }
+        let mut frames = [0u16; crate::world::MAX_CUE_FRAMES];
+        let mut n = 0usize;
+        loop {
+            let v = self.next();
+            let f = match v.tok {
+                Tok::Num(f) if f & 0xffff == 0 && (0..=crate::world::MAX_GIF_FRAME << 16).contains(&f) => (f >> 16) as u16,
+                _ => return self.err(v, HOW),
+            };
+            if frames[..n].contains(&f) {
+                return self.err(v, HOW);
+            }
+            if n == crate::world::MAX_CUE_FRAMES {
+                // E984.
+                return self.err(v, "a formula has 4 cues at most, of 8 frames each at most");
+            }
+            frames[n] = f;
+            n += 1;
+            if self.peek().tok != Tok::Comma {
+                break;
+            }
+            self.next();
+        }
+        let e = self.peek();
+        if !matches!(e.tok, Tok::Newline | Tok::Eof | Tok::RBrace) {
+            return self.err(e, HOW);
+        }
+        self.level = self.level.max(3);
+        let at = (nt.start, nt.end);
+        let byte = crate::world::input_byte(crate::world::CUE_FIRST + k as u8, crate::world::VALUE);
+        let id = self.dag.key(byte, at)?;
+        try_push(
+            &mut self.locals,
+            Local {
+                name,
+                id,
+                at: nt.start,
+                in_frame: false,
+                counter: false,
+                control: true,
+                cue: true,
+                scope: self.scope,
+            },
+        )?;
+        let d = self.decls();
+        d.cues.n = k as u8 + 1;
+        d.cues.len[k] = n as u8;
+        d.cues.frames[k] = frames;
+        d.text.cues[k] = Some((nt.start as u32, nt.end as u32));
         Ok(())
     }
 
@@ -7135,7 +7235,8 @@ pub struct Info {
     /// OpenDMD 1.1's (the built-in `phase`, a `smooth` line, or a
     /// declaration below a `loop`, `fps` or `smooth` line in the header,
     /// which 1.0 refused). A level only grows; a panel's web app says its
-    /// own (`feat`, js/formulas.js).
+    /// own (`feat`, js/formulas.js). 2: a sprite's frames (psb ABI 4); 3:
+    /// a `cue` line (ABI 5).
     pub level: u8,
     /// Numbers the store holds as laid out (tables, sprites and texts, each
     /// at a multiple of 4, runs alike once): what [`MAX_TABLE`] bounds
@@ -8231,6 +8332,7 @@ fn declarations(
         ));
     }
     prog.meta = decl.meta;
+    prog.cues = decl.cues;
     if let Some(d) = declared {
         *d = decl.text;
         d.own = decl.own;

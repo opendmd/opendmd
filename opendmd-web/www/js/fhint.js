@@ -45,7 +45,7 @@ const FUNCS = [
   ['hash(a, b)', 'random 0 to 1'],
   ['select(c, a, b)', 'a when c is true (not 0), else b; or c ? a : b'],
   ['pick(k, a, b, …)', 'a at k = 0, b at 1, …; else 0'],
-  ['since(replay.game)', 'seconds since a built-in input last changed, 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change'],
+  ['since(replay.game)', 'seconds since a built-in input last changed (or a cue\'s frame went up), 32767 if it never has. max(0, 1 - since(replay.game)) flashes on a change'],
   ['was(replay.game)', 'a built-in input\'s value before its last change. mix(was(k), k, min(1, since(k))) fades from the old to the new'],
   ['digit(n, col, row)', '1 where digit n has a pixel in the panel’s font; col 0–4, row 0–6 from the top. Add , small or , bold (chunky digits) for another font'],
   ['glyph(\'A\', col, row)', 'the same for a character'],
@@ -104,6 +104,7 @@ const DECLS = [
   ['about "…"', 'one line about it (120 at most)', 'about ""\n'],
   ['control speed 0..1 = 0.5 "Speed"', 'a slider: its name in the formula, range, default and label (three controls at most)', 'control speed 0..1 = 0.5 "Speed"\n'],
   ['control mode = calm, wild', 'buttons: the value is the choice’s number, 0 for the first (pick(mode, …)); two words make a switch', 'control mode = calm, wild\n'],
+  ['cue strike = 4, 12', 'a GIF’s own Formula: names frames of its GIF, counted from 0 (4 cues of 8 frames at most). strike is which of them went up last (0, 1, …), since(strike) the seconds since', 'cue strike = \n'],
   ['look screen 40', 'it can be the panel’s look, drawn over the GIF with a blend and an amount (look alone is over, 100)', 'look\n']
 ];
 const NAMES = [
@@ -212,7 +213,8 @@ const NAMES = [
   ['name', 81],
   ['about', 82],
   ['control', 83],
-  ['look', 85],
+  ['cue', 85],
+  ['look', 86],
   ['fire', 50],
   ['ice', 50],
   ['ocean', 50],
@@ -222,7 +224,7 @@ const NAMES = [
   ['over', 43],
   ['add', 43],
   ['multiply', 43],
-  ['screen', 85],
+  ['screen', 86],
   ['normal', -1],
   ['small', 34],
   ['bold', 34]
