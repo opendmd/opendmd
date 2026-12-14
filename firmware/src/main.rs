@@ -585,6 +585,23 @@ fn arm_beam(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &
     opendmd_core::fx_psi::arm_beam(!off && panel.beam_ok() && !looks.is_on() && !eng.is_transitioning());
 }
 
+/// A formula look streamed to the panel, paced to the scan: a Formula's
+/// frames under it are held on the refresh grid with room for the stream
+/// (`fx_psi::set_look_over`; a GIF's frames are far enough apart as they
+/// are). Not with the panel dark nor while a transition runs. True when
+/// it is so: the look's own frames then ride on the Formula's (a frame of
+/// the look's own between them, streamed too, had no room for its wait).
+#[cfg(feature = "psi")]
+#[inline(never)]
+fn look_over(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &opendmd_core::engine::Engine) -> bool {
+    let over = (!off && looks.streamed() && !eng.is_transitioning())
+        .then(|| panel.look_over_us())
+        .flatten();
+    let (cycle, extra) = over.unwrap_or((0, 0));
+    opendmd_core::fx_psi::set_look_over(cycle, extra);
+    over.is_some()
+}
+
 /// `FW_PAD_KB` (a measurement build only; `OPENDMD_PAD_KB` at build
 /// time): that many KB of dead bytes at the start of flash text
 /// (`.flash_pad`, hub75_shim's opendmd_pad.lf), so every function in flash
@@ -899,6 +916,10 @@ fn main() -> Result<()> {
     #[cfg(feature = "connect")]
     let mut remote_dirty: Option<Instant> = None;
     let mut formula_on = false;
+    // The last file frame was a Formula's held for the streamed look over
+    // it (`look_over`, `fx_psi::take_look_held`): the look's own frames
+    // ride on the Formula's.
+    let mut look_carried = false;
     // The file frame last published to status, `(ordinal, frame)`: a
     // transition step that decoded nothing moves the picture but not the
     // file's position.
@@ -2448,6 +2469,15 @@ fn main() -> Result<()> {
         // leaves out a Formula's first frame and its JIT trial.
         #[cfg(feature = "psi")]
         arm_beam(off, &panel, &looks, eng);
+        // A streamed look over a Formula: its frames held for the stream,
+        // the look's own frames riding on them (`look_over`).
+        #[cfg(feature = "psi")]
+        let look_over_formula = look_over(off, &panel, &looks, eng) && look_carried;
+        #[cfg(not(feature = "psi"))]
+        let look_over_formula = {
+            let _ = look_carried;
+            false
+        };
         // A dissolve begun before an upload came in (the gate cuts those
         // after it) ends now, its 24 KB given back before the upload's
         // frames pile up: in the emulator's bursts the lowest heaps (14.7
@@ -2581,10 +2611,19 @@ fn main() -> Result<()> {
                 looks.frame(&playing, epoch.at(look_start));
                 // (A look streamed to the panel writes its rows as it draws
                 // them, paced as the blit below would be: the same budget.)
-                let look_budget = Budget::frame(
-                    us(next_frame_at.saturating_sub(tick_now))
-                        .saturating_sub(uclock::span(tick_start, uclock::now_us())),
-                );
+                let look_left = us(next_frame_at.saturating_sub(tick_now))
+                    .saturating_sub(uclock::span(tick_start, uclock::now_us()));
+                // (A Formula's frame held on the refresh grid for it: the
+                // stream waits as it must, `fx_psi::set_look_over`.)
+                #[cfg(feature = "psi")]
+                let held = opendmd_core::fx_psi::take_look_held();
+                #[cfg(not(feature = "psi"))]
+                let held = false;
+                let look_budget = if held { Budget::held(look_left) } else { Budget::frame(look_left) };
+                // (A transition's step is not the file's frame: as it was.)
+                if !transitioning {
+                    look_carried = held;
+                }
                 let pic = looks.apply(epoch.at(look_start), eng.display_mut(&mut canvas), decode_us, &mut panel, look_budget);
                 tick_us += uclock::since(look_start).saturating_sub(formula_look::stream_wait_us()) + std::mem::take(&mut look_us);
                 // With `panel_sync` the blit may wait for the scan, as
@@ -2733,6 +2772,7 @@ fn main() -> Result<()> {
                 let glow_wait = panel.glow_wait().map(|w| w.max(Duration::from_millis(1)));
                 let look_wait = looks
                     .due(transitioning)
+                    .filter(|_| !look_over_formula)
                     .map(|d| d.saturating_sub(now).max(Duration::from_millis(1)));
                 let glow_wait = match (glow_wait, look_wait) {
                     (Some(a), Some(b)) => Some(a.min(b)),
@@ -2833,8 +2873,11 @@ fn main() -> Result<()> {
                 let transitioning = eng.is_transitioning();
                 let room = Duration::from_micros(u64::from(looks.avg_us()) + LOOK_BLIT_US);
                 let file_soon = eng.frame_due().is_some_and(|d| d.saturating_sub(at) < room);
+                // (Under a streamed look a Formula's frames carry the
+                // look's own: `look_over`.)
                 if !eng.is_paused()
                     && !file_soon
+                    && !look_over_formula
                     && looks.due(transitioning).is_some_and(|d| d <= at)
                 {
                     let t = uclock::now_us();
@@ -2857,7 +2900,7 @@ fn main() -> Result<()> {
                 // further than the frame: a flat 5 ms made it up to 5 ms
                 // late, which nothing counted.
                 let due = eng.frame_due().filter(|_| !eng.is_paused());
-                let look_due = looks.due(transitioning).filter(|_| !eng.is_paused());
+                let look_due = looks.due(transitioning).filter(|_| !eng.is_paused() && !look_over_formula);
                 let due = match (due, look_due) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),

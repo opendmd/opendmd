@@ -99,6 +99,10 @@ pub struct PsiFx {
     /// The last frame went to the blit: the racer's `fits` is asked again
     /// (its dwell), whatever the frame's estimate.
     blitted_last: bool,
+    /// This frame is under a streamed look ([`set_look_over`]): held on
+    /// the refresh grid for the look's paced stream (`look_end`), its `t`
+    /// the frame's own as a raced frame's. Decided in `frame_inner`.
+    under_look: bool,
     /// Never on the JIT: `vm` on its options ([`jit_refusal`]).
     vm_only: bool,
     /// The JIT's kernel for the pixel stage (the ESP32 with `psi-jit`).
@@ -999,10 +1003,84 @@ fn beam_hooks() -> Option<BeamHooks> {
     if !armed {
         return None;
     }
+    beam_installed()
+}
+
+/// The beam's hooks whether or not this tick may race (a streamed look's
+/// frames read the scan's position through them: [`set_look_over`]).
+fn beam_installed() -> Option<BeamHooks> {
     #[cfg(not(test))]
     return *BEAM.lock().unwrap();
     #[cfg(test)]
     return BEAM.with(|b| b.get());
+}
+
+/// A formula look streamed to the panel over the Formula on screen
+/// ([`set_look_over`]): the refresh (µs) and what the look's stream adds
+/// to each of the Formula's frames (µs: its rows' drawing and writes); 0
+/// and 0 with none.
+#[cfg(not(test))]
+static LOOK_OVER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+#[cfg(test)]
+thread_local! {
+    static LOOK_OVER: [AtomicU32; 2] = const { [AtomicU32::new(0), AtomicU32::new(0)] };
+}
+
+/// The player's say for the next tick: a formula look is streamed to the
+/// panel over the Formula on screen, its rows paced to the scan as they
+/// are drawn (firmware `Panel::stream`), on a refresh of `cycle_us`, each
+/// of the Formula's frames costing the stream `extra_us` more (`0, 0`:
+/// none). The Formula's frames are then held a whole number of refreshes
+/// that leaves the stream its wait for the scan, as a blitted frame's are
+/// ([`blit_hold`]), and locked onto the scan: before 1.1.0-cue.4 they
+/// kept their own grid (every 10 ms for a `smooth` one), the stream found
+/// no time to wait for the scan in most of them, gave up and wrote at
+/// once, and ~45% of them tore (the rig: Lighthouse under a tint look).
+pub fn set_look_over(cycle_us: u32, extra_us: u32) {
+    let set = |l: &[AtomicU32; 2]| {
+        l[0].store(cycle_us, Ordering::Relaxed);
+        l[1].store(extra_us, Ordering::Relaxed);
+    };
+    #[cfg(not(test))]
+    set(&LOOK_OVER);
+    #[cfg(test)]
+    LOOK_OVER.with(set);
+}
+
+/// The last frame drawn was held for a streamed look (`look_end`), and the
+/// player has not yet taken it ([`take_look_held`]).
+#[cfg(not(test))]
+static LOOK_HELD: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static LOOK_HELD: AtomicBool = const { AtomicBool::new(false) };
+}
+
+fn set_look_held(on: bool) {
+    #[cfg(not(test))]
+    LOOK_HELD.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    LOOK_HELD.with(|a| a.store(on, Ordering::Relaxed));
+}
+
+/// Whether the frame this tick drew is a Formula's held on the refresh
+/// grid for the streamed look over it ([`set_look_over`]): its stream may
+/// then wait as long as it must (`scan::Budget::held`). Once a frame.
+pub fn take_look_held() -> bool {
+    #[cfg(not(test))]
+    return LOOK_HELD.swap(false, Ordering::Relaxed);
+    #[cfg(test)]
+    return LOOK_HELD.with(|a| a.swap(false, Ordering::Relaxed));
+}
+
+/// [`set_look_over`]'s `(cycle_us, extra_us)`, if a look is over.
+fn look_over() -> Option<(u32, u32)> {
+    let get = |l: &[AtomicU32; 2]| (l[0].load(Ordering::Relaxed), l[1].load(Ordering::Relaxed));
+    #[cfg(not(test))]
+    let (c, e) = get(&LOOK_OVER);
+    #[cfg(test)]
+    let (c, e) = LOOK_OVER.with(get);
+    (c > 0).then_some((c, e))
 }
 
 /// When the settings were last written to flash (the clock's µs | 1; 0
@@ -1599,12 +1677,12 @@ impl PsiFx {
         Duration::from_millis(u64::from(self.ms()))
     }
 
-    /// The loop as played: raced, exactly its `loop` (`t` the refresh's
+    /// The loop as played: raced (or under a streamed look), exactly its `loop` (`t` the refresh's
     /// time in it: [`loop_ms_at`]); else its frames on the nominal grid
     /// (and a `loop forever` one's passes).
     pub fn loop_time(&self) -> Duration {
         match self.prog.loop_ms() {
-            lp if self.racing && lp > 0 => Duration::from_millis(u64::from(lp)),
+            lp if (self.racing || self.under_look) && lp > 0 => Duration::from_millis(u64::from(lp)),
             _ => Duration::from_millis(u64::from(self.loop_frames() * self.ms())),
         }
     }
@@ -1799,7 +1877,13 @@ impl PsiFx {
             && self.prog.rate().is_none()
             && clock().is_some()
             && beam_hooks().is_some();
-        let i = loop_ms_at(ms, self.racing, self.prog.loop_ms(), n, grid);
+        self.under_look = !self.racing
+            && self.drawn > 0
+            && self.prog.rate().is_none()
+            && clock().is_some()
+            && look_over().is_some();
+        set_look_held(false);
+        let i = loop_ms_at(ms, self.racing || self.under_look, self.prog.loop_ms(), n, grid);
         self.inputs.t = psi::Inputs::at_ms(i);
         // (One that never repeats: its own time since it opened.)
         self.inputs.tw = psi::Inputs::wide_ms(self.played_ms);
@@ -2045,6 +2129,9 @@ impl PsiFx {
         if let Some((h, cycle)) = blit_cycle {
             return self.blit_end(h, us, cycle, grid, holds);
         }
+        if let Some((cycle, extra)) = look_over().filter(|_| self.under_look) {
+            return self.look_end(us, extra, cycle, grid);
+        }
         note_render(us);
         if !std::mem::take(&mut self.gov_skip) && self.gov.observe(us, grid) {
             log::info!(
@@ -2253,6 +2340,49 @@ impl PsiFx {
         let err = (h.scan_pos)().map_or(0, |pos| blit_phase_err(pos, cycle));
         Duration::from_micros(u64::from(crate::scan::beam_delay_us(frames, cycle, err)))
     }
+}
+
+impl PsiFx {
+    /// A frame under a streamed look ([`set_look_over`]), drawn whole in
+    /// `us`: the look streams it to the panel next, paced to the scan, its
+    /// rows costing `extra_us` more. Held on the refresh grid (`cycle_us`)
+    /// for the governor's hold or, if more, [`blit_hold`] of the frame and
+    /// the look's rows together (a refresh's wait for the scan, the loop's
+    /// slack and the work after it included), so the stream always has its
+    /// wait, and aimed at the middle of a refresh as a blitted frame is:
+    /// the stream's plan never gives up for want of time, and lateness
+    /// becomes a lower frame rate, never a seam.
+    fn look_end(&mut self, us: u32, extra_us: u32, cycle: u32, grid: u32) -> Duration {
+        note_render(us);
+        let holds = crate::scan::beam_holds(grid * 1000, cycle);
+        // (The governor keeps the Formula's own time; the look's, measured
+        // by the panel and steady, is added to it for the hold.)
+        if !std::mem::take(&mut self.gov_skip) && self.gov.observe_beam_hold(us, &holds) {
+            GOV_STEPS.fetch_add(1, Ordering::Relaxed);
+            log::info!(
+                "formula: {} us a frame under a look -> every {} refreshes (asked {grid} ms)",
+                self.gov.avg_us(),
+                self.gov.beam_hold(&holds)
+            );
+        }
+        let frames = look_hold(self.gov.beam_hold(&holds), self.gov.avg_us().saturating_add(extra_us), cycle);
+        set_look_held(true);
+        let frame_us = frames * cycle;
+        set_stat(0, self.gov.avg_us());
+        set_stat(1, (((frame_us + 500) / 1000) << 16) | grid);
+        let err = beam_installed()
+            .and_then(|h| (h.scan_pos)())
+            .map_or(0, |pos| blit_phase_err(pos, cycle));
+        Duration::from_micros(u64::from(crate::scan::beam_delay_us(frames, cycle, err)))
+    }
+}
+
+/// The refreshes a Formula's frame under a streamed look is held for
+/// ([`PsiFx`]'s `look_end`): the governor's `hold`, or if more what a
+/// paced stream of a frame of `avg_us` (the Formula's and the look's rows
+/// together) needs ([`blit_hold`]), at most [`crate::scan::MAX_HOLD`].
+pub fn look_hold(hold: u32, avg_us: u32, cycle_us: u32) -> u32 {
+    hold.max(blit_hold(avg_us, cycle_us)).min(crate::scan::MAX_HOLD)
 }
 
 /// How far (µs) a blit starting with the scan at `pos` is after (+) or
@@ -5452,6 +5582,172 @@ mod tests {
         assert_eq!(blit_hold(1_700, 3_984), 3);
         assert_eq!(blit_hold(5_500 + 1_248, 3_984), 4);
         assert_eq!(blit_hold(5_500 + 1_248, 2_352), 5);
+    }
+
+    /// Under a streamed look (`set_look_over`, the beam not armed): from
+    /// the second frame each is drawn whole into the canvas for the look
+    /// (nothing told to the pair hook), held a whole number of refreshes,
+    /// at least what the look's paced stream of it needs, its `t` its own
+    /// (as a raced frame's, not the 10 ms grid's), and said held
+    /// (`take_look_held`, once); with the look gone, its own grid again.
+    #[test]
+    fn a_frame_under_a_streamed_look_is_held_for_the_stream() {
+        set_clock(Some(slow_clock));
+        set_beam(Some(BeamHooks { begin: beam_begin, start: beam_start, pair: beam_pair, pair_lags: beam_pair, end: beam_end, fits: beam_fits, scan_pos: beam_pos }));
+        arm_beam(false);
+        // The rig's stream: 16 pairs at 373 µs.
+        let extra = 16 * 373;
+        set_look_over(7_980, extra);
+        let src = "smooth\nloop 1\ngray(abs(x - phase) < 0.1)";
+        let mut fx = Fx::parse(&path(src)).unwrap();
+        let mut c = Canvas::new();
+        for k in 0..12u32 {
+            TOLD.with(|t| t.borrow_mut().clear());
+            let d = fx.frame(Duration::from_millis(u64::from(k) * 24 + 3), &mut c);
+            let held = take_look_held();
+            assert!(!take_look_held(), "frame {k}: said twice");
+            if k == 0 {
+                // (The first frame: never held, as never raced.)
+                assert!(!held);
+                c.dirty_mut().clear();
+                continue;
+            }
+            assert!(held, "frame {k}: not held for the look");
+            assert!(TOLD.with(|t| t.borrow().is_empty()), "frame {k}: told the pair hook");
+            assert!(!c.dirty().is_clean(), "frame {k}: nothing drawn for the look");
+            c.dirty_mut().clear();
+            let us = d.as_micros() as u32;
+            assert_eq!(us % 7_980, 0, "frame {k}: {us} us, not on the refresh grid");
+            let n = us / 7_980;
+            // Its render is ~1 ms on the tests' clock: with the stream's
+            // 6 ms, a refresh's wait and the slack, three refreshes.
+            assert!(n >= look_hold(1, extra, 7_980), "frame {k}: held {n} refreshes");
+            let Fx::Psi(p) = &fx;
+            assert_eq!(p.last_t(), ((k * 24 + 3) % 1_000, false), "frame {k}: its own t");
+        }
+        // The look gone: the formula's own 10 ms grid.
+        set_look_over(0, 0);
+        let d = fx.frame(Duration::from_millis(400), &mut c);
+        assert!(!take_look_held());
+        assert_eq!(d, Duration::from_millis(10));
+        set_beam(None);
+        set_clock(None);
+        assert_eq!(look_hold(1, 3_900 + 16 * 373, 7_984), 3);
+        assert_eq!(look_hold(4, 3_900 + 16 * 373, 7_984), 4, "the governor's hold if more");
+        assert_eq!(look_hold(1, 900, 7_984), 2);
+    }
+
+    /// The display loop over a Formula item under a streamed look,
+    /// simulated (the rig's numbers, 1.1.0-cue.3: Lighthouse, ~3.9 ms a
+    /// frame by the JIT, `smooth`, under a setting look that only tints;
+    /// the stream's pairs 373 µs mean, 499 at worst, planned at 495; the
+    /// default 125 Hz scan, 499 µs a row pair): each frame rendered, then
+    /// streamed a pair at a time, each pair drawn then waited for as its
+    /// pacer says ([`crate::scan::Pacer::plan_room`], the firmware's
+    /// `Stream`), its write judged against the scan.
+    ///
+    /// Before: the Formula's own 10 ms grid; the stream's budget what the
+    /// frame left (`Budget::frame`) — most frames found no room to wait,
+    /// gave up and wrote at once, and tore (the rig: 57% gave up, 41%
+    /// torn). Now (`look_end`): held on the refresh grid for the stream,
+    /// aimed at the middle of a refresh, the stream's budget held
+    /// (`Budget::held`): none gives up, none tears, none is late.
+    #[test]
+    fn a_formula_under_a_streamed_look_never_tears() {
+        use crate::scan::{beam_delay_us, stream_fit_us, Budget, Judge, Pacer, Reading, PAIRS};
+        #[derive(Debug, Default)]
+        struct St {
+            frames: u32,
+            torn: u32,
+            gave_up: u32,
+            misses: u32,
+            span_us: u32,
+        }
+        fn run(now: bool, frames: u32) -> St {
+            const ROW: u32 = 499;
+            const CYCLE: u32 = ROW * PAIRS as u32;
+            const WRITE: u32 = 74;
+            const PLANNED: u32 = 495;
+            let mut seed = 0x2545_F491u32;
+            let mut rnd = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed % n.max(1)
+            };
+            let p0 = 1234;
+            let read = |t: u32| Reading { pos: (p0 + t) % CYCLE, at: t };
+            let mut st = St::default();
+            let (mut due, mut free) = (10_000u32, 0u32);
+            let first = due;
+            for _ in 0..frames {
+                // Woken up to 1 ms late; an effect's schedule kept unless
+                // a tick is half a frame late (the engine's).
+                let start = free.max(due + rnd(1_000));
+                let render = 3_600 + rnd(600);
+                let mut t = start + render;
+                // The stream's mean cost a pair, its drawing and write.
+                let extra = PAIRS as u32 * 373;
+                let delay = if now {
+                    let hold = look_hold(1, render + extra, CYCLE);
+                    beam_delay_us(hold, CYCLE, blit_phase_err(read(t).pos, CYCLE))
+                } else {
+                    10_000
+                };
+                let keep = start.saturating_sub(due) < delay / 2;
+                let next = if keep { due + delay } else { start + delay };
+                let left = next.saturating_sub(t);
+                let budget = if now { Budget::held(left) } else { Budget::frame(left) };
+                let fit = stream_fit_us(budget, PLANNED, ROW);
+                let plan = (fit > 0)
+                    .then(|| Pacer::plan_room(ROW, read(t), 0xFFFF, PLANNED, 30, ROW, fit))
+                    .flatten()
+                    .map(|(p, _)| p);
+                st.gave_up += u32::from(plan.is_none());
+                let mut judge = plan.map_or(Judge::new(ROW), |p| Judge::with_clock(p.clock()));
+                for k in 0..PAIRS {
+                    // The pair drawn (300 µs mean, a slow one now and then).
+                    t += 260 + rnd(80) + if rnd(50) == 0 { 125 } else { 0 };
+                    if let Some(p) = &plan {
+                        t += p.wait(k, read(t));
+                    }
+                    let b = read(t);
+                    t += WRITE;
+                    judge.pair(k, b, read(t));
+                }
+                // The loop's work after it.
+                t += 200 + rnd(500);
+                st.frames += 1;
+                st.torn += u32::from(judge.straddled);
+                if t > next {
+                    st.misses += 1;
+                    free = t + 1_000;
+                } else {
+                    free = t;
+                }
+                due = next;
+            }
+            st.span_us = due - first;
+            st
+        }
+        // The stream's fit: what the frame leaves; held, two refreshes at
+        // least whatever is left (late, never unpaced).
+        assert_eq!(stream_fit_us(Budget::frame(5_000), 495, 499), 3_505);
+        assert_eq!(stream_fit_us(Budget::frame(1_200), 495, 499), 0);
+        assert_eq!(stream_fit_us(Budget::held(1_200), 495, 499), 2 * 7_984 + 1);
+        assert_eq!(stream_fit_us(Budget::held(30_000), 495, 499), 28_505);
+        assert_eq!(stream_fit_us(Budget::NONE, 0, 499), 0, "no sync: written at once");
+        let old = run(false, 3_000);
+        let new = run(true, 3_000);
+        println!("before: {old:?}\nnow: {new:?}");
+        // The rig's failure, reproduced: most frames give up, many tear.
+        assert!(old.gave_up * 100 / old.frames >= 30, "{old:?}");
+        assert!(old.torn * 100 / old.frames >= 20, "{old:?}");
+        assert_eq!((new.gave_up, new.torn, new.misses), (0, 0, 0), "{new:?}");
+        // Honest: three refreshes a frame (~42 fps at 125 Hz), every one
+        // paced, where before ~100 a second were asked and few landed whole.
+        let fps = new.frames as u64 * 1_000_000 / u64::from(new.span_us);
+        assert!((40..=43).contains(&fps), "{fps} fps");
     }
 
     /// Racing the beam: from the second frame each pair is written as it

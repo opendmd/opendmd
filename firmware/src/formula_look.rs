@@ -775,6 +775,12 @@ mod with_psi {
             self.active_ref().is_some()
         }
 
+        /// The look is held and streamed to the panel (no picture of its
+        /// own: `Panel::streams`), its rows paced to the scan as drawn.
+        pub fn streamed(&self) -> bool {
+            self.active_ref().is_some_and(|l| l.streams() && l.is_held())
+        }
+
         /// Give the buffers back (night mode's dark panel, the panel
         /// test); taken again when it draws next.
         #[inline(never)]
@@ -900,6 +906,10 @@ mod without {
         }
         #[allow(dead_code)]
         pub fn is_on(&self) -> bool {
+            false
+        }
+        #[allow(dead_code)]
+        pub fn streamed(&self) -> bool {
             false
         }
         pub fn release(&mut self, _: &mut Canvas) {}

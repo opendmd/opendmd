@@ -623,6 +623,22 @@ impl Panel {
         !self.cfg.double_buffer && self.glow.level() == GlowLevel::Off
     }
 
+    /// A formula look streamed here over a Formula's frames
+    /// (`fx_psi::set_look_over`): the refresh (µs) and what the stream
+    /// adds to each frame (µs: every pair's measured cost, drawing and
+    /// write, or the model's write if more), when the stream is paced to
+    /// the scan (`panel_sync`, the scan read); else `None` (written at
+    /// once: nothing to leave room for).
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))]
+    pub fn look_over_us(&self) -> Option<(u32, u32)> {
+        let sync = &self.sync;
+        (self.streams() && sync.on && sync.row_us > 0).then(|| {
+            let write = Pacing::new(sync.row_us).blit_write_us(self.look != Look::Colour);
+            let pairs = opendmd_core::scan::PAIRS as u32;
+            (sync.row_us * pairs, pairs * self.pair_cost_us.max(write))
+        })
+    }
+
     /// A formula look's frame streamed here ([`Stream`]): paced to the
     /// scan within `budget` as [`Panel::blit_within`] paces a blit.
     #[cfg_attr(not(feature = "psi"), allow(dead_code))]
@@ -1261,8 +1277,9 @@ impl opendmd_core::fx_psi::PairOut for Stream<'_> {
             // last pair's write (the pairs before it are drawn during the
             // waits the plan counts): the next frame stays on time.
             let spent = self.pair_end.wrapping_sub(self.start) + write_us;
-            let fit = opendmd_core::scan::blit_fit_us(self.budget.fit_us(), false, sync.row_us)
-                .saturating_sub(spent);
+            // (A Formula's frame held for the stream, `Budget::held`: two
+            // refreshes at least, never unpaced for want of time.)
+            let fit = opendmd_core::scan::stream_fit_us(self.budget, spent, sync.row_us);
             // (No reading of the scan: written at once, as a blit then is,
             // and not counted as given up.)
             if let Some(now) = read_scan() {

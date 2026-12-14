@@ -183,6 +183,9 @@ pub struct Budget {
     pub sync: bool,
     /// Until the next frame is due, µs.
     pub left_us: u32,
+    /// A Formula's frame held on the refresh grid for this write
+    /// ([`Budget::held`]): never written unpaced for want of time.
+    pub held: bool,
 }
 
 impl Budget {
@@ -190,6 +193,7 @@ impl Budget {
     pub const NONE: Budget = Budget {
         sync: false,
         left_us: 0,
+        held: false,
     };
 
     /// A blit whose next frame is due in `left_us`.
@@ -197,6 +201,18 @@ impl Budget {
         Budget {
             sync: true,
             left_us,
+            held: false,
+        }
+    }
+
+    /// A Formula's frame under a streamed look, held on the refresh grid
+    /// so the stream has its wait (`fx_psi::set_look_over`): as
+    /// [`frame`](Self::frame), and its waits may run to two refreshes
+    /// whatever is left ([`stream_fit_us`]): late, never a seam.
+    pub fn held(left_us: u32) -> Budget {
+        Budget {
+            held: true,
+            ..Budget::frame(left_us)
         }
     }
 
@@ -1013,6 +1029,14 @@ pub fn blit_fit_us(fit_us: u32, formula_whole: bool, row_us: u32) -> u32 {
     } else {
         fit_us
     }
+}
+
+/// The time a streamed look's paced frame may take for its waits: what
+/// `budget` leaves after `spent_us` (the frame so far and its last pair's
+/// write), or for a Formula's frame held for it ([`Budget::held`]) at
+/// least two refreshes and a µs, as [`blit_fit_us`] gives a blitted one.
+pub fn stream_fit_us(budget: Budget, spent_us: u32, row_us: u32) -> u32 {
+    blit_fit_us(budget.fit_us().saturating_sub(spent_us), budget.held, row_us)
 }
 
 /// The fewest refreshes of `cycle_us` a Formula's frame of `avg_us` (drawn
