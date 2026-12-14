@@ -34,6 +34,7 @@ pub mod fx;
 pub mod fx_psi;
 #[cfg(feature = "gallery-sig")]
 pub mod gallery_sig;
+pub mod gif_formulas;
 pub mod gifslim;
 pub mod heap_hold;
 pub mod history;

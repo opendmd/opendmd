@@ -75,6 +75,58 @@ pub fn cache_path(manifest_path: &str) -> Option<String> {
     Some(format!("/{}", cache_rel(rest)?))
 }
 
+/// Where a GIF's own Formula lives (a GIF with a Formula: one Formula drawn
+/// over that GIF whenever it plays): `/gifs/Originals/Blacksmith.gif` →
+/// `/formulas/gifs/Originals/Blacksmith.psi`, its compiled form beside it
+/// with `.psb` ([`gif_formula_psb`]). `/formulas/gifs/` and the GIF's path
+/// under `/gifs/`, `.gif` → `.psi`: a pure function of the GIF's path, as
+/// [`cache_path`] is, shared by the player, the simulator, the web app and
+/// the tools. The GIF's bytes are never touched. `None` unless the path is
+/// a `.gif` under `/gifs/` (the first directory, any case).
+pub fn gif_formula(gif_path: &str) -> Option<String> {
+    let (first, rest) = gif_path.trim_start_matches('/').split_once('/')?;
+    if !first.eq_ignore_ascii_case("gifs") {
+        return None;
+    }
+    let name = rest.rsplit('/').next().unwrap_or(rest);
+    if !is_gif_name(name) || rest.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return None;
+    }
+    Some(format!("{GIF_FORMULAS}/{}.psi", &rest[..rest.len() - 4]))
+}
+
+/// [`gif_formula`]'s compiled file (`.psb`).
+pub fn gif_formula_psb(gif_path: &str) -> Option<String> {
+    gif_formula(gif_path).map(|p| format!("{}.psb", &p[..p.len() - 4]))
+}
+
+/// The folder GIFs' own Formulas live in, card-absolute.
+pub const GIF_FORMULAS: &str = "/formulas/gifs";
+
+/// The GIF a Formula file under [`GIF_FORMULAS`] belongs to
+/// (`/formulas/gifs/Originals/Blacksmith.psi` or `.psb` →
+/// `/gifs/Originals/Blacksmith.gif`), the inverse of [`gif_formula`];
+/// `None` for any other path (a Formula of the Formulas list,
+/// `/formulas/x.psi`, belongs to no GIF).
+pub fn formula_gif(formula_path: &str) -> Option<String> {
+    let p = formula_path.trim_start_matches('/');
+    let (top, rest) = p.split_once('/')?;
+    let (sub, rest) = rest.split_once('/')?;
+    if !top.eq_ignore_ascii_case("formulas") || !sub.eq_ignore_ascii_case("gifs") {
+        return None;
+    }
+    let cut = rest.len().checked_sub(4)?;
+    let ext = rest.get(cut..)?;
+    if cut == 0
+        || rest.ends_with("/.psi")
+        || !(ext.eq_ignore_ascii_case(".psi") || ext.eq_ignore_ascii_case(".psb"))
+        || rest.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return None;
+    }
+    Some(format!("/gifs/{}.gif", &rest[..cut]))
+}
+
 /// The key the cache count matches a prepared copy by: FNV-1a-32 over the
 /// ASCII-lowercased card-absolute copy path (`/cache/Consoles/38/X.gif`).
 /// Lowercased because FAT names compare case-insensitively, so the name a
@@ -205,6 +257,35 @@ pub fn count_prepared<R: std::io::BufRead>(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_gifs_own_formula_is_found_from_its_name() {
+        assert_eq!(
+            gif_formula("/gifs/Originals/Blacksmith.gif").as_deref(),
+            Some("/formulas/gifs/Originals/Blacksmith.psi")
+        );
+        assert_eq!(
+            gif_formula_psb("/gifs/Originals/Blacksmith.gif").as_deref(),
+            Some("/formulas/gifs/Originals/Blacksmith.psb")
+        );
+        // Nested folders, spaces, any case of `gifs` and `.GIF`; one directly in gifs/.
+        assert_eq!(gif_formula("GIFS/A b/c_d/X.GIF").as_deref(), Some("/formulas/gifs/A b/c_d/X.psi"));
+        assert_eq!(gif_formula("/gifs/X.gif").as_deref(), Some("/formulas/gifs/X.psi"));
+        // Not a GIF under /gifs/, or a path that climbs out.
+        for p in ["/cache/a/38/X.gif", "/gifs/X.png", "/gifs/.gif", "/x.gif", "@formula:x", "/gifs/../formulas/x.gif", "/gifs//x.gif"] {
+            assert_eq!(gif_formula(p), None, "{p}");
+        }
+        // And back: either file gives the GIF; nothing else under /formulas/.
+        for f in ["/formulas/gifs/Originals/Blacksmith.psi", "/formulas/gifs/Originals/Blacksmith.psb", "/Formulas/GIFS/Originals/Blacksmith.PSI"] {
+            assert_eq!(formula_gif(f).map(|g| g.to_ascii_lowercase()).as_deref(), Some("/gifs/originals/blacksmith.gif"), "{f}");
+        }
+        for f in ["/formulas/x.psi", "/formulas/gifs/.psi", "/formulas/gifs/a/.psi", "/formulas/gifs/x.txt", "/formulas/gifs/../x.psi", "/gifs/x.psi"] {
+            assert_eq!(formula_gif(f), None, "{f}");
+        }
+        for g in ["/gifs/Originals/Blacksmith.gif", "/gifs/A b/c_d/X.gif", "/gifs/X.gif"] {
+            assert_eq!(formula_gif(&gif_formula(g).unwrap()).as_deref(), Some(g));
+        }
+    }
     use super::*;
 
     #[test]
