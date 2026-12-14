@@ -2644,6 +2644,11 @@ impl FormulaLook {
     /// position, and its own frames after it are timed from this one.
     pub fn gif_frame(&mut self, f: GifFrame, now: Duration) {
         let Some(g) = self.gif.as_mut() else { return };
+        // (The same frame again, as a transition's steps report it: no new
+        // frame, its time up kept.)
+        if g.is_some_and(|a| a.f == f) {
+            return;
+        }
         let was = match g {
             Some(a) if a.f.frame != f.frame || a.f.laps != f.laps => a.f.frame,
             Some(a) => a.was,
