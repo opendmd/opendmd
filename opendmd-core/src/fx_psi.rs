@@ -2433,6 +2433,11 @@ pub struct FormulaLook {
     /// Streamed ([`set_stream`](Self::set_stream)): no picture of its own;
     /// each pair of rows goes to the panel as it is drawn ([`PairOut`]).
     stream: bool,
+    /// Streamed, its rows' mean time (µs) on a frame of every row, from
+    /// the first pair's start (after its frame's steps and draw stage) to
+    /// the last pair drawn, the panel's time left out: what
+    /// [`PairOut::begin`] is told a pair takes. 0: not yet measured.
+    rows_us: u32,
     /// The JIT's kernel for its pixel stage (the ESP32 with `psi-jit`).
     #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
     jit: jit::Jit,
@@ -2506,7 +2511,9 @@ struct LookBuffers {
 /// to the scan as a blit is. The firmware's panel; a test's picture.
 pub trait PairOut {
     /// A frame's rows start: `pairs` (bit `p`: pair `p`, rows `p` and
-    /// `p + 16`) will come, in order, each drawn in about `pair_us`.
+    /// `p + 16`) will come, in order, each drawn in about `pair_us` (its
+    /// rows' time only: the frame's steps and draw stage are done when a
+    /// frame of every row begins). Once a frame, before its first pair.
     fn begin(&mut self, pairs: u32, pair_us: u32);
     /// Pair `p` drawn: `bytes` ([`psi::PAIR_BYTES`]) its top row then its
     /// bottom row, each to be written if `top` / `bottom`. The µs it took
@@ -2520,10 +2527,6 @@ pub trait PairOut {
 /// A streamed look's call a pair, beyond its rows' share of the frame
 /// (µs, the pair's frame steps; [`PairOut::begin`]'s estimate).
 const PAIR_CALL_US: u32 = 40;
-
-/// A streamed look draws the rows changed under it a pair at a time for up
-/// to this many pairs; more, every row at once (one call).
-const STREAM_PAIRS_APART: u32 = 4;
 
 /// The formula drawn over the GIFs: its mean render (µs), its frame time
 /// (ms, 0: it has none of its own) and the heap it holds (B).
@@ -2635,6 +2638,7 @@ impl FormulaLook {
             key: jit_key(q.bytes()),
             gif: None,
             stream: false,
+            rows_us: 0,
             #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
             jit: jit::Jit::default(),
         };
@@ -3193,13 +3197,15 @@ impl FormulaLook {
             return 0;
         };
         let LookBuffers { scratch, pair, ink, .. } = &mut **b;
-        // Rows in more than a few pairs: every row in one call (the same
-        // inputs: the rows not asked come out as the panel has them), not
-        // a call a pair (each runs the frame's steps).
+        // (The rows changed under it between its frames: a call a pair,
+        // never every row, which would run its draw stage again unseen by
+        // its governor.)
         let pairs = (rows & 0xFFFF) | (rows >> HALF);
-        let rows = if pairs.count_ones() > STREAM_PAIRS_APART { u32::MAX } else { rows };
-        let pairs = (rows & 0xFFFF) | (rows >> HALF);
-        panel.begin(pairs, self.gov.avg_us() / HALF as u32 + PAIR_CALL_US);
+        // A pair's rows (the decoding and the panel's time left out).
+        let rows_pair = match self.rows_us {
+            0 => self.gov.avg_us(),
+            r => r,
+        } / HALF as u32;
         let mut waited = 0u32;
         let t = tables();
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
@@ -3228,7 +3234,14 @@ impl FormulaLook {
         #[allow(unused_mut)]
         let mut drawn = false;
         if rows == u32::MAX {
+            // The panel plans its pacing as the rows start (`BEAM_START`:
+            // the frame's steps and draw stage done), as the racer does.
+            let mut started: Option<u32> = None;
             let mut tell = |q: usize, bytes: &[u8], _: u32, _: u32| {
+                if started.is_none() {
+                    started = Some(clock.map_or(0, |c| c()));
+                    panel.begin(pairs, rows_pair);
+                }
                 if q == psi::BEAM_START || q & psi::BEAM_TOP != 0 {
                     return;
                 }
@@ -3252,7 +3265,16 @@ impl FormulaLook {
             if !by_kernel {
                 psi::render_rows_beam::<LANES>(&self.prog, scratch, ink.as_deref_mut(), None, &self.inputs, &t, Some(under), pair, None, &mut tell);
             }
+            // Its rows' time, the panel's left out.
+            if let (Some(c), Some(s)) = (clock, started) {
+                let us = c().wrapping_sub(s).saturating_sub(waited);
+                self.rows_us = match self.rows_us {
+                    0 => us,
+                    m => m - m / 8 + us / 8,
+                };
+            }
         } else {
+            panel.begin(pairs, rows_pair + PAIR_CALL_US);
             let mut r = pairs;
             while r != 0 {
                 let q = r.trailing_zeros() as usize;
@@ -6877,20 +6899,27 @@ mod tests {
         px: Vec<u8>,
         rows: u32,
         frames: u32,
+        /// The pairs the frame's `begin` announced, while it runs.
+        begun: Option<u32>,
     }
 
     impl Panel {
         fn new(under: &Canvas) -> Panel {
-            Panel { px: under.as_bytes().to_vec(), rows: 0, frames: 0 }
+            Panel { px: under.as_bytes().to_vec(), rows: 0, frames: 0, begun: None }
         }
     }
 
     impl PairOut for Panel {
-        fn begin(&mut self, pairs: u32, _: u32) {
+        fn begin(&mut self, pairs: u32, pair_us: u32) {
             assert!(pairs != 0 && pairs >> 16 == 0);
+            assert!(self.begun.is_none(), "begun once a frame");
+            assert!(pair_us > 0);
+            self.begun = Some(pairs);
             self.rows = 0;
         }
         fn pair(&mut self, p: usize, bytes: &[u8], top: bool, bottom: bool) -> u32 {
+            let pairs = self.begun.expect("a pair before its frame's begin");
+            assert!(pairs & (1 << p) != 0, "pair {p} announced");
             let w = psi::W * 3;
             assert_eq!(bytes.len(), 2 * w);
             for (y, on, at) in [(p, top, 0), (p + psi::H / 2, bottom, w)] {
@@ -6903,6 +6932,7 @@ mod tests {
             7
         }
         fn end(&mut self) {
+            assert!(self.begun.take().is_some());
             self.frames += 1;
         }
     }
@@ -6937,12 +6967,15 @@ mod tests {
         // Nothing changed: nothing written.
         look.apply_to(ms(1031), &mut under, 0, Some(&mut panel));
         assert_eq!(panel.frames, 2);
-        // Changes in many pairs: every row in one call, the same picture.
+        // Changes in many pairs: still those rows alone (every row would
+        // run its draw stage again), the same picture.
+        let mut want = 0u32;
         for y in 0..10 {
             under.set(9, y * 3, Rgb::new(y as u8, 9, 9));
+            want |= 1 << (y * 3);
         }
         look.apply_to(ms(1032), &mut under, 0, Some(&mut panel));
-        assert_eq!((panel.rows, panel.frames), (u32::MAX, 3));
+        assert_eq!((panel.rows, panel.frames), (want, 3));
         assert!(panel.px == over(F, 0, &under));
         // Its next frame: every row.
         panel.frames = 2;
