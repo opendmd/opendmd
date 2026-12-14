@@ -7826,8 +7826,11 @@ def formulas_checks(browser, base: str, errors: list[str]) -> None:
     page.wait_for_selector("#lib-search", timeout=20000)
     goto_view(page, "library")
     page.wait_for_timeout(500)
-    early = [u for u in asked if "pkg-psi" in u or "formulas" in u]
-    check(not early, f"formulas: nothing of them loads with the app or the Library ({early})")
+    # (The Library lists which GIFs have a Formula of their own, for its
+    # marks: /formulas/gifs and its folders, never a Formula or pkg-psi.)
+    own = re.compile(r"/api/(exists\?path|files\?dir)=%2Fformulas%2Fgifs(%2F[^&]*)?$")
+    early = [u for u in asked if ("pkg-psi" in u or "formulas" in u) and not own.search(u)]
+    check(not early, f"formulas: nothing of them loads with the app or the Library, but which GIFs have their own ({early})")
     # The old address of the editor (Formulas were a Library tab) leads to the view's.
     page.evaluate("location.hash = '#library/formula'")
     page.wait_for_function("location.hash == '#formulas/edit'", timeout=20000)
