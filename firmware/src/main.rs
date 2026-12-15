@@ -2471,23 +2471,6 @@ fn main() -> Result<()> {
         // leaves out a Formula's first frame and its JIT trial.
         #[cfg(feature = "psi")]
         arm_beam(off, &panel, &looks, eng);
-        // A streamed look: a Formula's frames held for the stream, and
-        // the look's own frames between the file's (a Formula's or a
-        // GIF's) only with room for their paced stream before the next
-        // (`look_over`), else riding on them. (Over GIFs the room was a
-        // render and a blit's: a look frame a few ms before a GIF frame
-        // had no time to wait for the scan, gave up and tore, 1-2% of the
-        // streamed frames while shuffling a pack, 1.1.0-cue.5;
-        // `fx_psi`'s `gifs_under_a_streamed_look_never_tear`.)
-        #[cfg(feature = "psi")]
-        let look_over_room = look_over(off, &panel, &looks, eng);
-        #[cfg(not(feature = "psi"))]
-        let look_over_room: Option<Duration> = None;
-        // (The look's frame due at `d`, drawn no sooner than `at`: room for
-        // it before the file's next frame.)
-        let look_fits = |d: Duration, at: Duration, file: Option<Duration>| {
-            look_over_room.is_none_or(|r| file.is_none_or(|f| f.saturating_sub(d.max(at)) >= r))
-        };
         // A dissolve begun before an upload came in (the gate cuts those
         // after it) ends now, its 24 KB given back before the upload's
         // frames pile up: in the emulator's bursts the lowest heaps (14.7
@@ -2517,6 +2500,25 @@ fn main() -> Result<()> {
                 panel.blit(eng.display_mut(&mut canvas));
             }
         }
+        // A streamed look: a Formula's frames held for the stream, and
+        // the look's own frames between the file's (a Formula's or a
+        // GIF's) only with room for their paced stream before the next
+        // (`look_over`), else riding on them. (Over GIFs the room was a
+        // render and a blit's: a look frame a few ms before a GIF frame
+        // had no time to wait for the scan, gave up and tore, 1-2% of the
+        // streamed frames while shuffling a pack, 1.1.0-cue.5;
+        // `fx_psi`'s `gifs_under_a_streamed_look_never_tear`.) After the
+        // cut above: a transition ended there leaves this tick the room
+        // of no transition.
+        #[cfg(feature = "psi")]
+        let look_over_room = look_over(off, &panel, &looks, eng);
+        #[cfg(not(feature = "psi"))]
+        let look_over_room: Option<Duration> = None;
+        // (The look's frame due at `d`, drawn no sooner than `at`: room for
+        // it before the file's next frame.)
+        let look_fits = |d: Duration, at: Duration, file: Option<Duration>| {
+            look_over_room.is_none_or(|r| file.is_none_or(|f| f.saturating_sub(d.max(at)) >= r))
+        };
         // A rebuilt engine's in-order place (`resume`), before its first
         // tick: here, the loop's own depth, not the rebuild's.
         resume_engine(eng);
@@ -2626,8 +2628,9 @@ fn main() -> Result<()> {
                 // (Its stream waits as it must, `Budget::held`: a
                 // Formula's frame is held on the refresh grid for it,
                 // `fx_psi::set_look_over`; a GIF's frame or a transition's
-                // step running late goes up late by up to a refresh, never
-                // written unpaced and torn.)
+                // step running late waits for the scan as long as it must
+                // (two refreshes at most, `scan::stream_fit_us`: up to ~16
+                // ms at 125 Hz), late, never written unpaced and torn.)
                 #[cfg(feature = "psi")]
                 let _ = opendmd_core::fx_psi::take_look_held();
                 let look_budget = Budget::held(look_left);

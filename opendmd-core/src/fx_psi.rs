@@ -5902,191 +5902,326 @@ mod tests {
         assert_eq!(look_room_us(16 * 373, 7_984), 5_968 + 7_984 + 2_500);
     }
 
-    /// The display loop over GIF items under a streamed look, simulated
-    /// (the firmware's main.rs: a file frame's `look_budget`, the idle
-    /// path's `file_soon` room): a shuffled pack, each GIF its own frame
-    /// time (20-150 ms), switches with the card's open (now and then a
-    /// 250 ms one) and half of them a transition (its steps 20 ms apart,
-    /// 3-8 ms to compose); the look `fps 50` with frames of its own
-    /// between the GIF's; the stream as in
-    /// [`a_formula_under_a_streamed_look_never_tears`].
+    /// What [`look_loop`] counted: file frames (a GIF's or a `rate`
+    /// Formula's), transition steps and the look's own frames streamed;
+    /// of all of them torn and given up; file frames and steps whose
+    /// stream ended past their next frame's time, how late they started
+    /// (µs in all; the first after an open left out: the card's), the
+    /// longest from one file frame's start to the next (µs); the span.
+    #[derive(Debug, Default)]
+    struct LookSt {
+        file: u32,
+        steps: u32,
+        own: u32,
+        torn: u32,
+        gave_up: u32,
+        misses: u32,
+        late_us: u32,
+        gap_max_us: u32,
+        span_us: u32,
+    }
+
+    impl LookSt {
+        /// Torn, ‰ of the streamed frames.
+        fn torn_pm(&self) -> u32 {
+            self.torn * 1000 / (self.file + self.steps + self.own).max(1)
+        }
+
+        /// A file frame's (or step's) mean lateness at its start, µs.
+        fn late(&self) -> u32 {
+            self.late_us / (self.file + self.steps).max(1)
+        }
+    }
+
+    /// A run of [`look_loop`].
+    #[derive(Clone, Copy)]
+    struct LookLoop {
+        /// The scan's row pair, µs (499: 125 Hz; 456: 137 Hz).
+        row: u32,
+        /// The idle path's room for the look's own frame is
+        /// [`look_room_us`] (else its render and a blit, before 1.1.0-tear.1).
+        room: bool,
+        /// A file frame's stream budget is `Budget::held` (else
+        /// `Budget::frame`, before 1.1.0-tear.1).
+        held: bool,
+        /// Frame times (ms) the files are shuffled among, each switch the
+        /// card's open and half of them a transition; one alone: that
+        /// file played steadily, never switched.
+        delays: &'static [u32],
+        /// A file frame's work before its stream (decode, render), µs.
+        work: (u32, u32),
+        /// One file frame in `.0` stalls (a card read) `.1..2` µs more
+        /// (0: none).
+        stall: (u32, u32, u32),
+        /// A transition step's compose, µs.
+        step: (u32, u32),
+        seed: u32,
+        span_us: u32,
+    }
+
+    const LOOK_WRITE: u32 = 74;
+    const LOOK_PLANNED: u32 = 495;
+    const LOOK_MS: u32 = 20;
+    const LOOK_AVG: u32 = 1_000;
+
+    /// A streamed look's frame from `t` within `budget` on a scan of
+    /// `row` µs pairs (as `a_formula_under_a_streamed_look_never_tears`,
+    /// the firmware's `Stream`): counted in `st`; when it ends.
+    fn look_stream(row: u32, p0: u32, mut t: u32, budget: crate::scan::Budget, st: &mut LookSt, rnd: &mut dyn FnMut(u32) -> u32) -> u32 {
+        use crate::scan::{stream_fit_us, Judge, Pacer, Reading, PAIRS};
+        let cycle = row * PAIRS as u32;
+        let read = |t: u32| Reading { pos: (p0 + t) % cycle, at: t };
+        let fit = stream_fit_us(budget, LOOK_PLANNED, row);
+        let plan = (fit > 0)
+            .then(|| Pacer::plan_room(row, read(t), 0xFFFF, LOOK_PLANNED, 30, row, fit))
+            .flatten()
+            .map(|(p, _)| p);
+        st.gave_up += u32::from(plan.is_none());
+        let mut judge = plan.map_or(Judge::new(row), |p| Judge::with_clock(p.clock()));
+        for k in 0..PAIRS {
+            t += 260 + rnd(80) + if rnd(50) == 0 { 125 } else { 0 };
+            if let Some(p) = &plan {
+                t += p.wait(k, read(t));
+            }
+            let b = read(t);
+            t += LOOK_WRITE;
+            judge.pair(k, b, read(t));
+        }
+        st.torn += u32::from(judge.straddled);
+        t + 200 + rnd(500)
+    }
+
+    /// The display loop over file frames under a streamed look,
+    /// simulated (the firmware's main.rs: a file frame's `look_budget`,
+    /// the idle path's `file_soon` room): each file frame (or transition
+    /// step, 20 ms apart) its work then the look drawn on it and streamed,
+    /// its schedule kept unless it starts half a frame late (the
+    /// engine's); the look `fps 50` with frames of its own between the
+    /// file's when there is room, else riding on them.
+    fn look_loop(c: LookLoop) -> LookSt {
+        use crate::scan::{Budget, PAIRS};
+        let mut seed = c.seed;
+        let mut rnd = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n.max(1)
+        };
+        let cycle = c.row * PAIRS as u32;
+        let p0 = 4_321 % cycle;
+        let extra = PAIRS as u32 * 373;
+        let blit_room = LOOK_AVG + 2_000;
+        let room = if c.room { look_room_us(extra.max(LOOK_AVG), cycle).max(blit_room) } else { blit_room };
+        let shuffle = c.delays.len() > 1;
+        let mut st = LookSt::default();
+        let (mut t, mut due, mut look_due) = (0u32, 10_000u32, 10_000u32);
+        let (mut delay, mut frames_left, mut steps_left) = (c.delays[0] * 1000, if shuffle { 0 } else { u32::MAX }, 0u32);
+        let first = due;
+        let (mut opened, mut last_start) = (false, None::<u32>);
+        while due < first + c.span_us {
+            if shuffle && frames_left == 0 {
+                // The next file: its frame time, its length, the card's
+                // open (the loop stalls), a transition half the time.
+                delay = c.delays[rnd(c.delays.len() as u32) as usize] * 1000;
+                frames_left = 10 + rnd(50);
+                let open = 3_000 + rnd(25_000) + if rnd(20) == 0 { 250_000 } else { 0 };
+                t = t.max(due) + open;
+                opened = true;
+                last_start = None;
+                steps_left = if rnd(2) == 0 { 25 } else { 0 };
+            }
+            let transitioning = steps_left > 0;
+            // The look's own frame (not while a transition runs), if the
+            // file's next frame is `room` or more away when the loop wakes
+            // for it (`file_soon`); its budget what is left until then.
+            let at = look_due.max(t) + rnd(1_000);
+            if !transitioning && look_due < due && due.saturating_sub(at) >= room {
+                t = look_stream(c.row, p0, at, Budget::frame(due - at), &mut st, &mut rnd);
+                st.own += 1;
+                look_due += LOOK_MS * 1000;
+                if look_due + LOOK_MS * 500 < t {
+                    look_due = t;
+                }
+                continue;
+            }
+            // The file's frame or the transition's step, the look drawn on
+            // it and streamed.
+            let start = t.max(due + rnd(1_000));
+            let (work, period) = if transitioning {
+                (c.step.0 + rnd(c.step.1 - c.step.0), 20_000)
+            } else {
+                let stall = if c.stall.0 > 0 && rnd(c.stall.0) == 0 { c.stall.1 + rnd(c.stall.2 - c.stall.1) } else { 0 };
+                (c.work.0 + rnd(c.work.1 - c.work.0) + stall, delay)
+            };
+            let t1 = start + work;
+            let keep = start - due < period / 2;
+            let next = if keep { due + period } else { start + period };
+            let left = next.saturating_sub(t1);
+            let budget = if c.held { Budget::held(left) } else { Budget::frame(left) };
+            t = look_stream(c.row, p0, t1, budget, &mut st, &mut rnd);
+            if transitioning {
+                steps_left -= 1;
+                st.steps += 1;
+            } else {
+                frames_left = frames_left.saturating_sub(1);
+                st.file += 1;
+                if let Some(s) = last_start {
+                    st.gap_max_us = st.gap_max_us.max(start - s);
+                }
+                last_start = Some(start);
+            }
+            st.misses += u32::from(t > next);
+            if !std::mem::take(&mut opened) {
+                st.late_us += start - due;
+            }
+            due = next;
+            look_due = start + LOOK_MS * 1000;
+        }
+        st.span_us = due - first;
+        st
+    }
+
+    /// The rows of the default timing (125 Hz) and of 137 Hz.
+    const LOOK_ROWS: [u32; 2] = [499, 456];
+    const LOOK_SEEDS: [u32; 6] = [0x1B87_3593, 7, 0xDEAD_BEEF, 0x2545_F491, 0x9E37_79B9, 12_345];
+    /// A shuffled pack's frame times (ms).
+    const PACK_DELAYS: [u32; 10] = [20, 30, 40, 40, 50, 60, 70, 80, 100, 150];
+
+    /// A shuffled GIF pack under a streamed look ([`look_loop`]): each
+    /// GIF its own frame time (20-150 ms), switches with the card's open
+    /// (now and then a 250 ms one) and half of them a transition (steps
+    /// 3-8 ms to compose), now and then a 15 ms card read.
     ///
     /// Before (1.1.0-cue.5): a GIF frame's stream had what its frame left
     /// (`Budget::frame`), and the look's own frame was drawn if it could
     /// start its render and a blit (~3 ms) before the GIF's next frame — a
-    /// paced stream needs up to a refresh's wait as well, so a look frame
-    /// that started a few ms before the GIF's found no time, gave up and
-    /// wrote at once (torn), and a GIF frame or transition step running
-    /// late did the same. The device: 1-2% of streamed frames torn while
-    /// shuffling, 0 over one steady GIF; `late_pairs` 0 (every paced frame
-    /// landed whole: the torn ones are the unpaced ones). Now: the look's
-    /// own frame only with [`look_room_us`] before the GIF's next (else it
-    /// rides on it), and the file's frame held (`Budget::held`): late by
-    /// up to a refresh, never a seam.
+    /// paced stream also needs its wait for the scan (up to about a
+    /// refresh), so a look frame that started a few ms before the GIF's
+    /// found no time, gave up and wrote at once (torn). The device: 1-2%
+    /// of streamed frames torn while shuffling, 0 over one steady GIF;
+    /// `late_pairs` 0 (every paced frame landed whole: the torn ones are
+    /// the unpaced ones). Now (1.1.0-tear.1: 0 torn, 0 given up on the
+    /// spare and the rig): the look's own frame only with
+    /// [`look_room_us`] before the GIF's next (else it rides on it), and
+    /// the file's frame held (`Budget::held`: its waits may run to two
+    /// refreshes, late, never a seam;
+    /// [`a_late_gif_frame_under_a_streamed_look_is_held_not_torn`]).
     #[test]
     fn gifs_under_a_streamed_look_never_tear() {
-        use crate::scan::{stream_fit_us, Budget, Judge, Pacer, Reading, PAIRS};
-        #[derive(Debug, Default)]
-        struct St {
-            gif: u32,
-            steps: u32,
-            own: u32,
-            torn: u32,
-            gave_up: u32,
-            /// File frames (and steps) whose stream ended past their
-            /// next frame's time; how late they started, µs in all (the
-            /// first after an open left out: the card's).
-            misses: u32,
-            late_us: u32,
-            span_us: u32,
-        }
-        const ROW: u32 = 499;
-        const CYCLE: u32 = ROW * PAIRS as u32;
-        const WRITE: u32 = 74;
-        const PLANNED: u32 = 495;
-        const LOOK_MS: u32 = 20;
-        const LOOK_AVG: u32 = 1_000;
-        const DELAYS: [u32; 10] = [20, 30, 40, 40, 50, 60, 70, 80, 100, 150];
-        // `room`: the idle path's room is `look_room_us` (else the look's
-        // render and a blit); `held`: the file frame's stream budget is
-        // `Budget::held` (else `Budget::frame`); `shuffle`: else one
-        // steady GIF (Blacksmith, 80 ms).
-        fn run(room: bool, held: bool, shuffle: bool, span_us: u32, seed: u32) -> St {
-            let mut seed = seed;
-            let mut rnd = |n: u32| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                seed % n.max(1)
-            };
-            let p0 = 4_321;
-            let read = |t: u32| Reading { pos: (p0 + t) % CYCLE, at: t };
-            let extra = PAIRS as u32 * 373;
-            let blit_room = LOOK_AVG + 2_000;
-            let room = if room { look_room_us(extra.max(LOOK_AVG), CYCLE).max(blit_room) } else { blit_room };
-            let mut st = St::default();
-            let stream = |mut t: u32, budget: Budget, st: &mut St, rnd: &mut dyn FnMut(u32) -> u32| {
-                let fit = stream_fit_us(budget, PLANNED, ROW);
-                let plan = (fit > 0)
-                    .then(|| Pacer::plan_room(ROW, read(t), 0xFFFF, PLANNED, 30, ROW, fit))
-                    .flatten()
-                    .map(|(p, _)| p);
-                st.gave_up += u32::from(plan.is_none());
-                let mut judge = plan.map_or(Judge::new(ROW), |p| Judge::with_clock(p.clock()));
-                for k in 0..PAIRS {
-                    t += 260 + rnd(80) + if rnd(50) == 0 { 125 } else { 0 };
-                    if let Some(p) = &plan {
-                        t += p.wait(k, read(t));
-                    }
-                    let b = read(t);
-                    t += WRITE;
-                    judge.pair(k, b, read(t));
-                }
-                st.torn += u32::from(judge.straddled);
-                t + 200 + rnd(500)
-            };
-            let (mut t, mut due, mut look_due) = (0u32, 10_000u32, 10_000u32);
-            let (mut delay, mut frames_left, mut steps_left) = (80_000u32, if shuffle { 0 } else { u32::MAX }, 0u32);
-            let first = due;
-            let mut opened = false;
-            while due < first + span_us {
-                if shuffle && frames_left == 0 {
-                    // The next GIF: its frame time, its length, the card's
-                    // open (the loop stalls), a transition half the time.
-                    delay = DELAYS[rnd(DELAYS.len() as u32) as usize] * 1000;
-                    frames_left = 10 + rnd(50);
-                    let open = 3_000 + rnd(25_000) + if rnd(20) == 0 { 250_000 } else { 0 };
-                    t = t.max(due) + open;
-                    opened = true;
-                    steps_left = if rnd(2) == 0 { 25 } else { 0 };
-                }
-                let transitioning = steps_left > 0;
-                // The look's own frame (not while a transition runs), if
-                // the GIF's next frame is `room` or more away when the
-                // loop wakes for it (`file_soon`); its budget what is left
-                // until the GIF's frame.
-                let at = look_due.max(t) + rnd(1_000);
-                if !transitioning && look_due < due && due.saturating_sub(at) >= room {
-                    t = stream(at, Budget::frame(due - at), &mut st, &mut rnd);
-                    st.own += 1;
-                    look_due += LOOK_MS * 1000;
-                    if look_due + LOOK_MS * 500 < t {
-                        look_due = t;
-                    }
-                    continue;
-                }
-                // The GIF's frame or the transition's step, the look drawn
-                // on it and streamed.
-                let start = t.max(due + rnd(1_000));
-                let (work, period) = if transitioning {
-                    (3_000 + rnd(5_000), 20_000)
-                } else {
-                    (1_000 + rnd(3_000) + if rnd(100) == 0 { 15_000 } else { 0 }, delay)
-                };
-                let t1 = start + work;
-                let keep = start - due < period / 2;
-                let next = if keep { due + period } else { start + period };
-                let left = next.saturating_sub(t1);
-                let budget = if held { Budget::held(left) } else { Budget::frame(left) };
-                t = stream(t1, budget, &mut st, &mut rnd);
-                if transitioning {
-                    steps_left -= 1;
-                    st.steps += 1;
-                } else {
-                    frames_left = frames_left.saturating_sub(1);
-                    st.gif += 1;
-                }
-                st.misses += u32::from(t > next);
-                if !std::mem::take(&mut opened) {
-                    st.late_us += start - due;
-                }
-                due = next;
-                look_due = start + LOOK_MS * 1000;
+        let pack = |row, room, held, seed| {
+            look_loop(LookLoop { row, room, held, delays: &PACK_DELAYS, work: (1_000, 4_000), stall: (100, 15_000, 15_001), step: (3_000, 8_000), seed, span_us: 120_000_000 })
+        };
+        for row in LOOK_ROWS {
+            for seed in LOOK_SEEDS {
+                let old = pack(row, false, false, seed);
+                let room_only = pack(row, true, false, seed);
+                let new = pack(row, true, true, seed);
+                println!("{row} us rows, shuffle {seed:#x}: before {old:?} ({}‰ torn)", old.torn_pm());
+                println!("{row} us rows, shuffle {seed:#x}: the room only {room_only:?}");
+                println!("{row} us rows, shuffle {seed:#x}: now {new:?}");
+                // The device's failure, reproduced: 0.1-1.5% of the
+                // shuffle's streamed frames give up and tear.
+                assert!(old.torn >= 10 && old.gave_up >= old.torn, "{row} {seed:#x}: {old:?}");
+                // The room alone takes nearly all of it (the look's own
+                // frames).
+                assert!(room_only.torn * 5 <= old.torn, "{row} {seed:#x}: {room_only:?}");
+                assert_eq!((new.gave_up, new.torn), (0, 0), "{row} {seed:#x}: {new:?}");
+                // The look keeps frames of its own between slow GIFs, and
+                // the GIFs' timing is about what it was.
+                assert!(new.own * 2 >= old.own, "{row} {seed:#x}: {new:?} vs {old:?}");
+                assert!(new.late() <= old.late() + 500, "{row} {seed:#x}: {new:?} vs {old:?}");
             }
-            st.span_us = due - first;
-            st
+            // One steady GIF (Blacksmith, 80 ms): untorn before and now, as
+            // on the device.
+            let steady = |room, held| {
+                look_loop(LookLoop { row, room, held, delays: &[80], work: (1_000, 4_000), stall: (100, 15_000, 15_001), step: (3_000, 8_000), seed: LOOK_SEEDS[0], span_us: 120_000_000 })
+            };
+            let (old, new) = (steady(false, false), steady(true, true));
+            println!("{row} us rows, steady: before {old:?}\n{row} us rows, steady: now {new:?}");
+            assert_eq!((old.gave_up, old.torn), (0, 0), "{row}: {old:?}");
+            assert_eq!((new.gave_up, new.torn, new.misses), (0, 0, 0), "{row}: {new:?}");
         }
-        let span = 120_000_000;
-        let old = run(false, false, true, span, 0x1B87_3593);
-        let room_only = run(true, false, true, span, 0x1B87_3593);
-        let held_only = run(false, true, true, span, 0x1B87_3593);
-        let new = run(true, true, true, span, 0x1B87_3593);
-        let pct = |st: &St| st.torn * 1000 / (st.gif + st.steps + st.own);
-        // A file frame's mean lateness (µs).
-        let late = |st: &St| st.late_us / (st.gif + st.steps);
-        println!("shuffle, before: {old:?} ({}‰ torn)", pct(&old));
-        println!("shuffle, the room only: {room_only:?} ({}‰ torn)", pct(&room_only));
-        println!("shuffle, held only: {held_only:?} ({}‰ torn)", pct(&held_only));
-        println!("shuffle, now: {new:?}");
-        // The device's failure, reproduced: some of the shuffle's streamed
-        // frames give up and tear.
-        assert!(old.torn > 0 && old.gave_up >= old.torn, "{old:?}");
-        assert_eq!((new.gave_up, new.torn), (0, 0), "{new:?}");
-        // Other shuffles: the same.
-        for seed in [7, 0xDEAD_BEEF, 0x2545_F491, 0x9E37_79B9, 12_345] {
-            let (old, new) = (run(false, false, true, span, seed), run(true, true, true, span, seed));
-            println!("shuffle {seed:#x}: torn {} of {} before, now {new:?}", old.torn, old.gif + old.steps + old.own);
-            assert!(old.torn > 0, "{seed:#x}: {old:?}");
-            assert_eq!((new.gave_up, new.torn), (0, 0), "{seed:#x}: {new:?}");
-            assert!(late(&new) <= late(&old) + 500, "{seed:#x}: {new:?} vs {old:?}");
+    }
+
+    /// The `held` half of 1.1.0-tear.1: a GIF frame (or a transition's
+    /// step) that starts late — a card read stalling it, a slow dissolve
+    /// step — has little of its frame left for the stream's wait.
+    ///
+    /// One frame at a time: with `Budget::frame` most such frames give up
+    /// and many tear; held, none does, and the stream ends within two
+    /// refreshes and its own pairs' time (late, never a stall). In the
+    /// loop ([`look_loop`], 20-30 ms GIFs, one frame in eight a 5-9 ms card
+    /// read, transitions' steps 10-17 ms to compose): with the room but
+    /// `Budget::frame` they tear; held, none.
+    #[test]
+    fn a_late_gif_frame_under_a_streamed_look_is_held_not_torn() {
+        use crate::scan::{Budget, PAIRS};
+        for row in LOOK_ROWS {
+            let cycle = row * PAIRS as u32;
+            for seed in LOOK_SEEDS {
+                let mut s = seed;
+                let mut rnd = move |n: u32| {
+                    s ^= s << 13;
+                    s ^= s >> 17;
+                    s ^= s << 5;
+                    s % n.max(1)
+                };
+                let (mut frame, mut held) = (LookSt::default(), LookSt::default());
+                const N: u32 = 2_000;
+                let mut longest = 0;
+                for _ in 0..N {
+                    // Up to 6 ms left of the frame, anywhere in the scan.
+                    let (left, t) = (rnd(6_000), rnd(cycle));
+                    look_stream(row, 0, t, Budget::frame(left), &mut frame, &mut rnd);
+                    let end = look_stream(row, 0, t, Budget::held(left), &mut held, &mut rnd);
+                    longest = longest.max(end - t);
+                }
+                println!("{row} us rows, {seed:#x}: {N} late frames: Budget::frame {frame:?}; held {held:?}, the longest {longest} us");
+                assert!(frame.gave_up * 2 >= N, "{row} {seed:#x}: {frame:?}");
+                assert!(frame.torn * 5 >= N, "{row} {seed:#x}: {frame:?}");
+                assert_eq!((held.gave_up, held.torn), (0, 0), "{row} {seed:#x}: {held:?}");
+                // Two refreshes' wait at most, then its pairs (16 at most
+                // 545 µs) and the work after (700 µs).
+                assert!(longest <= 2 * cycle + 16 * 545 + 700, "{row} {seed:#x}: {longest} us");
+                let late = |held| {
+                    look_loop(LookLoop { row, room: true, held, delays: &[20, 30], work: (1_000, 4_000), stall: (8, 5_000, 9_000), step: (10_000, 17_000), seed, span_us: 60_000_000 })
+                };
+                let (frame, held) = (late(false), late(true));
+                println!("{row} us rows, {seed:#x}: stalls and slow steps: Budget::frame {frame:?}; held {held:?}");
+                assert!(frame.gave_up >= 20 && frame.torn >= 5, "{row} {seed:#x}: {frame:?}");
+                assert_eq!((held.gave_up, held.torn), (0, 0), "{row} {seed:#x}: {held:?}");
+                // Late, not stalled: about the frames, the longest gap
+                // between them under 100 ms (the 20-30 ms GIFs' frame
+                // and a slow one's stall and wait).
+                assert!(held.file * 10 >= frame.file * 9, "{row} {seed:#x}: {held:?} vs {frame:?}");
+                assert!(held.gap_max_us < 100_000, "{row} {seed:#x}: {held:?}");
+            }
         }
-        // Neither half alone is enough: the room takes most (the look's
-        // own frames), a late GIF frame or step still gives up without
-        // the hold (written unpaced: torn unless the scan happens to be
-        // clear of it).
-        assert!(room_only.gave_up > 0, "{room_only:?}");
-        assert!(held_only.torn > 0, "{held_only:?}");
-        // The look keeps frames of its own between slow GIFs, and the
-        // GIFs' timing is about what it was.
-        assert!(new.own * 2 >= old.own, "{new:?} vs {old:?}");
-        assert!(late(&new) <= late(&old) + 500, "{new:?} vs {old:?}");
-        // One steady GIF (Blacksmith, 80 ms): untorn before and now, as on
-        // the device.
-        let steady_old = run(false, false, false, span, 0x1B87_3593);
-        let steady = run(true, true, false, span, 0x1B87_3593);
-        println!("steady, before: {steady_old:?}\nsteady, now: {steady:?}");
-        assert_eq!((steady_old.gave_up, steady_old.torn), (0, 0), "{steady_old:?}");
-        assert_eq!((steady.gave_up, steady.torn, steady.misses), (0, 0, 0), "{steady:?}");
+    }
+
+    /// A `rate` Formula under a streamed look: not held on the refresh
+    /// grid for it (`under_look` leaves it its own grid, 20 ms for Storm
+    /// front), so before 1.1.0-tear.1 its stream had what its frame left;
+    /// now held, and the look's own frames between with
+    /// [`look_room_us`]. Renders of 3-10 ms: none torn or given up, and it
+    /// degrades to late frames (a lower rate), never a stall.
+    #[test]
+    fn a_rate_formula_under_a_streamed_look_is_late_never_torn() {
+        for row in LOOK_ROWS {
+            for seed in LOOK_SEEDS {
+                let rate = |room, held| {
+                    look_loop(LookLoop { row, room, held, delays: &[20], work: (3_000, 10_000), stall: (0, 0, 0), step: (0, 1), seed, span_us: 60_000_000 })
+                };
+                let (old, new) = (rate(false, false), rate(true, true));
+                println!("{row} us rows, {seed:#x}: rate 20 ms: before {old:?}; now {new:?}");
+                assert_eq!((new.gave_up, new.torn), (0, 0), "{row} {seed:#x}: {new:?}");
+                // A frame every 20-25 ms (40-50 fps), the longest gap
+                // under 40 ms.
+                let fps = u64::from(new.file) * 1_000_000 / u64::from(new.span_us);
+                assert!((40..=50).contains(&fps), "{row} {seed:#x}: {fps} fps: {new:?}");
+                assert!(new.gap_max_us < 40_000, "{row} {seed:#x}: {new:?}");
+            }
+        }
     }
 
     /// Racing the beam: from the second frame each pair is written as it
