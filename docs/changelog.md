@@ -20,6 +20,28 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
+## 1.2.0 · 2026-12-15
+
+A GIF can have a Formula of its own, in step with its frames, and looks
+over your GIFs and Formulas hold steady.
+
+- A GIF can have its own Formula: one written for that GIF and drawn over
+  it every time it plays, like sparks flying each time a blacksmith's
+  hammer lands. It's kept beside the GIF, goes along when you rename, move
+  or delete it, and travels inside the GIF when you download it. Write it
+  on the web app's **Formulas** page, with the GIF playing underneath and
+  a strip of its frames to step through.
+- Cues name the frames where something happens. `cue strike = 0, 4` names
+  the two frames where the hammer lands, and `since(strike)` lets the
+  Formula flash on exactly those moments: the panel reacts on the very
+  refresh that shows the frame, never a frame late.
+- Looks hold. A look you've chosen no longer drops away when the panel is
+  short of memory or when the web app checks in, and a look over a Formula
+  or a GIF no longer tears.
+- Two new Formulas in the gallery, Lighthouse and Cat clock. The gallery's
+  Formulas without cues still work on a panel on 1.1.0; a Formula with
+  cues needs 1.2.0, and an older panel plays its GIF without it.
+
 ## 1.1.0 · 2026-12-08
 
 Tags, stars and smart playlists for a big library, Formulas with better
