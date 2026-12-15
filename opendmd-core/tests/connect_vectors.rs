@@ -93,7 +93,8 @@ fn cases(w: &World) -> Vec<Case> {
     // (opendmd-web/formulas/signatures.json, the real gallery key 0).
     let published = {
         let sigs: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../opendmd-web/formulas/signatures.json")).unwrap()).unwrap();
-        let e = sigs["formulas"]["rift-patrol"][0].clone();
+        // (Its entry for this player's format: the gallery signs ABI 4's too.)
+        let e = sigs["formulas"]["rift-patrol"].as_array().unwrap().iter().find(|e| e["abi"] == opendmd_psi::psb::ABI).expect("rift-patrol's ABI entry").clone();
         let sig: Vec<u8> = (0..128).step_by(2).map(|i| u8::from_str_radix(&e["sig"].as_str().unwrap()[i..i + 2], 16).unwrap()).collect();
         format!(
             r#""id":3,"stem":"rift-patrol","kid":{},"abi":{},"rev":{},"sig":"{}","src_size":{},"src_sha256":"{}","psb_size":{},"psb_sha256":"{}""#,

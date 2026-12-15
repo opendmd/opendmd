@@ -570,14 +570,16 @@ gallery-tool:
 # The project's gallery Formulas signed (the signed-gallery design; protocol
 # 5.7): only a Formula the project signed may be added to a panel by remote.
 # gallery-out: the gallery tool writes each project Formula as the gallery
-# sends it (<stem>.psi without the gallery header, <stem>.psb compiled).
+# sends it (<stem>.psi without the gallery header, <stem>.psb compiled, and
+# <stem>.abi4.psb for a 1.1.0 panel unless it uses a cue or a gif. key).
 # gallery-sign: signs them with the gallery key (GALLERY_KEY, never in a repo
 # or CI; tools/gallery-sign.py keygen made it) into
-# $(WEB)/formulas/signatures.json; run it when a Formula, the compiler or the
-# ABI changes, and commit the file. gallery-check (in make check; no key
-# needed): every committed signature through the firmware's own verifier
-# (opendmd-core src/gallery_sig_set.rs), and again in Python; a stale,
-# missing or foreign signature fails. With no gallery key committed yet it
+# $(WEB)/formulas/signatures.json, one entry per key and compiled format;
+# run it when a Formula, the compiler or the ABI changes, and commit the
+# file. gallery-check (in make check; no key needed): every committed
+# signature, every format, through the firmware's own verifier (opendmd-core
+# src/gallery_sig_set.rs, as a panel of that format checks it), and again in
+# Python; a stale, missing or foreign signature, or a format missing, fails. With no gallery key committed yet it
 # says GALLERY UNSIGNED and passes (a panel then refuses every add); once
 # the key is pinned (src/gallery_sig_set.rs PINNED, set by the signing
 # commit) only GALLERY SIGNED passes. Also run by make test (CI).

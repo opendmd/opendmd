@@ -4410,6 +4410,47 @@ fn a_cue_line_refused() {
     assert!(compile("cue = 0.5\ngray(cue)").is_ok());
 }
 
+/// The bytes for an older player (`psb::for_abi`, the gallery's ABI 4
+/// signatures): a Formula with no cue and no `gif.` key is the same bytes
+/// marked 4; one with either has none; this ABI's are the bytes as they are.
+#[test]
+fn bytes_for_an_abi_4_player() {
+    use crate::psb::{for_abi, NEEDS_NEWER, OLDEST_ABI, OTHER_ABI};
+    assert_eq!(OLDEST_ABI, 4);
+    for src in [
+        "gray(x)",
+        "name \"N\"\ncontrol k 0..1 = 0.5\nlook screen 40\nloop 4\ngray(frac(x + t/4)*k)",
+        "rgb(sun.alt, since(replay.game), moon.phase)",
+        "v = replay.game\ngray(max(0, 1 - since(replay.game)) + v * 0)",
+    ] {
+        let b = crate::build(src).unwrap_or_else(|e| panic!("{src}: {}", e.msg));
+        assert_eq!(for_abi(&b, crate::psb::ABI).unwrap(), b, "{src}: this ABI's bytes as they are");
+        let old = for_abi(&b, 4).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!((&old[..3], old[3], &old[4..]), (&b[..3], 4, &b[4..]), "{src}: the same bytes marked 4");
+        assert_eq!(for_abi(&b, 3).err(), Some(OTHER_ABI), "{src}: no bytes for ABI 3");
+    }
+    let looked = crate::build("look screen 40\ngray(x)").unwrap();
+    assert!(crate::psb::has_look(&looked).unwrap() && for_abi(&looked, 4).is_ok(), "a look program of its own, checked too");
+    for src in [
+        "cue strike = 0, 4\ngray(since(strike) * x)",
+        "cue hit = 3\ngray(x)",
+        "gray(gif.frame / 8)",
+        "gray(frac(gif.t))",
+        "gray(gif.loop)",
+        "gray(since(gif.frame))",
+        "look screen 40\ngray(frac(gif.t))",
+    ] {
+        let b = crate::build(src).unwrap_or_else(|e| panic!("{src}: {}", e.msg));
+        assert_eq!(for_abi(&b, 4).err(), Some(NEEDS_NEWER), "{src}: needs 1.2.0");
+        assert_eq!(for_abi(&b, crate::psb::ABI).unwrap(), b);
+    }
+    // Not this compiler's bytes: refused, whatever the target.
+    let mut other = crate::build("gray(x)").unwrap();
+    other[3] = 4;
+    assert_eq!(for_abi(&other, 4).err(), Some(OTHER_ABI));
+    assert_eq!(for_abi(b"nope", 4).err(), Some(crate::psb::NOT_PSB));
+}
+
 /// The cues in the compiled bytes (flag bit 3, ABI 5): back as they went
 /// in; the verifier refuses a read of a cue the file does not have, and a
 /// damaged list; ABI 4 bytes are another version's.

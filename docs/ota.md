@@ -340,7 +340,9 @@ design), made with the gallery key, never this one: its private half is
 a repo, CI or Cloudflare), its public half `firmware/keys/gallery.pub`,
 compiled into `opendmd_core::gallery_sig::GALLERY_KEYS` (test images only
 so far). `make gallery-sign` signs the project's Formulas into
-`opendmd-web/formulas/signatures.json`; `make gallery-check` (in `make
+`opendmd-web/formulas/signatures.json`, each for every compiled format it
+has bytes for (the newest, and ABI 4 for a 1.1.0 panel unless it uses a
+cue or a `gif.` key); `make gallery-check` (in `make
 check`, no key needed) holds every committed signature to the firmware's
 own verifier and fails on a stale, missing or foreign one. A leaked
 gallery key cannot sign firmware, and a leaked release key cannot sign a

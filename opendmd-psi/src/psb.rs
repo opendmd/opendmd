@@ -396,6 +396,48 @@ pub fn cues(b: &[u8]) -> Result<crate::world::Cues, Refusal> {
     head_cues(b).map(|h| h.3)
 }
 
+/// The oldest format [`for_abi`] writes: ABI 4, what OpenDMD 1.1.0 plays.
+pub const OLDEST_ABI: u8 = 4;
+
+/// A Formula that uses what an older player does not know (cues, the
+/// GIF's own inputs): it has no bytes for that player.
+pub const NEEDS_NEWER: Refusal = "this Formula uses cues or a GIF's own inputs (gif.frame, gif.t, gif.loop), which need OpenDMD 1.2.0 or later";
+
+/// This compiler's bytes `b` (ABI [`ABI`]) as the bytes a player of ABI
+/// `abi` plays the same way: `b` itself for [`ABI`]; for ABI 4 (1.1.0), the
+/// same bytes marked 4 when the Formula uses nothing ABI 5 added (cues:
+/// flag bit 3; the built-in inputs past `replay.game`: the GIF's own keys
+/// and the cues' keys), and [`NEEDS_NEWER`] when it does. ABI 5 changed
+/// nothing else in the format or the steps' meaning, so a Formula without
+/// them is the same program either way (the gallery's, compiled by 1.1.0,
+/// are these bytes exactly). Older ABIs, or bytes not of this compiler's
+/// ABI: [`OTHER_ABI`]. The gallery signs each Formula for every ABI it
+/// has bytes for, so a panel not yet updated can still add it.
+pub fn for_abi(b: &[u8], abi: u8) -> Result<Vec<u8>, Refusal> {
+    let (flags, _, _) = head(b)?;
+    if abi == ABI {
+        return Ok(b.to_vec());
+    }
+    if abi != OLDEST_ABI {
+        return Err(OTHER_ABI);
+    }
+    if flags & F_CUES != 0 {
+        return Err(NEEDS_NEWER);
+    }
+    let progs: &[Which] = if flags & F_LOOK != 0 { &[Which::Play, Which::Look] } else { &[Which::Play] };
+    for &which in progs {
+        let mut p = Prog::try_boxed(store_needed(b, which)?).ok_or(NO_HEAP)?;
+        load_portable(b, which, &mut p)?;
+        // ABI 4's keys: 1 (`daylight`) to 10 (`replay.game`), as 1.1.0 knew them.
+        if p.ins.iter().any(|(_, k)| !(1..=crate::world::id::REPLAY_GAME).contains(&(k & 63))) {
+            return Err(NEEDS_NEWER);
+        }
+    }
+    let mut out = b.to_vec();
+    out[3] = abi;
+    Ok(out)
+}
+
 /// A compiled Formula's name ("" when it has none), or why the bytes are
 /// not one.
 pub fn name(b: &[u8]) -> Result<&str, Refusal> {

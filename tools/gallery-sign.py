@@ -24,11 +24,15 @@ firmware's), over one fixed binary message:
 
 DIR is what `opendmd-gallery check --trusted --out DIR` writes for the
 project's Formulas (opendmd-web/formulas/*.psi): `<stem>.psi`, the source as
-the gallery sends it (no gallery header), and `<stem>.psb`, its compiled
-file (`make gallery-sign` and `make gallery-check` make it). `sign` writes
-opendmd-web/formulas/signatures.json: for each stem a list of signatures,
-one per gallery key (a rotation carries both); it replaces the entries of
-the key it signs with, keeps other keys', and drops stems no longer in DIR.
+the gallery sends it (no gallery header), `<stem>.psb`, its compiled
+file, and `<stem>.abi<N>.psb`, its compiled file for an older player
+(ABI 4, OpenDMD 1.1.0) when it has one: none for a Formula with a cue or a
+`gif.` key (`make gallery-sign` and `make gallery-check` make them). `sign`
+writes opendmd-web/formulas/signatures.json: for each stem a list of
+signatures, one per gallery key and compiled format (a rotation carries
+both keys; a panel picks the entry of its own format, `abi`, and an older
+one never sees bytes it cannot play); it replaces the entries of the key it
+signs with, keeps other keys', and drops stems no longer in DIR.
 `--rev` defaults to the firmware's floor (REV_FLOOR in
 opendmd-core/src/gallery_sig.rs) or the highest this key signed at before,
 whichever is higher; raise it to revoke (sign the rest again, raise the
@@ -170,8 +174,19 @@ def parse_pubs(specs: list[str] | None) -> dict[int, bytes]:
     return out
 
 
-def published(d: Path) -> dict[str, tuple[bytes, bytes]]:
-    """DIR's Formulas: stem -> (source as sent, compiled file)."""
+OLDER_PSB = re.compile(r"^(.+)\.abi([0-9]{1,3})\.psb$")
+
+
+def psb_abi(stem: str, psb: bytes) -> int:
+    if len(psb) < 6 or psb[:3] != b"PSB":
+        die(f"{stem}: a .psb that is not a compiled Formula")
+    return psb[3]
+
+
+def published(d: Path) -> dict[str, tuple[bytes, dict[int, bytes]]]:
+    """DIR's Formulas: stem -> (source as sent, {compiled format: compiled
+    file}): `<stem>.psb` (the newest format) and any `<stem>.abi<N>.psb`,
+    each file's fourth byte its format."""
     if not d.is_dir():
         die(f"{d}: no such directory (opendmd-gallery check --trusted --out {d} ...)")
     out = {}
@@ -182,9 +197,21 @@ def published(d: Path) -> dict[str, tuple[bytes, bytes]]:
             die(f"{p}: no {psb.name} beside it")
         if not stem_ok(stem):
             die(f"{p}: stem outside the rule")
-        out[stem] = (p.read_bytes(), psb.read_bytes())
+        newest = psb.read_bytes()
+        out[stem] = (p.read_bytes(), {psb_abi(stem, newest): newest})
     if not out:
         die(f"{d}: no Formulas")
+    for p in sorted(d.glob("*.psb")):
+        m = OLDER_PSB.match(p.name)
+        if p.name[:-4] in out:
+            continue
+        if not m or m.group(1) not in out:
+            die(f"{p}: a compiled file of no Formula in {d} (neither <stem>.psb nor <stem>.abi<N>.psb)")
+        stem, abi, b = m.group(1), int(m.group(2)), p.read_bytes()
+        newest = max(out[stem][1])
+        if psb_abi(stem, b) != abi or abi >= newest:
+            die(f"{p}: its format is {b[3]}, not {abi}, or not older than {stem}.psb's {newest}")
+        out[stem][1][abi] = b
     return out
 
 
@@ -228,11 +255,12 @@ def sign_dir(sk: SigningKey, kid: int, rev: int | None, formulas: dict, sigs_pat
         before = [e.get("rev", 0) for lst in table.values() for e in lst if e.get("kid") == kid]
         rev = max([rev_floor(), *before])
     out = {}
-    for stem, (src, psb) in formulas.items():
+    for stem, (src, psbs) in formulas.items():
         keep = [e for e in table.get(stem, []) if e.get("kid") != kid]
-        out[stem] = sorted(keep + [entry(sk, kid, rev, stem, src, psb)], key=lambda e: e["kid"])
+        mine = [entry(sk, kid, rev, stem, src, psb) for _, psb in sorted(psbs.items(), reverse=True)]
+        out[stem] = sorted(keep + mine, key=lambda e: e["kid"])
     v = {"about": "OpenDMD's gallery signatures (tools/gallery-sign.py; checked by make gallery-check with the firmware's verifier). "
-                  "Per Formula, one per gallery key: kid, abi, rev, the lengths and SHA-256s of the source as sent and its compiled file, "
+                  "Per Formula, one per gallery key and compiled format (abi: a panel takes the entry of the format it plays): kid, abi, rev, the lengths and SHA-256s of the source as sent and its compiled file, "
                   "and the Ed25519 signature over the message in opendmd_core::gallery_sig.",
          "domain": DOMAIN.decode().rstrip("\0"), "formulas": out}
     write_json(sigs_path, v)
@@ -252,15 +280,19 @@ def check_dir(formulas: dict, sigs: dict | None, pubs: dict[int, bytes], floor: 
     for stem in table:
         if stem not in formulas:
             bad.append(f"{stem}: signed, but not a project Formula (stale)")
-    for stem, (src, psb) in formulas.items():
+    for stem, (src, psbs) in formulas.items():
         by = set()
         for e in table.get(stem, []):
             try:
                 kid = e["kid"]
+                psb = psbs.get(e["abi"])
+                if psb is None:
+                    bad.append(f"{stem}: key {kid}'s signature is for compiled format {e['abi']}, which this Formula has no file for (stale)")
+                    continue
                 ok_fields = (e["src_len"] == len(src) and e["src_sha256"] == hashlib.sha256(src).hexdigest()
                              and e["psb_len"] == len(psb) and e["psb_sha256"] == hashlib.sha256(psb).hexdigest())
                 if not ok_fields:
-                    bad.append(f"{stem}: key {kid}'s signature is for another source or compiled file (stale)")
+                    bad.append(f"{stem}: key {kid}'s ABI {e['abi']} signature is for another source or compiled file (stale)")
                     continue
                 if kid not in pubs:
                     bad.append(f"{stem}: signed by key {kid}, which is not committed")
@@ -273,14 +305,15 @@ def check_dir(formulas: dict, sigs: dict | None, pubs: dict[int, bytes], floor: 
                     continue
                 msg = message(kid, e["abi"], e["rev"], stem, e["src_len"], bytes.fromhex(e["src_sha256"]), e["psb_len"], bytes.fromhex(e["psb_sha256"]))
                 if not verify_strict(pubs[kid], msg, bytes.fromhex(e["sig"])):
-                    bad.append(f"{stem}: key {kid}'s signature does not verify")
+                    bad.append(f"{stem}: key {kid}'s ABI {e['abi']} signature does not verify")
                     continue
-                by.add(kid)
+                by.add((kid, e["abi"]))
             except (KeyError, TypeError, ValueError) as x:
                 bad.append(f"{stem}: a malformed entry ({x})")
         for kid in pubs:
-            if kid not in by:
-                bad.append(f"{stem}: no current signature by gallery key {kid} (make gallery-sign)")
+            for abi in sorted(psbs, reverse=True):
+                if (kid, abi) not in by:
+                    bad.append(f"{stem}: no current signature by gallery key {kid} for compiled format {abi} (make gallery-sign)")
     return "signed", bad
 
 
@@ -317,7 +350,16 @@ def cmd_sign(a) -> None:
     formulas = published(Path(a.formulas))
     v = sign_dir(sk, a.kid, a.rev, formulas, Path(a.sigs))
     revs = {e["rev"] for lst in v["formulas"].values() for e in lst if e["kid"] == a.kid}
-    print(f"signed {len(formulas)} Formulas with gallery key {a.kid} at rev {sorted(revs)}: {a.sigs}")
+    print(f"signed {len(formulas)} Formulas with gallery key {a.kid} at rev {sorted(revs)} ({abi_counts(formulas)}): {a.sigs}")
+
+
+def abi_counts(formulas: dict) -> str:
+    """'ABI 5 for 42, ABI 4 for 41'."""
+    n: dict[int, int] = {}
+    for _, psbs in formulas.values():
+        for abi in psbs:
+            n[abi] = n.get(abi, 0) + 1
+    return ", ".join(f"ABI {abi} for {c}" for abi, c in sorted(n.items(), reverse=True))
 
 
 def rust_table_empty() -> bool:
@@ -350,7 +392,7 @@ def cmd_verify(a) -> None:
               f"{len(formulas)} project Formulas, none signed")
     else:
         n = sum(len(x) for x in sigs["formulas"].values())
-        print(f"python: {len(formulas)} project Formulas, {n} signatures, each current and verifying against "
+        print(f"python: {len(formulas)} project Formulas ({abi_counts(formulas)}), {n} signatures, each current and verifying against "
               f"{'the keys given' if a.pub else 'the committed key files'} ({', '.join(map(str, sorted(pubs)))}); "
               "whether the firmware trusts them is the Rust check's to say")
 
@@ -451,7 +493,9 @@ def cmd_selftest(_a) -> None:
         d.mkdir()
         for stem, body in (("plasma", b"gray(x)\n"), ("fire", b"rgb(x, y, t)\n")):
             (d / f"{stem}.psi").write_bytes(body)
-            (d / f"{stem}.psb").write_bytes(b"PSB\x03" + hashlib.sha256(body).digest())
+            (d / f"{stem}.psb").write_bytes(b"PSB\x05" + hashlib.sha256(body).digest())
+        # plasma also for an ABI 4 player; fire (as one with a cue) not.
+        (d / "plasma.abi4.psb").write_bytes(b"PSB\x04" + hashlib.sha256(b"gray(x)\n").digest())
         sigs = t / "signatures.json"
         floor = rev_floor()
         sign_dir(sk, 0, None, published(d), sigs)
@@ -459,14 +503,39 @@ def cmd_selftest(_a) -> None:
         state, bad = check_dir(published(d), json.loads(sigs.read_text()), pubs, floor)
         if state != "signed" or bad:
             die(f"a fresh signature set did not verify: {bad}")
-        print("sign, verify    -> ok")
+        v = json.loads(sigs.read_text())
+        if sorted(e["abi"] for e in v["formulas"]["plasma"]) != [4, 5] or [e["abi"] for e in v["formulas"]["fire"]] != [5]:
+            die(f"not one signature per compiled format: {v['formulas']}")
+        print("sign, verify    -> ok (plasma for ABI 5 and 4, fire for 5)")
+        only5 = json.loads(sigs.read_text())
+        only5["formulas"]["plasma"] = [e for e in only5["formulas"]["plasma"] if e["abi"] == 5]
+        if not any("for compiled format 4" in b for b in check_dir(published(d), only5, pubs, floor)[1]):
+            die("a set signed for ABI 5 alone verified with an ABI 4 file there")
+        print("ABI 4 unsigned  -> refused (a 1.1.0 panel could not add it)")
+        stale4 = json.loads(sigs.read_text())
+        stale4["formulas"]["fire"].append(dict(stale4["formulas"]["plasma"][0], abi=4))
+        if not check_dir(published(d), stale4, pubs, floor)[1]:
+            die("an ABI 4 signature for a Formula with no ABI 4 file verified")
+        (d / "plasma.abi4.psb").write_bytes(b"PSB\x04" + hashlib.sha256(b"gray(y)\n").digest())
+        if not check_dir(published(d), json.loads(sigs.read_text()), pubs, floor)[1]:
+            die("a changed ABI 4 file verified")
+        (d / "plasma.abi4.psb").write_bytes(b"PSB\x04" + hashlib.sha256(b"gray(x)\n").digest())
+        (d / "fire.abi5.psb").write_bytes(b"PSB\x05" + bytes(32))
+        if not refuses(lambda: published(d)):
+            die("an .abi5.psb beside an ABI 5 .psb was taken")
+        (d / "fire.abi5.psb").unlink()
+        (d / "gone.abi4.psb").write_bytes(b"PSB\x04" + bytes(32))
+        if not refuses(lambda: published(d)):
+            die("an .abi4.psb of no Formula was taken")
+        (d / "gone.abi4.psb").unlink()
+        print("ABI 4 stale     -> refused (no file, a changed file, a misnamed or orphan file)")
         (d / "plasma.psi").write_bytes(b"gray(y)\n")
         if not check_dir(published(d), json.loads(sigs.read_text()), pubs, floor)[1]:
             die("a changed source verified")
         print("source changed  -> refused (stale)")
         (d / "plasma.psi").write_bytes(b"gray(x)\n")
         (d / "rain.psi").write_bytes(b"gray(t)\n")
-        (d / "rain.psb").write_bytes(b"PSB\x03")
+        (d / "rain.psb").write_bytes(b"PSB\x05\0\0")
         if not check_dir(published(d), json.loads(sigs.read_text()), pubs, floor)[1]:
             die("a Formula with no signature verified")
         print("one unsigned    -> refused (missing)")

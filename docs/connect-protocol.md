@@ -552,12 +552,15 @@ one forever.
 **What a page sends** (Add to panel): for the gallery Formula `slug`, the
 published source (the gallery file without its two or three header lines,
 as `opendmd-gallery check --out` writes `<slug>.psi`) and compiled file
-(`<slug>.psb`), fetched as bytes (`arrayBuffer`, never through text
-decoding), unchanged; `stem` the slug; `kid`, `abi`, `rev` and the
+for the panel's format (`<slug>.psb` for the newest, `<slug>.abi4.psb` for
+a panel of ABI 4, 1.1.0), fetched as bytes (`arrayBuffer`, never through
+text decoding), unchanged; `stem` the slug; `kid`, `abi`, `rev` and the
 lengths and hashes from that Formula's entry in `signatures.json` for a key
 `formulas` lists in `gk`, with `abi` equal to the panel's; `sig` that
-entry's hex signature as base64url. A Formula the page changed, or one
-without an entry, has no Add to panel.
+entry's hex signature as base64url. The gallery signs each Formula once per
+key and per format it has bytes for: the newest, and ABI 4 unless it uses a
+cue or a `gif.` key (those need 1.2.0). A Formula the page changed, or one
+without an entry for the panel's format, has no Add to panel.
 
 **What this leaves.** A paired controller (or a page using its key) can
 add only Formulas the project published, byte for byte, up to 64 adds a

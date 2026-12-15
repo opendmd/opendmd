@@ -19,7 +19,7 @@ What it does: pairs a fresh controller (label `fadd-send`) through a LAN
 pairing window (`POST /api/connect/pair`, then `/v1/find`, a guest and
 `pair` with the window's HMAC), attaches, asks `formulas` (prints `abi`
 and `gk`), and for each Formula takes the bytes from `make gallery-out`
-(target/gallery-out/<slug>.psi, .psb) and the entry of
+(target/gallery-out/<slug>.psi, .psb, or .abi<N>.psb for an older panel) and the entry of
 opendmd-web/formulas/signatures.json with `kid` in `gk` and `abi` the
 panel's. Each add: `formula-add`, then 384-byte parts (source, then
 compiled file), every reply checked (each `next` the part's end, strictly
@@ -237,7 +237,8 @@ def load_formulas(gallery: Path, sigs_path: Path, abi: int, gk: list[int], say) 
     out = {}
     for p in sorted(gallery.glob("*.psi")):
         slug = p.stem
-        psb = p.with_suffix(".psb")
+        # (gallery-out: <slug>.psb for the newest format, <slug>.abi<N>.psb for an older one's.)
+        psb = next((q for q in (p.with_suffix(".psb"), gallery / f"{slug}.abi{abi}.psb") if q.exists() and q.read_bytes()[3:4] == bytes([abi])), p.with_suffix(".abi-none"))
         es = [e for e in sigs.get(slug, []) if e.get("kid") in gk and e.get("abi") == abi]
         if not psb.exists() or not es:
             continue

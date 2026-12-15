@@ -11,9 +11,11 @@
 //! name or author be OpenDMD's; `--thumbs` writes each one's 128 × 32 thumbnail and
 //! `--previews` a sheet of eight frames, as `<slug>.png`; `--out` the
 //! Formula as the gallery sends it to a panel, `<slug>.psi` (the source
-//! without the gallery header) and `<slug>.psb` (it compiled for the panel):
+//! without the gallery header) and `<slug>.psb` (it compiled for the panel),
+//! and `<slug>.abi4.psb`, the same Formula for a panel of ABI 4 (1.1.0),
+//! unless it uses a cue or a `gif.` key (`opendmd_psi::psb::for_abi`):
 //! the files the project's gallery signatures are over (`make gallery-sign`,
-//! `tools/gallery-sign.py`). Only regular files are read (a symlink is
+//! `tools/gallery-sign.py`, one signature per ABI). Only regular files are read (a symlink is
 //! refused, not followed).
 //!
 //! `pr` validates what a pull request changes: the commits `--base`
@@ -135,6 +137,15 @@ fn pictures(o: &Opts, e: &Entry) -> Result<(), String> {
         for (ext, bytes) in [("psi", e.src.as_bytes()), ("psb", &psb[..])] {
             let p = d.join(format!("{}.{ext}", e.slug));
             fs::write(&p, bytes).map_err(|err| format!("{}: {err}", p.display()))?;
+        }
+        // The same Formula for the older player, when it has bytes for it
+        // (none with a cue or a `gif.` key): `<slug>.abi4.psb`.
+        let old = opendmd_psi::psb::OLDEST_ABI;
+        let p = d.join(format!("{}.abi{old}.psb", e.slug));
+        match opendmd_psi::psb::for_abi(&psb, old) {
+            Ok(b) => fs::write(&p, b).map_err(|err| format!("{}: {err}", p.display()))?,
+            Err(r) if r == opendmd_psi::psb::NEEDS_NEWER => {}
+            Err(r) => return Err(format!("{}: ABI {old}: {r}", e.slug)),
         }
     }
     Ok(())
