@@ -1,0 +1,56 @@
+name "Forge sparks"
+about "For Blacksmith_Forge.gif: every spark thrown live as the hammer lands, new each blow; embers, firelight"
+loop 3600
+cue strike = 0, 4  -- the frames where the hammer lands: the heavy blow, then the tap
+palette forge = #000000, #a03420, #ec6c1c, #ffbc38, #fff0c0
+
+-- firelight: right of the hearth, falling off toward the smith, flickering in held steps
+flick = floor((0.5 + 0.3*sin(t*2.3) + 0.2*sin(t*5.9 + 0.3))*3 + 0.5) / 3
+reach = clamp((px - 36) / 4, 0, 1) * clamp(1.3 - (px - 22)/60, 0, 1)
+warm = reach*flick*0.3
+
+-- the hot iron flares on the refresh the hammer lands, and fades
+flare = max(0, 1 - since(strike)*6) * (abs(px - 58.5) < 3) * (abs(py - 18.5) < 2)
+
+draw {
+  s = min(since(strike), 1)
+  n = gif.loop*2 + strike      -- a number for this blow: every hash below is new each time
+  lean = hash(n, 5)*0.3        -- the whole spray leans a different way each blow
+  -- small sparks: up to 12 for the heavy blow (strike 0), 7 for the tap (strike 1)
+  for k < 12 {
+    life = 0.2 + hash(k, n)*0.12 - strike*0.06
+    if s < life and k < 12 - strike*5 {
+      vx = (hash(k + 50, n) - 0.55 - lean) * 70
+      vy = -15 - hash(k + 90, n)*35
+      pset(58 + vx*s, 17 + vy*s + 90*s*s, pal(forge, 1 - s/life*0.8))
+    }
+  }
+  -- big sparks: 3 to 6 on the heavy blow, 1 to 3 on the tap. They fly further and
+  -- last longer: a bright head with a dimmer pixel behind it, the hottest a third
+  big = 3 + floor(hash(n, 11)*4) - strike*(2 + floor(hash(n, 13)*2))
+  for k < 6 {
+    life = 0.26 + hash(k + 20, n)*0.2 - strike*0.08
+    if s < life and k < big {
+      vx = (hash(k + 130, n) - 0.5 - lean) * 110
+      vy = -22 - hash(k + 170, n)*45
+      x0 = floor(58 + vx*s)
+      y0 = floor(17 + vy*s + 90*s*s)
+      vn = vy + 180*s                        -- its fall now: the tail points back along the path
+      dx = (vx < -12) - (vx > 12)
+      dy = (vn < -25) - (vn > 25)
+      if dx == 0 and dy == 0 { dy = 1 }
+      heat = 1 - s/life*0.55
+      if hash(k + 210, n) < 0.4 and s < life*0.6 { pset(x0 + dx*2, y0 + dy*2, pal(forge, heat*0.5)) }
+      pset(x0 + dx, y0 + dy, pal(forge, heat*0.72))
+      pset(x0, y0, pal(forge, heat))
+    }
+  }
+  -- embers drifting up from the fire
+  for k < 6 {
+    life = t*(0.25 + hash(k, 7)*0.3) + hash(k, 3)
+    p = frac(life)
+    e = floor(life)
+    pset(28 + hash(k, e)*8 + p*(10 + hash(e, k)*16) + sin(p*2 + k/9)*1.5, 17 - p*(16 + hash(k + 20, e)*8), pal(forge, 1 - p*0.8))
+  }
+}
+rgb(ur*(1 + warm) + flare, ug + flare*0.6, ub*(1 - warm) + flare*0.2)
