@@ -38,9 +38,9 @@ over your GIFs and Formulas hold steady.
 - Looks hold. A look you've chosen no longer drops away when the panel is
   short of memory or when the web app checks in, and a look over a Formula
   or a GIF no longer tears.
-- Two new Formulas in the gallery, Lighthouse and Cat clock. The gallery's
-  Formulas without cues still work on a panel on 1.1.0; a Formula with
-  cues needs 1.2.0, and an older panel plays its GIF without it.
+- Two new Formulas in the gallery, Lighthouse and Cat clock. Everything in
+  the gallery still works on a panel on 1.1.0. A GIF's own Formula needs
+  1.2.0: an older panel just plays the GIF.
 
 ## 1.1.0 · 2026-12-08
 
