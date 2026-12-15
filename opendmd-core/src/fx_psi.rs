@@ -2355,9 +2355,15 @@ impl PsiFx {
     fn look_end(&mut self, us: u32, extra_us: u32, cycle: u32, grid: u32) -> Duration {
         note_render(us);
         let holds = crate::scan::beam_holds(grid * 1000, cycle);
+        let govern = !std::mem::take(&mut self.gov_skip);
+        // (Not late, by construction, as a blitted frame: the late window
+        // and its hold age, nothing stale carried back once the look goes.)
+        if govern {
+            let _ = self.gov.note_late(false, beam_budget_us(self.gov.beam_hold(&holds) * cycle, cycle));
+        }
         // (The governor keeps the Formula's own time; the look's, measured
         // by the panel and steady, is added to it for the hold.)
-        if !std::mem::take(&mut self.gov_skip) && self.gov.observe_beam_hold(us, &holds) {
+        if govern && self.gov.observe_beam_hold(us, &holds) {
             GOV_STEPS.fetch_add(1, Ordering::Relaxed);
             log::info!(
                 "formula: {} us a frame under a look -> every {} refreshes (asked {grid} ms)",
@@ -2383,6 +2389,17 @@ impl PsiFx {
 /// together) needs ([`blit_hold`]), at most [`crate::scan::MAX_HOLD`].
 pub fn look_hold(hold: u32, avg_us: u32, cycle_us: u32) -> u32 {
     hold.max(blit_hold(avg_us, cycle_us)).min(crate::scan::MAX_HOLD)
+}
+
+/// How far ahead (µs) of a held Formula's next frame (`look_end`) the
+/// look's own frame between them may start and still have its paced
+/// stream's wait: the stream's `extra_us`, a refresh's wait for the scan,
+/// the loop's slack and the work after it, as [`blit_hold`] counts a
+/// frame. Nearer, the look's frame is left to ride on the Formula's (no
+/// room to wait: it gave up and tore); further, as under a slow Formula
+/// (`fps 10`), the look keeps its own rate between them.
+pub fn look_room_us(extra_us: u32, cycle_us: u32) -> u32 {
+    extra_us + cycle_us + crate::scan::BEAM_SLACK_US + crate::scan::POST_US
 }
 
 /// How far (µs) a blit starting with the scan at `pos` is after (+) or
@@ -5748,6 +5765,141 @@ mod tests {
         // paced, where before ~100 a second were asked and few landed whole.
         let fps = new.frames as u64 * 1_000_000 / u64::from(new.span_us);
         assert!((40..=43).contains(&fps), "{fps} fps");
+    }
+
+    /// The display loop over a Formula item under a streamed look, the
+    /// look's own frames included (the firmware's idle path, `look_over`
+    /// in main.rs): the look's frame due between the Formula's is drawn
+    /// and streamed if it may start [`look_room_us`] or more before the
+    /// Formula's next frame (its budget `Budget::frame`, what is left until
+    /// then), else it rides on the Formula's next frame. The rig's numbers
+    /// as [`a_formula_under_a_streamed_look_never_tears`], the look `smooth`
+    /// (10 ms).
+    ///
+    /// A slow Formula (`fps 10`, its render short or longer than a
+    /// refresh): the look keeps its own rate between the Formula's frames
+    /// (before, riding on them only: ~10 fps). A fast one (`smooth`, the
+    /// Lighthouse case): the look's frames ride on the Formula's. Either
+    /// way none gives up, none tears, no Formula frame is late.
+    #[test]
+    fn a_streamed_look_keeps_its_rate_over_a_slow_formula() {
+        use crate::scan::{beam_delay_us, stream_fit_us, Budget, Judge, Pacer, Reading, PAIRS};
+        #[derive(Debug, Default)]
+        struct St {
+            formula: u32,
+            own: u32,
+            torn: u32,
+            gave_up: u32,
+            misses: u32,
+            span_us: u32,
+        }
+        const ROW: u32 = 499;
+        const CYCLE: u32 = ROW * PAIRS as u32;
+        const WRITE: u32 = 74;
+        const PLANNED: u32 = 495;
+        const LOOK_MS: u32 = 10;
+        // `between`: the look's own frames drawn between the Formula's
+        // when they fit (now); else only riding on them (dfdf2e7).
+        fn run(grid_ms: u32, render: (u32, u32), between: bool, span_us: u32) -> St {
+            let mut seed = 0x9E37_79B9u32;
+            let mut rnd = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed % n.max(1)
+            };
+            let p0 = 777;
+            let read = |t: u32| Reading { pos: (p0 + t) % CYCLE, at: t };
+            let extra = PAIRS as u32 * 373;
+            let room = look_room_us(extra, CYCLE);
+            let gov_hold = (grid_ms * 1000).div_ceil(CYCLE);
+            let mut st = St::default();
+            // A frame's stream from `t` within `budget`: when it ends.
+            let stream = |mut t: u32, budget: Budget, st: &mut St, rnd: &mut dyn FnMut(u32) -> u32| {
+                let fit = stream_fit_us(budget, PLANNED, ROW);
+                let plan = (fit > 0)
+                    .then(|| Pacer::plan_room(ROW, read(t), 0xFFFF, PLANNED, 30, ROW, fit))
+                    .flatten()
+                    .map(|(p, _)| p);
+                st.gave_up += u32::from(plan.is_none());
+                let mut judge = plan.map_or(Judge::new(ROW), |p| Judge::with_clock(p.clock()));
+                for k in 0..PAIRS {
+                    t += 260 + rnd(80) + if rnd(50) == 0 { 125 } else { 0 };
+                    if let Some(p) = &plan {
+                        t += p.wait(k, read(t));
+                    }
+                    let b = read(t);
+                    t += WRITE;
+                    judge.pair(k, b, read(t));
+                }
+                st.torn += u32::from(judge.straddled);
+                // The loop's work after it.
+                t + 200 + rnd(500)
+            };
+            let (mut t, mut due, mut look_due) = (0u32, 10_000u32, 10_000u32);
+            let first = due;
+            while due < first + span_us {
+                // The look's own frame, if it may start with room before
+                // the Formula's next (`look_fits`, `file_soon`).
+                let at = look_due.max(t);
+                if between && look_due < due && due.saturating_sub(at) >= room {
+                    let at = at + rnd(1_000);
+                    if due.saturating_sub(at) >= room {
+                        t = stream(at, Budget::frame(due - at), &mut st, &mut rnd);
+                        st.own += 1;
+                        look_due += LOOK_MS * 1000;
+                        if look_due + LOOK_MS * 500 < t {
+                            look_due = t;
+                        }
+                        continue;
+                    }
+                }
+                // The Formula's frame (the look drawn on it), held
+                // (`look_end`).
+                let start = t.max(due + rnd(1_000));
+                let mut t1 = start + render.0 + rnd(render.1 - render.0);
+                let hold = look_hold(gov_hold, (t1 - start) + extra, CYCLE);
+                let delay = beam_delay_us(hold, CYCLE, blit_phase_err(read(t1).pos, CYCLE));
+                let keep = start.saturating_sub(due) < delay / 2;
+                let next = if keep { due + delay } else { start + delay };
+                t1 = stream(t1, Budget::held(next.saturating_sub(t1)), &mut st, &mut rnd);
+                st.formula += 1;
+                if t1 > next {
+                    st.misses += 1;
+                }
+                t = t1;
+                due = next;
+                look_due = start + LOOK_MS * 1000;
+            }
+            st.span_us = due - first;
+            st
+        }
+        let fps = |n: u32, st: &St| u64::from(n) * 1_000_000 / u64::from(st.span_us);
+        for (name, grid, render) in [
+            ("fps 10", 100, (3_600, 4_200)),
+            ("fps 10, a render longer than a refresh", 100, (9_000, 11_000)),
+        ] {
+            let old = run(grid, render, false, 20_000_000);
+            let new = run(grid, render, true, 20_000_000);
+            println!("{name}: before {old:?}\n{name}: now {new:?}");
+            assert_eq!((new.gave_up, new.torn, new.misses), (0, 0, 0), "{name}: {new:?}");
+            // Before: the look at the Formula's ~10 fps; now its own frames
+            // between them, several a Formula frame.
+            assert!(fps(old.formula + old.own, &old) <= 11, "{name}: {old:?}");
+            let look = fps(new.formula + new.own, &new);
+            assert!(look >= 50, "{name}: the look at {look} fps: {new:?}");
+            assert!((9..=10).contains(&fps(new.formula, &new)), "{name}: {new:?}");
+        }
+        // A fast one (Lighthouse, `smooth`): no room between its held
+        // frames, the look rides on them, untorn.
+        let fast = run(10, (3_600, 4_200), true, 20_000_000);
+        println!("smooth: {fast:?}");
+        assert_eq!((fast.gave_up, fast.torn, fast.misses, fast.own), (0, 0, 0, 0), "{fast:?}");
+        // Render over a refresh at `smooth`: held longer, still untorn.
+        let slow = run(10, (9_000, 11_000), true, 20_000_000);
+        println!("smooth, a render over a refresh: {slow:?}");
+        assert_eq!((slow.gave_up, slow.torn, slow.misses), (0, 0, 0), "{slow:?}");
+        assert_eq!(look_room_us(16 * 373, 7_984), 5_968 + 7_984 + 2_500);
     }
 
     /// Racing the beam: from the second frame each pair is written as it

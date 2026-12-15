@@ -588,18 +588,23 @@ fn arm_beam(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &
 /// A formula look streamed to the panel, paced to the scan: a Formula's
 /// frames under it are held on the refresh grid with room for the stream
 /// (`fx_psi::set_look_over`; a GIF's frames are far enough apart as they
-/// are). Not with the panel dark nor while a transition runs. True when
-/// it is so: the look's own frames then ride on the Formula's (a frame of
-/// the look's own between them, streamed too, had no room for its wait).
+/// are). Not with the panel dark nor while a transition runs. When it is
+/// so, how far ahead of the Formula's next frame the look's own frame may
+/// start (`fx_psi::look_room_us`): nearer, it rides on the Formula's (a
+/// frame of the look's own streamed there had no room for its wait and
+/// tore); further (a slow Formula), it is drawn at its own rate between.
 #[cfg(feature = "psi")]
 #[inline(never)]
-fn look_over(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &opendmd_core::engine::Engine) -> bool {
+fn look_over(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &opendmd_core::engine::Engine) -> Option<Duration> {
     let over = (!off && looks.streamed() && !eng.is_transitioning())
         .then(|| panel.look_over_us())
         .flatten();
     let (cycle, extra) = over.unwrap_or((0, 0));
     opendmd_core::fx_psi::set_look_over(cycle, extra);
-    over.is_some()
+    over.map(|_| {
+        let room = opendmd_core::fx_psi::look_room_us(extra.max(looks.avg_us()), cycle);
+        Duration::from_micros(u64::from(room).max(u64::from(looks.avg_us()) + LOOK_BLIT_US))
+    })
 }
 
 /// `FW_PAD_KB` (a measurement build only; `OPENDMD_PAD_KB` at build
@@ -2470,13 +2475,19 @@ fn main() -> Result<()> {
         #[cfg(feature = "psi")]
         arm_beam(off, &panel, &looks, eng);
         // A streamed look over a Formula: its frames held for the stream,
-        // the look's own frames riding on them (`look_over`).
+        // the look's own frames between them only with room for their
+        // paced stream before the next (`look_over`), else riding on them.
         #[cfg(feature = "psi")]
-        let look_over_formula = look_over(off, &panel, &looks, eng) && look_carried;
+        let look_over_room = look_over(off, &panel, &looks, eng).filter(|_| look_carried);
         #[cfg(not(feature = "psi"))]
-        let look_over_formula = {
+        let look_over_room: Option<Duration> = {
             let _ = look_carried;
-            false
+            None
+        };
+        // (The look's frame due at `d`, drawn no sooner than `at`: room for
+        // it before the file's next frame.)
+        let look_fits = |d: Duration, at: Duration, file: Option<Duration>| {
+            look_over_room.is_none_or(|r| file.is_none_or(|f| f.saturating_sub(d.max(at)) >= r))
         };
         // A dissolve begun before an upload came in (the gate cuts those
         // after it) ends now, its 24 KB given back before the upload's
@@ -2772,7 +2783,7 @@ fn main() -> Result<()> {
                 let glow_wait = panel.glow_wait().map(|w| w.max(Duration::from_millis(1)));
                 let look_wait = looks
                     .due(transitioning)
-                    .filter(|_| !look_over_formula)
+                    .filter(|&d| look_fits(d, now, eng.frame_due()))
                     .map(|d| d.saturating_sub(now).max(Duration::from_millis(1)));
                 let glow_wait = match (glow_wait, look_wait) {
                     (Some(a), Some(b)) => Some(a.min(b)),
@@ -2871,13 +2882,12 @@ fn main() -> Result<()> {
                 // could be done: the frame draws the look anyway.
                 let at = epoch.elapsed();
                 let transitioning = eng.is_transitioning();
-                let room = Duration::from_micros(u64::from(looks.avg_us()) + LOOK_BLIT_US);
+                // (Under a streamed look over a Formula, room for the look's
+                // paced stream too: `look_over`.)
+                let room = look_over_room.unwrap_or(Duration::from_micros(u64::from(looks.avg_us()) + LOOK_BLIT_US));
                 let file_soon = eng.frame_due().is_some_and(|d| d.saturating_sub(at) < room);
-                // (Under a streamed look a Formula's frames carry the
-                // look's own: `look_over`.)
                 if !eng.is_paused()
                     && !file_soon
-                    && !look_over_formula
                     && looks.due(transitioning).is_some_and(|d| d <= at)
                 {
                     let t = uclock::now_us();
@@ -2900,7 +2910,9 @@ fn main() -> Result<()> {
                 // further than the frame: a flat 5 ms made it up to 5 ms
                 // late, which nothing counted.
                 let due = eng.frame_due().filter(|_| !eng.is_paused());
-                let look_due = looks.due(transitioning).filter(|_| !eng.is_paused() && !look_over_formula);
+                let look_due = looks
+                    .due(transitioning)
+                    .filter(|&d| !eng.is_paused() && look_fits(d, epoch.elapsed(), eng.frame_due()));
                 let due = match (due, look_due) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
