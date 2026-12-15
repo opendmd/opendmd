@@ -2883,6 +2883,8 @@ fn main() -> Result<()> {
                 let transitioning = eng.is_transitioning();
                 // (Under a streamed look, room for the look's paced stream
                 // too: `look_over`.)
+                // (Without Formulas `look_over_room` is always None.)
+                #[cfg_attr(not(feature = "psi"), allow(clippy::unnecessary_literal_unwrap))]
                 let room = look_over_room.unwrap_or(Duration::from_micros(u64::from(looks.avg_us()) + LOOK_BLIT_US));
                 let file_soon = eng.frame_due().is_some_and(|d| d.saturating_sub(at) < room);
                 if !eng.is_paused()
