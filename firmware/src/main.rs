@@ -587,12 +587,13 @@ fn arm_beam(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &
 
 /// A formula look streamed to the panel, paced to the scan: a Formula's
 /// frames under it are held on the refresh grid with room for the stream
-/// (`fx_psi::set_look_over`; a GIF's frames are far enough apart as they
-/// are). Not with the panel dark nor while a transition runs. When it is
-/// so, how far ahead of the Formula's next frame the look's own frame may
-/// start (`fx_psi::look_room_us`): nearer, it rides on the Formula's (a
-/// frame of the look's own streamed there had no room for its wait and
-/// tore); further (a slow Formula), it is drawn at its own rate between.
+/// (`fx_psi::set_look_over`). Not with the panel dark nor while a
+/// transition runs. When it is so, how far ahead of the file's next frame
+/// (a Formula's or a GIF's) the look's own frame may start
+/// (`fx_psi::look_room_us`): nearer, it rides on the file's (a frame of
+/// the look's own streamed there had no room for its wait and tore);
+/// further (a slow Formula, a slow GIF), it is drawn at its own rate
+/// between.
 #[cfg(feature = "psi")]
 #[inline(never)]
 fn look_over(off: bool, panel: &panel::Panel, looks: &formula_look::Looks, eng: &opendmd_core::engine::Engine) -> Option<Duration> {
@@ -921,10 +922,6 @@ fn main() -> Result<()> {
     #[cfg(feature = "connect")]
     let mut remote_dirty: Option<Instant> = None;
     let mut formula_on = false;
-    // The last file frame was a Formula's held for the streamed look over
-    // it (`look_over`, `fx_psi::take_look_held`): the look's own frames
-    // ride on the Formula's.
-    let mut look_carried = false;
     // The file frame last published to status, `(ordinal, frame)`: a
     // transition step that decoded nothing moves the picture but not the
     // file's position.
@@ -2474,16 +2471,18 @@ fn main() -> Result<()> {
         // leaves out a Formula's first frame and its JIT trial.
         #[cfg(feature = "psi")]
         arm_beam(off, &panel, &looks, eng);
-        // A streamed look over a Formula: its frames held for the stream,
-        // the look's own frames between them only with room for their
-        // paced stream before the next (`look_over`), else riding on them.
+        // A streamed look: a Formula's frames held for the stream, and
+        // the look's own frames between the file's (a Formula's or a
+        // GIF's) only with room for their paced stream before the next
+        // (`look_over`), else riding on them. (Over GIFs the room was a
+        // render and a blit's: a look frame a few ms before a GIF frame
+        // had no time to wait for the scan, gave up and tore, 1-2% of the
+        // streamed frames while shuffling a pack, 1.1.0-cue.5;
+        // `fx_psi`'s `gifs_under_a_streamed_look_never_tear`.)
         #[cfg(feature = "psi")]
-        let look_over_room = look_over(off, &panel, &looks, eng).filter(|_| look_carried);
+        let look_over_room = look_over(off, &panel, &looks, eng);
         #[cfg(not(feature = "psi"))]
-        let look_over_room: Option<Duration> = {
-            let _ = look_carried;
-            None
-        };
+        let look_over_room: Option<Duration> = None;
         // (The look's frame due at `d`, drawn no sooner than `at`: room for
         // it before the file's next frame.)
         let look_fits = |d: Duration, at: Duration, file: Option<Duration>| {
@@ -2624,17 +2623,14 @@ fn main() -> Result<()> {
                 // them, paced as the blit below would be: the same budget.)
                 let look_left = us(next_frame_at.saturating_sub(tick_now))
                     .saturating_sub(uclock::span(tick_start, uclock::now_us()));
-                // (A Formula's frame held on the refresh grid for it: the
-                // stream waits as it must, `fx_psi::set_look_over`.)
+                // (Its stream waits as it must, `Budget::held`: a
+                // Formula's frame is held on the refresh grid for it,
+                // `fx_psi::set_look_over`; a GIF's frame or a transition's
+                // step running late goes up late by up to a refresh, never
+                // written unpaced and torn.)
                 #[cfg(feature = "psi")]
-                let held = opendmd_core::fx_psi::take_look_held();
-                #[cfg(not(feature = "psi"))]
-                let held = false;
-                let look_budget = if held { Budget::held(look_left) } else { Budget::frame(look_left) };
-                // (A transition's step is not the file's frame: as it was.)
-                if !transitioning {
-                    look_carried = held;
-                }
+                let _ = opendmd_core::fx_psi::take_look_held();
+                let look_budget = Budget::held(look_left);
                 let pic = looks.apply(epoch.at(look_start), eng.display_mut(&mut canvas), decode_us, &mut panel, look_budget);
                 tick_us += uclock::since(look_start).saturating_sub(formula_look::stream_wait_us()) + std::mem::take(&mut look_us);
                 // With `panel_sync` the blit may wait for the scan, as
@@ -2882,8 +2878,8 @@ fn main() -> Result<()> {
                 // could be done: the frame draws the look anyway.
                 let at = epoch.elapsed();
                 let transitioning = eng.is_transitioning();
-                // (Under a streamed look over a Formula, room for the look's
-                // paced stream too: `look_over`.)
+                // (Under a streamed look, room for the look's paced stream
+                // too: `look_over`.)
                 let room = look_over_room.unwrap_or(Duration::from_micros(u64::from(looks.avg_us()) + LOOK_BLIT_US));
                 let file_soon = eng.frame_due().is_some_and(|d| d.saturating_sub(at) < room);
                 if !eng.is_paused()

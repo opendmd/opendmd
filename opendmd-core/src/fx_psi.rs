@@ -5902,6 +5902,193 @@ mod tests {
         assert_eq!(look_room_us(16 * 373, 7_984), 5_968 + 7_984 + 2_500);
     }
 
+    /// The display loop over GIF items under a streamed look, simulated
+    /// (the firmware's main.rs: a file frame's `look_budget`, the idle
+    /// path's `file_soon` room): a shuffled pack, each GIF its own frame
+    /// time (20-150 ms), switches with the card's open (now and then a
+    /// 250 ms one) and half of them a transition (its steps 20 ms apart,
+    /// 3-8 ms to compose); the look `fps 50` with frames of its own
+    /// between the GIF's; the stream as in
+    /// [`a_formula_under_a_streamed_look_never_tears`].
+    ///
+    /// Before (1.1.0-cue.5): a GIF frame's stream had what its frame left
+    /// (`Budget::frame`), and the look's own frame was drawn if it could
+    /// start its render and a blit (~3 ms) before the GIF's next frame — a
+    /// paced stream needs up to a refresh's wait as well, so a look frame
+    /// that started a few ms before the GIF's found no time, gave up and
+    /// wrote at once (torn), and a GIF frame or transition step running
+    /// late did the same. The device: 1-2% of streamed frames torn while
+    /// shuffling, 0 over one steady GIF; `late_pairs` 0 (every paced frame
+    /// landed whole: the torn ones are the unpaced ones). Now: the look's
+    /// own frame only with [`look_room_us`] before the GIF's next (else it
+    /// rides on it), and the file's frame held (`Budget::held`): late by
+    /// up to a refresh, never a seam.
+    #[test]
+    fn gifs_under_a_streamed_look_never_tear() {
+        use crate::scan::{stream_fit_us, Budget, Judge, Pacer, Reading, PAIRS};
+        #[derive(Debug, Default)]
+        struct St {
+            gif: u32,
+            steps: u32,
+            own: u32,
+            torn: u32,
+            gave_up: u32,
+            /// File frames (and steps) whose stream ended past their
+            /// next frame's time; how late they started, µs in all (the
+            /// first after an open left out: the card's).
+            misses: u32,
+            late_us: u32,
+            span_us: u32,
+        }
+        const ROW: u32 = 499;
+        const CYCLE: u32 = ROW * PAIRS as u32;
+        const WRITE: u32 = 74;
+        const PLANNED: u32 = 495;
+        const LOOK_MS: u32 = 20;
+        const LOOK_AVG: u32 = 1_000;
+        const DELAYS: [u32; 10] = [20, 30, 40, 40, 50, 60, 70, 80, 100, 150];
+        // `room`: the idle path's room is `look_room_us` (else the look's
+        // render and a blit); `held`: the file frame's stream budget is
+        // `Budget::held` (else `Budget::frame`); `shuffle`: else one
+        // steady GIF (Blacksmith, 80 ms).
+        fn run(room: bool, held: bool, shuffle: bool, span_us: u32, seed: u32) -> St {
+            let mut seed = seed;
+            let mut rnd = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed % n.max(1)
+            };
+            let p0 = 4_321;
+            let read = |t: u32| Reading { pos: (p0 + t) % CYCLE, at: t };
+            let extra = PAIRS as u32 * 373;
+            let blit_room = LOOK_AVG + 2_000;
+            let room = if room { look_room_us(extra.max(LOOK_AVG), CYCLE).max(blit_room) } else { blit_room };
+            let mut st = St::default();
+            let stream = |mut t: u32, budget: Budget, st: &mut St, rnd: &mut dyn FnMut(u32) -> u32| {
+                let fit = stream_fit_us(budget, PLANNED, ROW);
+                let plan = (fit > 0)
+                    .then(|| Pacer::plan_room(ROW, read(t), 0xFFFF, PLANNED, 30, ROW, fit))
+                    .flatten()
+                    .map(|(p, _)| p);
+                st.gave_up += u32::from(plan.is_none());
+                let mut judge = plan.map_or(Judge::new(ROW), |p| Judge::with_clock(p.clock()));
+                for k in 0..PAIRS {
+                    t += 260 + rnd(80) + if rnd(50) == 0 { 125 } else { 0 };
+                    if let Some(p) = &plan {
+                        t += p.wait(k, read(t));
+                    }
+                    let b = read(t);
+                    t += WRITE;
+                    judge.pair(k, b, read(t));
+                }
+                st.torn += u32::from(judge.straddled);
+                t + 200 + rnd(500)
+            };
+            let (mut t, mut due, mut look_due) = (0u32, 10_000u32, 10_000u32);
+            let (mut delay, mut frames_left, mut steps_left) = (80_000u32, if shuffle { 0 } else { u32::MAX }, 0u32);
+            let first = due;
+            let mut opened = false;
+            while due < first + span_us {
+                if shuffle && frames_left == 0 {
+                    // The next GIF: its frame time, its length, the card's
+                    // open (the loop stalls), a transition half the time.
+                    delay = DELAYS[rnd(DELAYS.len() as u32) as usize] * 1000;
+                    frames_left = 10 + rnd(50);
+                    let open = 3_000 + rnd(25_000) + if rnd(20) == 0 { 250_000 } else { 0 };
+                    t = t.max(due) + open;
+                    opened = true;
+                    steps_left = if rnd(2) == 0 { 25 } else { 0 };
+                }
+                let transitioning = steps_left > 0;
+                // The look's own frame (not while a transition runs), if
+                // the GIF's next frame is `room` or more away when the
+                // loop wakes for it (`file_soon`); its budget what is left
+                // until the GIF's frame.
+                let at = look_due.max(t) + rnd(1_000);
+                if !transitioning && look_due < due && due.saturating_sub(at) >= room {
+                    t = stream(at, Budget::frame(due - at), &mut st, &mut rnd);
+                    st.own += 1;
+                    look_due += LOOK_MS * 1000;
+                    if look_due + LOOK_MS * 500 < t {
+                        look_due = t;
+                    }
+                    continue;
+                }
+                // The GIF's frame or the transition's step, the look drawn
+                // on it and streamed.
+                let start = t.max(due + rnd(1_000));
+                let (work, period) = if transitioning {
+                    (3_000 + rnd(5_000), 20_000)
+                } else {
+                    (1_000 + rnd(3_000) + if rnd(100) == 0 { 15_000 } else { 0 }, delay)
+                };
+                let t1 = start + work;
+                let keep = start - due < period / 2;
+                let next = if keep { due + period } else { start + period };
+                let left = next.saturating_sub(t1);
+                let budget = if held { Budget::held(left) } else { Budget::frame(left) };
+                t = stream(t1, budget, &mut st, &mut rnd);
+                if transitioning {
+                    steps_left -= 1;
+                    st.steps += 1;
+                } else {
+                    frames_left = frames_left.saturating_sub(1);
+                    st.gif += 1;
+                }
+                st.misses += u32::from(t > next);
+                if !std::mem::take(&mut opened) {
+                    st.late_us += start - due;
+                }
+                due = next;
+                look_due = start + LOOK_MS * 1000;
+            }
+            st.span_us = due - first;
+            st
+        }
+        let span = 120_000_000;
+        let old = run(false, false, true, span, 0x1B87_3593);
+        let room_only = run(true, false, true, span, 0x1B87_3593);
+        let held_only = run(false, true, true, span, 0x1B87_3593);
+        let new = run(true, true, true, span, 0x1B87_3593);
+        let pct = |st: &St| st.torn * 1000 / (st.gif + st.steps + st.own);
+        // A file frame's mean lateness (µs).
+        let late = |st: &St| st.late_us / (st.gif + st.steps);
+        println!("shuffle, before: {old:?} ({}‰ torn)", pct(&old));
+        println!("shuffle, the room only: {room_only:?} ({}‰ torn)", pct(&room_only));
+        println!("shuffle, held only: {held_only:?} ({}‰ torn)", pct(&held_only));
+        println!("shuffle, now: {new:?}");
+        // The device's failure, reproduced: some of the shuffle's streamed
+        // frames give up and tear.
+        assert!(old.torn > 0 && old.gave_up >= old.torn, "{old:?}");
+        assert_eq!((new.gave_up, new.torn), (0, 0), "{new:?}");
+        // Other shuffles: the same.
+        for seed in [7, 0xDEAD_BEEF, 0x2545_F491, 0x9E37_79B9, 12_345] {
+            let (old, new) = (run(false, false, true, span, seed), run(true, true, true, span, seed));
+            println!("shuffle {seed:#x}: torn {} of {} before, now {new:?}", old.torn, old.gif + old.steps + old.own);
+            assert!(old.torn > 0, "{seed:#x}: {old:?}");
+            assert_eq!((new.gave_up, new.torn), (0, 0), "{seed:#x}: {new:?}");
+            assert!(late(&new) <= late(&old) + 500, "{seed:#x}: {new:?} vs {old:?}");
+        }
+        // Neither half alone is enough: the room takes most (the look's
+        // own frames), a late GIF frame or step still gives up without
+        // the hold (written unpaced: torn unless the scan happens to be
+        // clear of it).
+        assert!(room_only.gave_up > 0, "{room_only:?}");
+        assert!(held_only.torn > 0, "{held_only:?}");
+        // The look keeps frames of its own between slow GIFs, and the
+        // GIFs' timing is about what it was.
+        assert!(new.own * 2 >= old.own, "{new:?} vs {old:?}");
+        assert!(late(&new) <= late(&old) + 500, "{new:?} vs {old:?}");
+        // One steady GIF (Blacksmith, 80 ms): untorn before and now, as on
+        // the device.
+        let steady_old = run(false, false, false, span, 0x1B87_3593);
+        let steady = run(true, true, false, span, 0x1B87_3593);
+        println!("steady, before: {steady_old:?}\nsteady, now: {steady:?}");
+        assert_eq!((steady_old.gave_up, steady_old.torn), (0, 0), "{steady_old:?}");
+        assert_eq!((steady.gave_up, steady.torn, steady.misses), (0, 0, 0), "{steady:?}");
+    }
+
     /// Racing the beam: from the second frame each pair is written as it
     /// is drawn, in the panel's order, and what was written makes the
     /// panel the canvas; nothing is left for the blit; the frames are the
