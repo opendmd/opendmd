@@ -17,9 +17,13 @@
 //! idle task runs) for all but the last [`SPIN_US`]. [`stats`] says how
 //! late it woke. Nothing allocates after [`Waker::new`]; if the timer
 //! cannot be made, the loop sleeps as before.
+//!
+//! An ISR-kind esp_timer has a price in ESP-IDF v5.3.x through v5.5:
+//! without care it can stop every task-kind esp_timer for good
+//! ([`give`] says how, and what this file does about it).
 
 use esp_idf_sys as sys;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 /// How long before the frame is due the timer fires; the rest is spun.
@@ -78,16 +82,78 @@ pub struct Waker {
     sem: sys::QueueHandle_t,
 }
 
+/// The esp_timer task, found by [`Waker::new`] (null before, or if it was
+/// not found: then [`TIMER_TASK_MISSING`]).
+static TIMER_TASK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
+/// [`Waker::new`] made the ISR wake but could not find the esp_timer task:
+/// the workaround in [`give`] is off (said at boot, and in `/api/status`).
+static TIMER_TASK_MISSING: AtomicBool = AtomicBool::new(false);
+
+/// `/api/status` `display.timer_task`: `true` while [`give`] notifies the
+/// esp_timer task, `false` if the ISR wake runs without it (the task was
+/// not found), `null` with no ISR wake (the loop sleeps the old way, and
+/// nothing needs it).
+pub fn timer_task_json() -> &'static str {
+    if TIMER_TASK_MISSING.load(Relaxed) {
+        "false"
+    } else if TIMER_TASK.load(Relaxed).is_null() {
+        "null"
+    } else {
+        "true"
+    }
+}
+
+/// The belt (`logring`'s drain, about once a second, on the timer service
+/// task): notify the esp_timer task. With nothing due it looks at its list
+/// and sets the same alarm again; with something overdue (an alarm lost as
+/// [`give`] describes, by an ISR-kind esp_timer that does not notify) it
+/// runs it and sets the alarm again. So no such loss lasts over ~1 s.
+pub fn nudge_timer_task() {
+    let task = TIMER_TASK.load(Relaxed);
+    if !task.is_null() {
+        // SAFETY: the esp_timer task, never deleted; a plain notify-give
+        // (eIncrement) from a task.
+        unsafe {
+            sys::xTaskGenericNotify(task.cast(), 0, 0, sys::eNotifyAction_eIncrement, core::ptr::null_mut());
+        }
+    }
+}
+
 /// The timer's callback, run in its interrupt (CPU0): the semaphore given
 /// from the ISR, a yield asked for if that woke the display.
+///
+/// And the esp_timer task notified, every time. ESP-IDF's alarm handler
+/// (`timer_alarm_handler`, esp_timer.c, v5.3.x through v5.5) first drops
+/// the alarm that raised the interrupt from consideration
+/// (`esp_timer_impl_try_to_set_next_alarm`), then runs the ISR-kind
+/// timers, and notifies its task only if none of them ran. When a
+/// task-kind timer's alarm raises the interrupt and this wake falls due by
+/// the time the ISR list is looked at, the wake runs, the task-kind alarm
+/// is gone and the task is never told: every task-kind esp_timer (mDNS's
+/// scheduler, so `<name>.local`; `/api/events`' tick; Wi-Fi's and the
+/// PHY's timers) stays overdue for good, with nothing logged — minutes
+/// after boot on a playing panel (mdns-silent, 2026-12-15). Notified here,
+/// the task runs what is due and sets its alarm again; with nothing due it
+/// finds nothing and sets the same alarm (a few µs on CPU0 a frame).
+///
+/// ESP-IDF master rewrote the handler (`esp_timer_impl_claim_due_alarms`):
+/// it notifies the task for its own list whatever the ISR list did. Remove
+/// this only on an IDF with that rewrite. Any other ISR-kind esp_timer
+/// needs the same notify; [`nudge_timer_task`] bounds a miss to ~1 s.
 #[link_section = ".iram1.opendmd_wake"]
 unsafe extern "C" fn give(arg: *mut core::ffi::c_void) {
     let mut woken: sys::BaseType_t = 0;
-    // SAFETY: `arg` is the loop's semaphore, alive for the program; the
-    // FromISR call is the one an ISR may make.
+    let mut timer_woken: sys::BaseType_t = 0;
+    let task = TIMER_TASK.load(Relaxed);
+    // SAFETY: `arg` is the loop's semaphore, alive for the program, and
+    // `task` the esp_timer task (never deleted) or null; the FromISR calls
+    // are the ones an ISR may make (FreeRTOS's are in IRAM).
     unsafe {
         sys::xQueueGiveFromISR(arg as sys::QueueHandle_t, &mut woken);
-        if woken != 0 {
+        if !task.is_null() {
+            sys::vTaskGenericNotifyGiveFromISR(task.cast(), 0, &mut timer_woken);
+        }
+        if woken != 0 || timer_woken != 0 {
             sys::esp_timer_isr_dispatch_need_yield();
         }
     }
@@ -103,6 +169,16 @@ impl Waker {
             let sem = sys::xQueueGenericCreate(1, 0, 3);
             if sem.is_null() {
                 return None;
+            }
+            // For `give`'s notify (before the timer can fire).
+            let task = sys::xTaskGetHandle(c"esp_timer".as_ptr());
+            if task.is_null() {
+                TIMER_TASK_MISSING.store(true, Relaxed);
+                log::error!(
+                    "wake: the esp_timer task was not found: the display's ISR wake runs without notifying it, and esp_timer's task timers (mDNS, the web app's live updates) can stop for good"
+                );
+            } else {
+                TIMER_TASK.store(task.cast(), Relaxed);
             }
             let args = sys::esp_timer_create_args_t {
                 callback: Some(give),

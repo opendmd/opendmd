@@ -41,6 +41,10 @@ over your GIFs and Formulas hold steady.
 - Two new Formulas in the gallery, Lighthouse and Cat clock. Everything in
   the gallery still works on a panel on 1.1.0. A GIF's own Formula needs
   1.2.0: an older panel just plays the GIF.
+- The panel's `.local` name (like opendmd.local) keeps working, and the
+  web app's Now view stays live. In 1.1.0 too, the name could stop
+  answering a few minutes after the panel started, until a restart, and
+  the Now view fell back to checking every half second.
 
 ## 1.1.0 · 2026-12-08
 

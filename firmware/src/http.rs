@@ -3638,7 +3638,8 @@ static STATUS_BUILD_US: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 fn display_json() -> String {
     let (wakes, late, max, spun) = crate::wake::stats();
     format!(
-        r#"{{"wakes":{wakes},"wake_late":{late},"wake_max_us":{max},"spin_us":{spun},"publish_skipped":{},"status_lock_us":{},"status_build_us":{},"status_cached":{},"pre_start":{},"commands":{},"buffers":{},"arena":{},"card_read_max_us":{},{}}}"#,
+        r#"{{"wakes":{wakes},"wake_late":{late},"wake_max_us":{max},"spin_us":{spun},"timer_task":{},"publish_skipped":{},"status_lock_us":{},"status_build_us":{},"status_cached":{},"pre_start":{},"commands":{},"buffers":{},"arena":{},"card_read_max_us":{},{}}}"#,
+        crate::wake::timer_task_json(),
         crate::state::PUBLISH_SKIPPED.load(std::sync::atomic::Ordering::Relaxed),
         STATUS_LOCK_US.load(std::sync::atomic::Ordering::Relaxed),
         STATUS_BUILD_US.load(std::sync::atomic::Ordering::Relaxed),

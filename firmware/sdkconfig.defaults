@@ -215,6 +215,10 @@ CONFIG_FREERTOS_TIMER_TASK_AFFINITY_CPU0=y
 # the Wi-Fi task and anything else busy there, and a busy CPU0 woke the
 # display late (a test board under /api/status polls: 484 late starts in 4,956
 # raced frames, 2026-11-02). The ISR gives the display's semaphore.
+# It also notifies the esp_timer task each time: in ESP-IDF v5.3.x to v5.5
+# an ISR-kind timer can otherwise lose a task-kind timer's alarm and stop
+# every task-kind esp_timer for good (mDNS, /api/events; src/wake.rs `give`).
+# Keep that notify while this is on, until an IDF with master's rewrite.
 CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y
 
 # 1 ms scheduler tick: the display loop sleeps for the remainder of each GIF frame

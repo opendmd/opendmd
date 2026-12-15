@@ -540,6 +540,9 @@ unsafe extern "C" fn vprintf_hook(fmt: *const c_char, ap: sys::va_list) -> c_int
 
 /// How often the drain looks at the ring, in FreeRTOS ticks (1 ms).
 const PERIOD_TICKS: u32 = 5;
+/// Drains between nudges of the esp_timer task (`wake::nudge_timer_task`):
+/// about a second.
+const NUDGE_EVERY: u32 = 1000 / PERIOD_TICKS;
 /// A drain call returns after writing this long (the UART write busy-waits
 /// on its FIFO); the next one carries on, so IDLE0 gets its turn between.
 const SLICE: Duration = Duration::from_millis(20);
@@ -556,6 +559,11 @@ const TMR_COMMAND_START: i32 = 1;
 /// UART for up to [`SLICE`] delays no one.
 extern "C" fn drain(_: sys::TimerHandle_t) {
     static REPORTED: AtomicU32 = AtomicU32::new(0);
+    static NUDGE: AtomicU32 = AtomicU32::new(0);
+    // About once a second: the esp_timer task nudged (`wake::nudge_timer_task`).
+    if NUDGE.fetch_add(1, Ordering::Relaxed).is_multiple_of(NUDGE_EVERY) {
+        crate::wake::nudge_timer_task();
+    }
     let started = Instant::now();
     // Improv Serial: anything a browser installer sent (answers go into the
     // ring, so they go out below, this same call).
