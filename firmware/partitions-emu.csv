@@ -1,5 +1,5 @@
-# EMULATOR ONLY, NEVER RELEASED: variant "emu8mb", the psi-probe image's
-# layout for esp32sim (`make emu-probe`, tools/emu/). No board runs it and
+# EMULATOR ONLY, NEVER RELEASED: variant "emu8mb", the psi-probe and Remote control images'
+# layout for esp32sim (`make emu-probe`, `make emu-connect`, tools/emu/). No board runs it and
 # nothing ships it: the Makefile builds this variant only under the emu-image
 # targets (any other goal refuses it), into $(EMU_DIR) and never dist/,
 # with no signed bundle (.odfw) and no installer manifest. No ODFW magic

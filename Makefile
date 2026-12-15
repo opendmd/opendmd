@@ -39,8 +39,8 @@ FW_VARIANTS := 4mb
 VARIANT ?=
 FW_VARIANT := $(or $(VARIANT),4mb)
 # EMULATOR ONLY, never released: `emu8mb` (firmware/partitions-emu.csv), the
-# psi-probe image's layout for esp32sim, an 8 MB flash with a 3 MB factory
-# (the probe outgrew the 4mb one). Not in FW_VARIANTS, so fw-release never
+# psi-probe and Remote control images' layout for esp32sim, an 8 MB flash
+# with a 3 MB factory (each outgrew the 4mb one). Not in FW_VARIANTS, so fw-release never
 # builds it; only the emu-image targets' fw-release-variant (and the
 # updater and notices-check it runs) take it, into $(EMU_DIR), never dist/;
 # it gets no signed bundle (fw-sign.py does not know it) and no manifest.
@@ -53,7 +53,7 @@ FW_DIST_OWN = $(and $(filter command line,$(origin DIST)),$(if $(filter $(abspat
 FW_DIST_OWN_HINT := give DIST=<a dir outside dist/> on the command line
 ifeq ($(FW_VARIANT),$(FW_EMU_VARIANT))
 ifneq ($(or $(filter-out fw-release-variant updater notices-check,$(MAKECMDGOALS)),$(if $(MAKECMDGOALS),,default)),)
-$(error VARIANT=$(FW_EMU_VARIANT) is the emulator-only layout: make emu-probe builds it)
+$(error VARIANT=$(FW_EMU_VARIANT) is the emulator-only layout: make emu-probe and emu-connect build it)
 endif
 ifeq ($(FW_DIST_OWN),)
 $(error VARIANT=$(FW_EMU_VARIANT) is the emulator-only layout: never into dist/ ($(FW_DIST_OWN_HINT)))
@@ -1623,18 +1623,22 @@ emu-leak: emu-build emu-card
 # connect (not emu-census: its ~7.7 KB left the image under its spare gate, and the lane reads no census), the host connect.test at 10.0.2.2:8443, a 30 s
 # hold, a local test root ($(EMU_CONNECT_DIR)/certs-p1, made once and again
 # after 20 days) pinned beside the real ones and the lane's test controller
-# key; never a device's. EMU_CONNECT_OK.
+# key; never a device's. EMU_CONNECT_OK. The emulator-only emu8mb layout
+# (FW_EMU_VARIANT, as emu-image-probe): with connect, connect-test and
+# connect-formula-add the image outgrew the 4mb factory partition (32 KB
+# over, 2026-12-15, the base firmware ~44 KB bigger for 1.2.0); the lane
+# reads the partitions from the image and sizes the flash from it.
 EMU_CONNECT_DIR = $(EMU_DIR)/connect
 # The image's pairing window (5 minutes on a device): the lane waits one out.
 EMU_CONNECT_PAIR_TTL_S = 90
-EMU_CONNECT_IMAGE = $(EMU_CONNECT_DIR)/dist/opendmd-$(FW_VERSION)-connect-4mb-full.bin
+EMU_CONNECT_IMAGE = $(EMU_CONNECT_DIR)/dist/opendmd-$(FW_VERSION)-connect-$(FW_EMU_VARIANT)-full.bin
 emu-connect-certs:
 	@if [ -z "$$(find $(EMU_CONNECT_DIR)/certs-p1/root.der -mtime -20 2>/dev/null)" ]; then uv run --quiet tools/connect/emu_lane.py certs $(EMU_CONNECT_DIR)/certs-p1; fi
 emu-image-connect: emu-connect-certs
 	@test -f $(WWW_PACK) || $(MAKE) --no-print-directory web
 	OPENDMD_CONNECT_HOST=connect.test OPENDMD_CONNECT_ADDR=10.0.2.2:8443 OPENDMD_CONNECT_HOLD_S=30 OPENDMD_CONNECT_PAIR_TTL_S=$(EMU_CONNECT_PAIR_TTL_S) \
 	OPENDMD_CONNECT_TEST_ROOT=$(EMU_CONNECT_DIR)/certs-p1/root.der OPENDMD_CONNECT_TEST_KEY=$$(uv run --quiet tools/connect/emu_lane.py pubkey) \
-	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic,connect-formula-add FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_DIR)/target DIST=$(EMU_CONNECT_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
+	$(MAKE) --no-print-directory fw-release-variant VARIANT=$(FW_EMU_VARIANT) FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic,connect-formula-add FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_DIR)/target DIST=$(EMU_CONNECT_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
 # Card Formulas for `formulas` and `formula-add` (the host's psi build: the lane puts
 # ramp on the card over the LAN; the Formulas it adds by remote are the gallery's own,
 # their bytes from gallery-out and their signatures from signatures.json).
@@ -1645,12 +1649,12 @@ emu-connect-psb:
 # `formulas` says no abi or gk, a signed add is not on the allow-list, and the
 # image holds no gallery key (gallery-key-check, in fw-release-variant).
 EMU_CONNECT_NOADD_DIR = $(EMU_DIR)/connect-noadd
-EMU_CONNECT_NOADD_IMAGE = $(EMU_CONNECT_NOADD_DIR)/dist/opendmd-$(FW_VERSION)-connect-4mb-full.bin
+EMU_CONNECT_NOADD_IMAGE = $(EMU_CONNECT_NOADD_DIR)/dist/opendmd-$(FW_VERSION)-connect-$(FW_EMU_VARIANT)-full.bin
 emu-image-connect-noadd: emu-connect-certs
 	@test -f $(WWW_PACK) || $(MAKE) --no-print-directory web
 	OPENDMD_CONNECT_HOST=connect.test OPENDMD_CONNECT_ADDR=10.0.2.2:8443 OPENDMD_CONNECT_HOLD_S=30 OPENDMD_CONNECT_PAIR_TTL_S=$(EMU_CONNECT_PAIR_TTL_S) \
 	OPENDMD_CONNECT_TEST_ROOT=$(EMU_CONNECT_DIR)/certs-p1/root.der OPENDMD_CONNECT_TEST_KEY=$$(uv run --quiet tools/connect/emu_lane.py pubkey) \
-	$(MAKE) --no-print-directory fw-release-variant VARIANT=4mb FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_NOADD_DIR)/target DIST=$(EMU_CONNECT_NOADD_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
+	$(MAKE) --no-print-directory fw-release-variant VARIANT=$(FW_EMU_VARIANT) FW_RELEASE_FEATURES=connect,connect-test,connect-send-classic FW_APP_SPARE=8192 FW_RELEASE_TARGET_DIR=$(EMU_CONNECT_NOADD_DIR)/target DIST=$(EMU_CONNECT_NOADD_DIR)/dist UPDATER_BUILD=$(EMU_UPDATER)
 emu-connect-noadd: emu-build emu-card emu-connect-psb gallery-out
 	$(if $(FW_IMAGE),,$(MAKE) --no-print-directory emu-image-connect-noadd &&) \
 	uv run --quiet tools/connect/emu_lane.py --image $(or $(FW_IMAGE),$(EMU_CONNECT_NOADD_IMAGE)) --certs $(EMU_CONNECT_DIR)/certs-p1 --psb $(EMU_CONNECT_DIR)/psb --gallery $(GALLERY_OUT) --no-adds $(EMU_ARGS)
