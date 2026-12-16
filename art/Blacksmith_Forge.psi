@@ -1,7 +1,8 @@
+-- by OpenDMD, CC BY-SA 4.0
 name "Forge sparks"
 about "For Blacksmith_Forge.gif: every spark thrown live as the hammer lands, new each blow; embers, firelight"
 loop 3600
-cue strike = 0, 4  -- the frames where the hammer lands: the heavy blow, then the tap
+cue strike = 0, 4 -- the frames where the hammer lands: the heavy blow, then the tap
 palette forge = #000000, #a03420, #ec6c1c, #ffbc38, #fff0c0
 
 -- firelight: right of the hearth, falling off toward the smith, flickering in held steps
@@ -14,8 +15,8 @@ flare = max(0, 1 - since(strike)*6) * (abs(px - 58.5) < 3) * (abs(py - 18.5) < 2
 
 draw {
   s = min(since(strike), 1)
-  n = gif.loop*2 + strike      -- a number for this blow: every hash below is new each time
-  lean = hash(n, 5)*0.3        -- the whole spray leans a different way each blow
+  n = gif.loop*2 + strike -- a number for this blow: every hash below is new each time
+  lean = hash(n, 5)*0.3   -- the whole spray leans a different way each blow
   -- small sparks: up to 12 for the heavy blow (strike 0), 7 for the tap (strike 1)
   for k < 12 {
     life = 0.2 + hash(k, n)*0.12 - strike*0.06
@@ -35,12 +36,16 @@ draw {
       vy = -22 - hash(k + 170, n)*45
       x0 = floor(58 + vx*s)
       y0 = floor(17 + vy*s + 90*s*s)
-      vn = vy + 180*s                        -- its fall now: the tail points back along the path
+      vn = vy + 180*s -- its fall now: the tail points back along the path
       dx = (vx < -12) - (vx > 12)
       dy = (vn < -25) - (vn > 25)
-      if dx == 0 and dy == 0 { dy = 1 }
+      if dx == 0 and dy == 0 {
+        dy = 1
+      }
       heat = 1 - s/life*0.55
-      if hash(k + 210, n) < 0.4 and s < life*0.6 { pset(x0 + dx*2, y0 + dy*2, pal(forge, heat*0.5)) }
+      if hash(k + 210, n) < 0.4 and s < life*0.6 {
+        pset(x0 + dx*2, y0 + dy*2, pal(forge, heat*0.5))
+      }
       pset(x0 + dx, y0 + dy, pal(forge, heat*0.72))
       pset(x0, y0, pal(forge, heat))
     }
