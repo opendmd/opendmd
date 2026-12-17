@@ -24,7 +24,7 @@ to it on AliExpress.
 The carrier board the ESP32 plugs into, designed and made by
 [MORTACA](https://mortaca.com). It sits on the panels' input
 connector, holds the microSD card slot and feeds power to the panels.
-OpenDMD is built for this board's wiring.
+OpenDMD is built for this board's wiring. It costs about $5.
 
 **Where:** [mortaca.com](https://mortaca.com), linked from the Hardware
 section of [dmdos.net](https://dmdos.net/).
