@@ -135,8 +135,8 @@ pub fn free_heap() -> u32 {
 /// The S3's: internal RAM only. Its PSRAM is in the heap too
 /// (`esp_get_free_heap_size` counts it), but `malloc` never takes it
 /// (sdkconfig.s3, `CONFIG_SPIRAM_USE_CAPS_ALLOC`: a `Vec` is internal; only
-/// IDF's own caps allocations and the WiFi driver's TX cache can land
-/// there), so the gates that read this (transitions, the still cache, the
+/// IDF's own caps allocations and the WiFi driver's and lwIP's buffers,
+/// `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`, land there), so the gates that read this (transitions, the still cache, the
 /// 503s) must not count it.
 #[cfg(esp32s3)]
 pub fn free_heap() -> u32 {

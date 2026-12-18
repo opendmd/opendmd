@@ -38,16 +38,30 @@ CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=n
 #   esp_get_free_heap_size counts it (state::free_heap does not).
 # - The WiFi driver's cache TX buffers (ESP_WIFI_CACHE_TX_BUFFER_NUM, 32, on
 #   whenever SPIRAM is) are PSRAM: frames queued when its internal TX
-#   buffers run out. Its other buffers stay internal (TRY_ALLOCATE_WIFI_LWIP
-#   is off by default), as do mbedTLS's (MBEDTLS_INTERNAL_MEM_ALLOC).
+#   buffers run out. Its other buffers and lwIP's are PSRAM first too
+#   (TRY_ALLOCATE_WIFI_LWIP, below); mbedTLS's stay internal
+#   (MBEDTLS_INTERNAL_MEM_ALLOC).
 # - Pinned off below: FATFS's buffers preferring PSRAM (IDF's default with
 #   SPIRAM) and task stacks in PSRAM, so the card path and every task are
 #   as on the classic.
-# Which buffers move is a later phase's choice.
+# Which of the firmware's own buffers move is a later phase's choice.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# The WiFi driver's and lwIP's buffers from PSRAM first (phase 1's
+# wifi-psram switch; phase 2's carrier ran on it at the bench). Without it
+# the S3 has far less internal RAM than the classic with the same firmware
+# (its D/IRAM also holds the IRAM code, and the panel is double-buffered:
+# ~80 KB of DMA memory): 16.6 KB internal free 1 s after boot, ~7 KB of it
+# RTC FAST memory, which no DMA can use, and in play the DMA-capable heap
+# fell to 152 B, so the card's 512 B bounce buffer for a read into an
+# unaligned buffer (sdmmc_read_sectors) failed (ESP_ERR_NO_MEM), sdhealth
+# called the card failing and restarted (emu-s3-smoke, 2026-12-18). With
+# it: 80.9 KB internal free at 1 s, ~36-60 KB in play, as on the classic.
+# Phase 1's base, tls-psram, cold-psram and iram-trim images switch it back
+# off, as they were measured (the Makefile's S3_P1_BASE_SDK).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_FATFS_ALLOC_PREFER_EXTRAM=n
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=n
 # A board without its PSRAM (or a chip variant without) still boots.

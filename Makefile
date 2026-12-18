@@ -1997,14 +1997,20 @@ S3_TLS_SDK := CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=n CONFIG_MBEDTLS_EXTERNAL_MEM_AL
 S3_WIFI_SDK := CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 S3_IRAM_SDK := CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y \
 	CONFIG_ESP_WIFI_IRAM_OPT=n CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+# sdkconfig.s3 has SPIRAM_TRY_ALLOCATE_WIFI_LWIP on since 2026-12-18; the
+# phase 1 images that measured without it keep it off, so base is still
+# "nothing moved to PSRAM".
+S3_P1_BASE_SDK := CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n
 S3_FEATURES_base := $(S3_COMMON)
+S3_SDK_base := $(S3_P1_BASE_SDK)
 S3_FEATURES_tls-psram := $(S3_COMMON),psram-tls
-S3_SDK_tls-psram := $(S3_TLS_SDK)
+S3_SDK_tls-psram := $(S3_TLS_SDK) $(S3_P1_BASE_SDK)
 S3_FEATURES_wifi-psram := $(S3_COMMON)
 S3_SDK_wifi-psram := $(S3_WIFI_SDK)
 S3_FEATURES_cold-psram := $(S3_COMMON),psram-cold
+S3_SDK_cold-psram := $(S3_P1_BASE_SDK)
 S3_FEATURES_iram-trim := $(S3_COMMON)
-S3_SDK_iram-trim := $(S3_IRAM_SDK)
+S3_SDK_iram-trim := $(S3_IRAM_SDK) $(S3_P1_BASE_SDK)
 S3_FEATURES_all-psram := $(S3_COMMON),psram-tls,psram-cold
 S3_SDK_all-psram := $(S3_TLS_SDK) $(S3_WIFI_SDK) $(S3_IRAM_SDK)
 S3_FEATURES_jit := psi-probe
