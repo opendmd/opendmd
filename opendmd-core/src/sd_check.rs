@@ -32,6 +32,7 @@
 //! old words still say.
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 /// CMD0 sent at most this many times (the driver's `sdmmc_init_idle`
 /// retries it too).
@@ -453,9 +454,231 @@ impl core::fmt::Display for ErrName {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Out of memory is not the card
+// ---------------------------------------------------------------------------
+
+/// `ESP_ERR_NO_MEM`.
+pub const ESP_ERR_NO_MEM: i32 = 0x101;
+
+/// What a failed card transfer is evidence of. The IDF's
+/// `sdmmc_{read,write}_sectors` allocate a 512 B DMA-capable bounce buffer
+/// for a buffer they cannot DMA into, and fail with `ESP_ERR_NO_MEM` when
+/// that heap is short: the card was never asked anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blame {
+    /// Out of memory: nothing about the card.
+    Memory,
+    /// Anything else: the card or its wiring.
+    Card,
+}
+
+impl Blame {
+    pub fn of(err: i32) -> Blame {
+        if err == ESP_ERR_NO_MEM {
+            Blame::Memory
+        } else {
+            Blame::Card
+        }
+    }
+}
+
+/// What the card I/O layer (firmware `cardspeed.rs`) does after a
+/// transfer failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Out of memory, the first try: let the I/O lock go (the task holding
+    /// the memory may be waiting for it), yield, and try once more. The
+    /// card is not stopped, slowed or recorded.
+    Yield,
+    /// Out of memory on the second try too: this one transfer fails, which
+    /// the caller handles as any transient error (skips or retries the
+    /// item); it never counts toward the card-failing trip.
+    SoftFail,
+    /// A card error: CMD12, the fault record, in `fast` at full speed the
+    /// slow-down, and the count (`sdhealth`).
+    Card,
+}
+
+/// [`Next`] for a transfer that failed with `err` on its `first` try or
+/// its second.
+pub fn after_failure(err: i32, first: bool) -> Next {
+    match (Blame::of(err), first) {
+        (Blame::Card, _) => Next::Card,
+        (Blame::Memory, true) => Next::Yield,
+        (Blame::Memory, false) => Next::SoftFail,
+    }
+}
+
+/// Does a failed open or read count toward the card-failing trip?
+/// `card_class`: EIO, ETIMEDOUT or ENODEV (firmware `sdhealth::is_card_error`);
+/// `eio`: it is EIO, which is all FatFs makes of any failed disk read
+/// (`FR_DISK_ERR`), so the only one a memory fault surfaces as;
+/// `memory_faulted`: this task's last failed card transfer was out of
+/// memory ([`MemoryFaulted::here`]).
+pub fn counts_against_card(card_class: bool, eio: bool, memory_faulted: bool) -> bool {
+    card_class && !(eio && memory_faulted)
+}
+
+/// The tasks (by a nonzero id: the firmware's FreeRTOS task handles) whose
+/// last failed card transfer was out of memory. The `EIO` an open or read
+/// returns carries no `esp_err_t`; the transfer ran in the same task (FatFs
+/// calls its disk I/O in the caller's), so the task says which it was. A
+/// task's real card error takes it out again, so it can never hide one.
+/// Up to `N` tasks at once; past that a slot is reused (that task's next
+/// soft failure then counts, which errs toward the card). Plain loads and
+/// stores only, no read-modify-write: it may live in the ESP32's RTC slow
+/// memory, where `S32C1I` (compare-and-swap, `fetch_add`) does not work;
+/// two tasks at once can at worst lose one's mark (it then counts).
+pub struct MemoryFaulted<const N: usize> {
+    slots: [AtomicUsize; N],
+    next: AtomicUsize,
+}
+
+impl<const N: usize> Default for MemoryFaulted<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> MemoryFaulted<N> {
+    pub const fn new() -> Self {
+        MemoryFaulted { slots: [const { AtomicUsize::new(0) }; N], next: AtomicUsize::new(0) }
+    }
+
+    /// `task`'s transfer failed for `blame`'s reason.
+    pub fn failed(&self, task: usize, blame: Blame) {
+        if task == 0 || N == 0 {
+            return;
+        }
+        let at = self.slots.iter().position(|s| s.load(Relaxed) == task);
+        match (blame, at) {
+            (Blame::Card, Some(i)) => self.slots[i].store(0, Relaxed),
+            (Blame::Memory, None) => {
+                let i = self
+                    .slots
+                    .iter()
+                    .position(|s| s.load(Relaxed) == 0)
+                    .unwrap_or_else(|| {
+                        let n = self.next.load(Relaxed);
+                        self.next.store(n.wrapping_add(1), Relaxed);
+                        n % N
+                    });
+                self.slots[i].store(task, Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    /// Was `task`'s last failed transfer out of memory?
+    pub fn here(&self, task: usize) -> bool {
+        task != 0 && self.slots.iter().any(|s| s.load(Relaxed) == task)
+    }
+}
+
+/// A log line at most once a period: [`Every::due`] says whether to write
+/// one now, and how many were held back since the last. Plain loads and
+/// stores only (as [`MemoryFaulted`]).
+pub struct Every {
+    /// ms of the last line, +1 (0: never).
+    last: AtomicU32,
+    held: AtomicU32,
+}
+
+impl Default for Every {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Every {
+    pub const fn new() -> Self {
+        Every { last: AtomicU32::new(0), held: AtomicU32::new(0) }
+    }
+
+    /// `Some(held back)` when a line is due at `now_ms`, `period_ms` after
+    /// the last; `None` (and one more held back) otherwise.
+    pub fn due(&self, now_ms: u32, period_ms: u32) -> Option<u32> {
+        let last = self.last.load(Relaxed);
+        if last != 0 && now_ms.wrapping_add(1).wrapping_sub(last) < period_ms {
+            self.held.store(self.held.load(Relaxed).wrapping_add(1), Relaxed);
+            return None;
+        }
+        self.last.store(now_ms.wrapping_add(1).max(1), Relaxed);
+        let held = self.held.load(Relaxed);
+        self.held.store(0, Relaxed);
+        Some(held)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_is_retried_once_then_fails_softly_and_never_blames_the_card() {
+        assert_eq!(Blame::of(ESP_ERR_NO_MEM), Blame::Memory);
+        assert_eq!(after_failure(ESP_ERR_NO_MEM, true), Next::Yield);
+        assert_eq!(after_failure(ESP_ERR_NO_MEM, false), Next::SoftFail);
+        // Every real card error the driver returns still takes the card path.
+        for err in [-1, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10a, 0x10c] {
+            assert_eq!(Blame::of(err), Blame::Card, "{err:#x}");
+            assert_eq!(after_failure(err, true), Next::Card, "{err:#x}");
+            assert_eq!(after_failure(err, false), Next::Card, "{err:#x}");
+        }
+    }
+
+    #[test]
+    fn a_memory_faulted_eio_does_not_count_and_real_card_errors_still_do() {
+        // EIO after this task's memory fault: not the card.
+        assert!(!counts_against_card(true, true, true));
+        // EIO, ETIMEDOUT, ENODEV otherwise: the card, as before.
+        assert!(counts_against_card(true, true, false));
+        assert!(counts_against_card(true, false, false));
+        // A timeout or a missing card is never a memory fault's.
+        assert!(counts_against_card(true, false, true));
+        // Not a card-class error at all (ENOENT ...): never counted.
+        assert!(!counts_against_card(false, false, false));
+        assert!(!counts_against_card(false, false, true));
+    }
+
+    #[test]
+    fn a_task_is_memory_faulted_until_its_next_real_card_error() {
+        let m = MemoryFaulted::<2>::new();
+        let (a, b, c) = (0x3ffb_0010, 0x3ffb_0200, 0x3ffb_0400);
+        assert!(!m.here(a));
+        m.failed(a, Blame::Memory);
+        assert!(m.here(a) && !m.here(b), "per task");
+        m.failed(a, Blame::Memory);
+        m.failed(b, Blame::Card);
+        assert!(m.here(a) && !m.here(b), "another task's card error leaves it");
+        m.failed(a, Blame::Card);
+        assert!(!m.here(a), "its own card error takes it out");
+        // More tasks than slots: one is dropped (and then counts as before).
+        m.failed(a, Blame::Memory);
+        m.failed(b, Blame::Memory);
+        m.failed(c, Blame::Memory);
+        assert!(m.here(c));
+        assert_eq!([a, b].iter().filter(|&&t| m.here(t)).count(), 1);
+        // 0 is no task.
+        m.failed(0, Blame::Memory);
+        assert!(!m.here(0));
+    }
+
+    #[test]
+    fn every_lets_one_line_through_a_period_and_counts_the_rest() {
+        let e = Every::new();
+        assert_eq!(e.due(0, 10_000), Some(0));
+        assert_eq!(e.due(5, 10_000), None);
+        assert_eq!(e.due(9_999, 10_000), None);
+        assert_eq!(e.due(10_000, 10_000), Some(2));
+        assert_eq!(e.due(10_001, 10_000), None);
+        // Across the u32 wrap of the ms clock.
+        let w = Every::new();
+        assert_eq!(w.due(u32::MAX - 5, 100), Some(0));
+        assert_eq!(w.due(10, 100), None);
+        assert_eq!(w.due(200, 100), Some(1));
+    }
 
     /// A card in SPI mode, as far as the check goes: `kind` picks how it
     /// misbehaves. Records what the host sent.

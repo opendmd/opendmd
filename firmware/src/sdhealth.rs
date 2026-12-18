@@ -11,7 +11,9 @@
 //!
 //! A missing file (`ENOENT`), a bad name (`EINVAL`), a GIF that does not
 //! decode (`InvalidData`, raised above the reader) or a truncated one
-//! (`UnexpectedEof`) never counts. [`SD_FAIL_TRIP`] errors within
+//! (`UnexpectedEof`) never counts, nor the EIO of a transfer that failed
+//! for want of memory in the same task (`cardspeed`, [`counts`]: the card
+//! was never asked). [`SD_FAIL_TRIP`] errors within
 //! [`SD_FAIL_WINDOW`] **trip**, provided at least one of them was on a file
 //! that had been fine: a read on a handle that had already read, or an
 //! open of one of the last few paths that opened (**proven**). Without that,
@@ -505,6 +507,17 @@ pub fn is_card_error(e: &io::Error) -> bool {
         || c == esp_idf_sys::ENODEV as i32)
 }
 
+/// Does `e` count toward the trip? A card-class error, except the EIO of a
+/// transfer that failed for want of memory in this task (`cardspeed`:
+/// the card was never asked; `opendmd_core::sd_check::counts_against_card`).
+fn counts(e: &io::Error) -> bool {
+    opendmd_core::sd_check::counts_against_card(
+        is_card_error(e),
+        e.raw_os_error() == Some(esp_idf_sys::EIO as i32),
+        crate::cardspeed::memory_faulted_here(),
+    )
+}
+
 fn hash(path: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in path.bytes() {
@@ -522,7 +535,7 @@ pub fn opened(path: &str) {
 
 /// An open of `path` failed with `e`.
 pub fn open_failed(kind: Kind, path: &str, e: &io::Error) {
-    if !is_card_error(e) {
+    if !counts(e) {
         return;
     }
     let h = hash(path);
@@ -532,7 +545,7 @@ pub fn open_failed(kind: Kind, path: &str, e: &io::Error) {
 
 /// A read or seek failed with `e`; `proven` if the handle had read before.
 pub fn read_failed(kind: Kind, proven: bool, what: &str, e: &io::Error) {
-    if is_card_error(e) {
+    if counts(e) {
         record(kind, proven, what, e);
     }
 }

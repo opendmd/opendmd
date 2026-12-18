@@ -539,6 +539,12 @@ unsafe extern "C" fn v_read(fd: i32, dst: *mut core::ffi::c_void, size: usize) -
                 }
                 return n as isize;
             }
+            Err(e) if crate::cardspeed::memory_faulted_here() => {
+                // Out of memory, not the card (`cardspeed`): not counted,
+                // and the raw read is kept (its position is where it was):
+                // this read fails, the next tries again.
+                return fail(e.raw_os_error().map_or(sys::EIO, |c| c as u32)) as isize;
+            }
             Err(e) => {
                 // A card error, counted as any read's is (`frametime`
                 // sees the fallback's result, which may succeed).
@@ -558,10 +564,25 @@ unsafe extern "C" fn v_read(fd: i32, dst: *mut core::ffi::c_void, size: usize) -
             }
         }
     }
+    let at = (*f).fptr;
     let mut br: sys::UINT = 0;
     match sys::f_read(f, dst, size as sys::UINT, &mut br) {
         sys::FRESULT_FR_OK => br as isize,
-        r => fail(fr_code(r)) as isize,
+        r => {
+            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() {
+                // Out of memory, not the card (`cardspeed`): FatFs marked the
+                // file failed (`err`: every later read refused, the playlist
+                // dead until a restart) and may have moved part way. Back
+                // as it was, from the first cluster, so the next read tries
+                // again.
+                (*f).err = 0;
+                (*f).fptr = 0;
+                (*f).clust = 0;
+                (*f).sect = 0;
+                let _ = sys::f_lseek(f, at);
+            }
+            fail(fr_code(r)) as isize
+        }
     }
 }
 
@@ -588,7 +609,17 @@ unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_
     }
     match sys::f_lseek(f, to as sys::FSIZE_t) {
         sys::FRESULT_FR_OK => (*f).fptr as sys::off_t,
-        r => fail(fr_code(r)) as sys::off_t,
+        r => {
+            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() {
+                // Out of memory, not the card: not a failed file (as in
+                // `v_read`); at the start, so the next seek walks again.
+                (*f).err = 0;
+                (*f).fptr = 0;
+                (*f).clust = 0;
+                (*f).sect = 0;
+            }
+            fail(fr_code(r)) as sys::off_t
+        }
     }
 }
 

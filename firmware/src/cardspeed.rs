@@ -54,6 +54,20 @@
 //! reads go through the same path, so an error there drops the clock
 //! exactly as the player's would, before the cache builder or a transfer
 //! leans on the card.
+//!
+//! **Out of memory is not the card.** The IDF's `sdmmc_{read,write}_sectors`
+//! take a buffer it cannot DMA (not 4-aligned, or not internal DRAM: most
+//! of FatFs's and the raw reader's) through a 512 B DMA-capable bounce
+//! buffer it allocates per call, and fail with `ESP_ERR_NO_MEM` when that
+//! heap is short — the card never asked. So [`sectors`] does that bounce
+//! itself, through [`BOUNCE`] (512 B of `.bss`, under [`IO`]), the same
+//! one-sector commands, and the card path allocates nothing. Should a
+//! transfer still fail out of memory (`opendmd_core::sd_check::after_failure`)
+//! nothing about the card changes: no CMD12, no slow-down, no record, no
+//! fault note; the I/O lock goes, the task yields, the transfer is tried
+//! once more, and if that fails too only this read fails, and the task is
+//! marked ([`memory_faulted_here`]) so `sdhealth` does not count the EIO it
+//! becomes against the card.
 
 use core::ffi::c_void;
 use core::sync::atomic::{
@@ -66,6 +80,7 @@ use esp_idf_sys::{
     ff_diskio_impl_t, sdmmc_card_t, DRESULT, DRESULT_RES_ERROR, DRESULT_RES_OK, DSTATUS,
 };
 use opendmd_core::card_speed::{self, CardSpeed, FULL_KHZ, SAFE_KHZ};
+use opendmd_core::sd_check::{after_failure, Blame, Every, MemoryFaulted, Next};
 
 use crate::{config, sdhealth};
 
@@ -104,6 +119,30 @@ static MODE: AtomicU8 = AtomicU8::new(0);
 static SLOWDOWNS: AtomicU32 = AtomicU32::new(0);
 /// Recoveries after a failed transfer this boot ([`stop_locked`]).
 static STOPS: AtomicU32 = AtomicU32::new(0);
+/// The DMA-capable sector the IDF would otherwise allocate for each
+/// transfer from a buffer it cannot DMA ([`sectors`]). Only touched under
+/// [`IO`]. Words, so it is 4-aligned (`.bss` is internal DRAM).
+static mut BOUNCE: [u32; 128] = [0; 128];
+// The out-of-memory bookkeeping is in RTC slow memory (`.rtc.bss`, zeroed
+// at every boot), not internal DRAM, so the card path's whole cost there
+// is `BOUNCE`'s 512 B; plain loads and stores only (no `fetch_add`: the
+// ESP32's `S32C1I` does not work there), so a count can be lost when two
+// tasks race.
+/// Transfers that failed out of memory (each try), and those that still
+/// failed after the retry (`/api/status`).
+#[link_section = ".rtc.bss"]
+static MEM_FAULTS: AtomicU32 = AtomicU32::new(0);
+#[link_section = ".rtc.bss"]
+static MEM_FAILS: AtomicU32 = AtomicU32::new(0);
+/// The tasks whose last failed transfer was out of memory.
+#[link_section = ".rtc.bss"]
+static MEM_FAULTED: MemoryFaulted<4> = MemoryFaulted::new();
+/// The out-of-memory warning, at most every 10 s.
+#[link_section = ".rtc.bss"]
+static MEM_LOG: Every = Every::new();
+/// How long a transfer that failed out of memory waits, the I/O lock
+/// free, before its one retry.
+const MEM_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
 /// The test hook (`bench` builds): transfers at full speed still to fail
 /// on purpose.
 #[cfg(feature = "bench")]
@@ -259,50 +298,106 @@ unsafe extern "C" fn d_write(pdrv: u8, buff: *const u8, sector: u32, count: u32)
     DRESULT_RES_OK
 }
 
+/// A transfer's result: `Err` with its `esp_err_t` (`ESP_FAIL` when there
+/// is none to keep).
+type Xfer = Result<(), i32>;
+
 /// One read or write of `count` sectors, under [`IO`]: the IDF's own
 /// (`sdmmc_{read,write}_sectors`, what `ff_sdmmc_read`/`ff_sdmmc_write` call),
 /// so a failure's `esp_err_t` is kept (`sdhealth::io_failed`: RTC memory,
 /// for status and across the restart a trip makes) instead of only logged.
-/// While unmounting (no card here any more) the IDF's FatFs functions,
-/// which still have it.
-unsafe fn sectors(pdrv: u8, write: bool, buff: *mut u8, sector: u32, count: u32) -> bool {
+/// A buffer the IDF cannot DMA goes through [`BOUNCE`] ([`bounced`]) instead
+/// of a bounce buffer the IDF would allocate. While unmounting (no card here
+/// any more) the IDF's FatFs functions, which still have it.
+unsafe fn sectors(pdrv: u8, write: bool, buff: *mut u8, sector: u32, count: u32) -> Xfer {
     #[cfg(feature = "connect-test")]
     worker_io::note(write);
     let card = CARD.load(Relaxed);
     if card.is_null() {
         let r = if write { ff_sdmmc_write(pdrv, buff, sector, count) } else { ff_sdmmc_read(pdrv, buff, sector, count) };
-        return r == DRESULT_RES_OK;
+        return if r == DRESULT_RES_OK { Ok(()) } else { Err(esp_idf_sys::ESP_FAIL) };
     }
-    let err = if write {
+    let direct = dma_capable(buff, count);
+    let err = if !direct && (*card).csd.sector_size == 512 {
+        bounced(card, write, buff, sector, count)
+    } else if write {
         esp_idf_sys::sdmmc_write_sectors(card, buff.cast_const().cast(), sector as _, count as _)
     } else {
         esp_idf_sys::sdmmc_read_sectors(card, buff.cast(), sector as _, count as _)
     };
     if err == esp_idf_sys::ESP_OK {
-        return true;
+        return Ok(());
     }
     let fault = opendmd_core::sd_check::IoFault {
         write,
-        cmd: opendmd_core::sd_check::cmd_for(write, count, dma_capable(buff)),
+        cmd: opendmd_core::sd_check::cmd_for(write, count, direct),
         sector,
         count,
         err,
         khz: KHZ.load(Relaxed),
     };
+    if Blame::of(err) == Blame::Memory {
+        // Not the card's: no fault record, and the warning rate-limited.
+        bump(&MEM_FAULTS);
+        if let Some(held) = MEM_LOG.due(now_us() / 1000, 10_000) {
+            // SAFETY: read-only queries of the heap's accounting.
+            let (free, block) = unsafe {
+                (
+                    esp_idf_sys::heap_caps_get_free_size(esp_idf_sys::MALLOC_CAP_DMA),
+                    esp_idf_sys::heap_caps_get_largest_free_block(esp_idf_sys::MALLOC_CAP_DMA),
+                )
+            };
+            log::warn!(
+                "microSD: {}: out of DMA memory ({free} B free, largest {block}), not the card; not counted{}",
+                fault.note(),
+                if held > 0 { format!(" ({held} more since the last)") } else { String::new() }
+            );
+        }
+        return Err(err);
+    }
     sdhealth::io_failed(&fault);
     log::warn!("microSD: {}", fault.note());
-    false
+    Err(err)
 }
 
-/// Would the IDF move `buf` by DMA (4-aligned, internal DRAM), i.e. send
-/// one multi-block command rather than a sector at a time?
-fn dma_capable(buf: *const u8) -> bool {
+/// `count` sectors one at a time through [`BOUNCE`]: what the IDF does for
+/// a buffer it cannot DMA, with its own buffer instead of a 512 B
+/// allocation per transfer (single-block commands, as there). Under [`IO`].
+unsafe fn bounced(card: *mut sdmmc_card_t, write: bool, buff: *mut u8, sector: u32, count: u32) -> i32 {
+    let b = (&raw mut BOUNCE).cast::<u8>();
+    for i in 0..count {
+        // SAFETY: within the caller's `count` sectors; `BOUNCE` is ours
+        // under `IO` and 4-aligned in internal DRAM (`dma_capable`).
+        let at = buff.add(i as usize * 512);
+        let err = if write {
+            core::ptr::copy_nonoverlapping(at.cast_const(), b, 512);
+            esp_idf_sys::sdmmc_write_sectors(card, b.cast_const().cast(), (sector + i) as _, 1)
+        } else {
+            let e = esp_idf_sys::sdmmc_read_sectors(card, b.cast(), (sector + i) as _, 1);
+            if e == esp_idf_sys::ESP_OK {
+                core::ptr::copy_nonoverlapping(b.cast_const(), at, 512);
+            }
+            e
+        };
+        if err != esp_idf_sys::ESP_OK {
+            return err;
+        }
+    }
+    esp_idf_sys::ESP_OK
+}
+
+/// Would the IDF move `count` sectors at `buf` by DMA (4-aligned, all of it
+/// in internal DRAM: its `esp_dma_is_buffer_alignment_satisfied` for the
+/// SPI host, whose alignment is 4 and internal RAM has no cache line), i.e.
+/// send one multi-block command with no bounce buffer?
+fn dma_capable(buf: *const u8, count: u32) -> bool {
     let a = buf as usize;
+    let last = a.wrapping_add((count.max(1) as usize) * 512 - 1);
     #[cfg(esp32s3)]
     let dram = 0x3fc8_8000..0x3fd0_0000;
     #[cfg(not(esp32s3))]
     let dram = 0x3ffa_e000..0x4000_0000;
-    a.is_multiple_of(4) && dram.contains(&a)
+    a.is_multiple_of(4) && dram.contains(&a) && dram.contains(&last)
 }
 
 /// Between a write's chunks, the I/O lock free: let the reads waiting for
@@ -330,17 +425,21 @@ fn step_aside() {
 }
 
 /// `"write_yields":N,"write_yield_us":N,"gave_way":N,"gave_way_us":N,"write_max_us":N,
-/// "player_wait_max_us":N,"player_xfer_max_us":N` for the status's card part.
+/// "player_wait_max_us":N,"player_xfer_max_us":N,"mem_faults":N,"mem_fails":N`
+/// for the status's card part (`mem_*`: transfers out of memory, and those
+/// that failed again after the retry; never counted against the card).
 pub fn yields_json() -> String {
     format!(
-        r#","write_yields":{},"write_yield_us":{},"gave_way":{},"gave_way_us":{},"write_max_us":{},"player_wait_max_us":{},"player_xfer_max_us":{}"#,
+        r#","write_yields":{},"write_yield_us":{},"gave_way":{},"gave_way_us":{},"write_max_us":{},"player_wait_max_us":{},"player_xfer_max_us":{},"mem_faults":{},"mem_fails":{}"#,
         YIELDS.load(Relaxed),
         YIELD_US.load(Relaxed),
         GAVE_WAY.load(Relaxed),
         GAVE_WAY_US.load(Relaxed),
         WRITE_MAX_US.load(Relaxed),
         PLAYER_WAIT_MAX_US.load(Relaxed),
-        PLAYER_XFER_MAX_US.load(Relaxed)
+        PLAYER_XFER_MAX_US.load(Relaxed),
+        MEM_FAULTS.load(Relaxed),
+        MEM_FAILS.load(Relaxed)
     )
 }
 
@@ -415,7 +514,38 @@ pub fn on_display_core() -> bool {
     unsafe { esp_idf_sys::xTaskGetCurrentTaskHandle() == esp_idf_sys::xTaskGetCurrentTaskHandleForCore(1) }
 }
 
-fn transfer(write: bool, op: &mut dyn FnMut() -> bool) -> DRESULT {
+fn transfer(write: bool, op: &mut dyn FnMut() -> Xfer) -> DRESULT {
+    let mut r = timed(write, op);
+    // Out of memory (not the card): the I/O lock free for a moment (the
+    // task holding the memory may be waiting for it), then once more.
+    if matches!(r, Err(e) if after_failure(e, true) == Next::Yield) {
+        std::thread::sleep(MEM_RETRY_WAIT);
+        r = timed(write, op);
+    }
+    match r {
+        Ok(()) => DRESULT_RES_OK,
+        Err(e) => {
+            // SAFETY: a plain FreeRTOS query of the running task.
+            let task = unsafe { esp_idf_sys::xTaskGetCurrentTaskHandle() } as usize;
+            MEM_FAULTED.failed(task, Blame::of(e));
+            if after_failure(e, false) == Next::SoftFail {
+                bump(&MEM_FAILS);
+            }
+            DRESULT_RES_ERROR
+        }
+    }
+}
+
+/// The running task's last failed card transfer was out of memory, not the
+/// card (`sdhealth` does not count the EIO it became; `fatidx` does not give
+/// up its raw read for it).
+pub fn memory_faulted_here() -> bool {
+    // SAFETY: a plain FreeRTOS query of the running task.
+    MEM_FAULTED.here(unsafe { esp_idf_sys::xTaskGetCurrentTaskHandle() } as usize)
+}
+
+/// One try of a transfer under [`IO`], timed for the display core's figures.
+fn timed(write: bool, op: &mut dyn FnMut() -> Xfer) -> Xfer {
     let player = !write && on_display_core();
     if !player {
         give_way();
@@ -444,23 +574,33 @@ fn transfer(write: bool, op: &mut dyn FnMut() -> bool) -> DRESULT {
     r
 }
 
-fn transfer_locked(write: bool, op: &mut dyn FnMut() -> bool) -> DRESULT {
+fn transfer_locked(write: bool, op: &mut dyn FnMut() -> Xfer) -> Xfer {
     if dead() {
-        return DRESULT_RES_ERROR;
+        return Err(esp_idf_sys::ESP_FAIL);
     }
     let khz = KHZ.load(Relaxed);
-    if !take_sim(khz) && op() {
-        return DRESULT_RES_OK;
+    let err = if take_sim(khz) {
+        esp_idf_sys::ESP_FAIL
+    } else {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        }
+    };
+    // Out of memory: the card was never asked; it is left exactly as it
+    // is (no CMD12, no slow-down, nothing recorded). See the module docs.
+    if after_failure(err, true) != Next::Card {
+        return Err(err);
     }
     // Whatever happens next, the card first leaves the transfer that
     // failed (see `stop_locked`).
     stop_locked();
     if !card_speed::drop_on_error(mode(), khz) {
-        return DRESULT_RES_ERROR;
+        return Err(err);
     }
     let ok = match slow_down_locked() {
         Err(e) => Err(e.why()),
-        Ok(()) => Ok(op()),
+        Ok(()) => Ok(op().is_ok()),
     };
     if ok != Ok(true) {
         stop_locked();
@@ -475,9 +615,9 @@ fn transfer_locked(write: bool, op: &mut dyn FnMut() -> bool) -> DRESULT {
         }
     );
     if ok == Ok(true) {
-        DRESULT_RES_OK
+        Ok(())
     } else {
-        DRESULT_RES_ERROR
+        Err(err)
     }
 }
 
@@ -743,9 +883,12 @@ pub fn probe_soon(delay: std::time::Duration) {
 /// [`transfer`] (so an error slows the card down as any would).
 fn read_raw(buf: &mut [u32], sector: u32, count: u32) -> bool {
     transfer(false, &mut || {
+        if CARD.load(Relaxed).is_null() {
+            return Err(esp_idf_sys::ESP_FAIL);
+        }
         // SAFETY: under `IO` (held by `transfer`), so `CARD` is the
-        // mounted card or null; `buf` holds `count` sectors.
-        !CARD.load(Relaxed).is_null() && unsafe { sectors(0, false, buf.as_mut_ptr().cast(), sector, count) }
+        // mounted card; `buf` holds `count` sectors.
+        unsafe { sectors(0, false, buf.as_mut_ptr().cast(), sector, count) }
     }) == DRESULT_RES_OK
 }
 

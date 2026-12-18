@@ -191,13 +191,16 @@ pub fn json() -> String {
 }
 
 /// The console line: internal free / largest / lowest, exec free, PSRAM
-/// free / largest.
+/// free / largest, and the internal RAM DMA can use (internal less the RTC
+/// fast memory, which `free_heap`'s gates count: a card or SPI bounce
+/// buffer cannot come from there).
 pub fn line() -> String {
     let (f, l, m, _) = pool(INTERNAL);
     let (xf, xl, ..) = pool(sys::MALLOC_CAP_EXEC);
     let (pf, pl, pm, _) = pool(sys::MALLOC_CAP_SPIRAM);
+    let (df, dl, dm, _) = pool(sys::MALLOC_CAP_DMA | sys::MALLOC_CAP_INTERNAL);
     format!(
-        "s3mem: {} up {} s: internal {f} B free, largest {l}, lowest {m}; exec {xf} (largest {xl}); psram {pf} free, largest {pl}, lowest {pm}",
+        "s3mem: {} up {} s: internal {f} B free, largest {l}, lowest {m}; exec {xf} (largest {xl}); psram {pf} free, largest {pl}, lowest {pm}; dma {df} free, largest {dl}, lowest {dm}",
         if IMAGE.is_empty() { "s3" } else { IMAGE },
         uptime_s()
     )

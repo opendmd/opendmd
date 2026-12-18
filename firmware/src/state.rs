@@ -138,6 +138,9 @@ pub fn free_heap() -> u32 {
 /// IDF's own caps allocations and the WiFi driver's and lwIP's buffers,
 /// `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`, land there), so the gates that
 /// read this (transitions, the still cache, the 503s) must not count it.
+/// It does count the ~7 KB of RTC fast memory in the heap, which `malloc`
+/// takes but DMA cannot: the `s3mem` line has the DMA-capable figure, and
+/// the card path needs none of it (`cardspeed`'s own bounce sector).
 #[cfg(esp32s3)]
 pub fn free_heap() -> u32 {
     // SAFETY: a read-only query with a capability mask argument.
