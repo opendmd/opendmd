@@ -567,18 +567,29 @@ unsafe extern "C" fn v_read(fd: i32, dst: *mut core::ffi::c_void, size: usize) -
     // A seek back that failed after a memory fault: the file's own
     // position cannot be trusted; first back to where it should be.
     let at = match resume(fd) {
-        Some(at) if !back_to(f, at) => return fail(sys::EIO) as isize,
         Some(at) => {
+            let r = back_to(f, at);
+            if r != sys::FRESULT_FR_OK {
+                // (A file deleted under the reader: ESTALE, never the card.)
+                return fail(fr_code(r)) as isize;
+            }
             set_resume(fd, None);
             at
         }
         None => (*f).fptr,
     };
+    // Failed already (a card error before): FatFs answers from `err` with no
+    // I/O, and that is never this task's memory fault.
+    let sticky = (*f).err != 0;
     let mut br: sys::UINT = 0;
     match sys::f_read(f, dst, size as sys::UINT, &mut br) {
         sys::FRESULT_FR_OK => br as isize,
         r => {
-            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() && !back_to(f, at) {
+            if r == sys::FRESULT_FR_DISK_ERR
+                && !sticky
+                && crate::cardspeed::memory_faulted_here()
+                && back_to(f, at) != sys::FRESULT_FR_OK
+            {
                 // Out of memory, not the card (`cardspeed`), and the seek
                 // back failed too: the next read or seek tries it again.
                 set_resume(fd, Some(at));
@@ -610,20 +621,27 @@ fn set_resume(fd: i32, at: Option<sys::FSIZE_t>) {
 /// `f` back at `at` after a memory fault (not the card) in a FatFs call:
 /// FatFs marked the file failed (`err`: every later read and seek refused,
 /// the playlist dead until a restart) and may have moved part way. The mark
-/// cleared, a seek to `at` from the first cluster; `true` only if it
+/// cleared, a seek to `at` from the first cluster; `FR_OK` only if it
 /// succeeded and landed exactly on `at`. Otherwise the file stays failed
 /// (the caller keeps `at` in [`RESUME`]): never read from a position nobody
-/// asked for.
-unsafe fn back_to(f: *mut sys::FIL, at: sys::FSIZE_t) -> bool {
+/// asked for. The seek's own error is returned (`FR_DISK_ERR` for a wrong
+/// landing) and kept as the file's when it says the file's chain is gone
+/// (`fr_code`: ESTALE, never the card).
+unsafe fn back_to(f: *mut sys::FIL, at: sys::FSIZE_t) -> sys::FRESULT {
     (*f).err = 0;
     (*f).fptr = 0;
     (*f).clust = 0;
     (*f).sect = 0;
-    let ok = sys::f_lseek(f, at) == sys::FRESULT_FR_OK && (*f).fptr == at;
-    if !ok {
-        (*f).err = sys::FRESULT_FR_DISK_ERR as u8;
-    }
-    ok
+    let r = match sys::f_lseek(f, at) {
+        sys::FRESULT_FR_OK if (*f).fptr == at => return sys::FRESULT_FR_OK,
+        sys::FRESULT_FR_OK => sys::FRESULT_FR_DISK_ERR,
+        r => r,
+    };
+    (*f).err = match r {
+        sys::FRESULT_FR_INT_ERR | sys::FRESULT_FR_NO_FILE | sys::FRESULT_FR_INVALID_OBJECT => r,
+        _ => sys::FRESULT_FR_DISK_ERR,
+    } as u8;
+    r
 }
 
 unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_t {
@@ -657,16 +675,18 @@ unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_
         (*f).clust = 0;
         (*f).sect = 0;
     }
+    // Failed already (a card error before, no RESUME): as in `v_read`.
+    let sticky = (*f).err != 0;
     match sys::f_lseek(f, to as sys::FSIZE_t) {
         sys::FRESULT_FR_OK => {
             set_resume(fd, None);
             (*f).fptr as sys::off_t
         }
         r => {
-            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() {
+            if r == sys::FRESULT_FR_DISK_ERR && !sticky && crate::cardspeed::memory_faulted_here() {
                 // Out of memory, not the card: the seek fails, the file
                 // where it was, as in `v_read` (or failed, `from` kept).
-                set_resume(fd, (!back_to(f, from)).then_some(from));
+                set_resume(fd, (back_to(f, from) != sys::FRESULT_FR_OK).then_some(from));
             } else if pending.is_some() {
                 // Still not where it should be: failed, `from` kept.
                 (*f).err = sys::FRESULT_FR_DISK_ERR as u8;
