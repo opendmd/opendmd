@@ -64,7 +64,8 @@ CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_FATFS_ALLOC_PREFER_EXTRAM=n
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=n
-# A board without its PSRAM (or a chip variant without) still boots.
+# A board without its PSRAM (or a chip variant without) still boots, though
+# with everything internal it is short of DMA memory again (R8 modules only).
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 
 # The devkit's console is UART0 on GPIO 43/44 through its USB-UART bridge,

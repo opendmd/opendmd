@@ -132,6 +132,10 @@ CONFIG_LWIP_IPV6=n
 # already. A window caps bytes, not frames: small segments held five
 # buffers for 2.6 KB.
 CONFIG_LWIP_TCP_OOSEQ_TIMEOUT=1
+# Up to 4 segments per connection, pinned: IDF's default turns this to 0
+# (no cap) when WiFi and lwIP buffers may go to PSRAM (sdkconfig.s3), and the
+# 8 dynamic RX buffers above are still a count.
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4
 #
 # The first retransmission: 1 s (RFC 6298's initial RTO), not ESP-IDF's
 # 1500 ms. A connection's segments sent before any RTT sample (its reply,
