@@ -67,7 +67,11 @@
 //! fault note; the I/O lock goes, the task yields, the transfer is tried
 //! once more, and if that fails too only this read fails, and the task is
 //! marked ([`memory_faulted_here`]) so `sdhealth` does not count the EIO it
-//! becomes against the card.
+//! becomes against the card. Files opened through `fatidx` (the player's,
+//! the playlist's) then read on (its `back_to`); a file opened through the
+//! IDF's own `/sdcard` VFS (an open by path that fell back, an upload, a
+//! download) keeps FatFs's sticky error after it: not counted, but every
+//! later read of that handle fails until it is opened again.
 
 use core::ffi::c_void;
 use core::sync::atomic::{
@@ -80,7 +84,7 @@ use esp_idf_sys::{
     ff_diskio_impl_t, sdmmc_card_t, DRESULT, DRESULT_RES_ERROR, DRESULT_RES_OK, DSTATUS,
 };
 use opendmd_core::card_speed::{self, CardSpeed, FULL_KHZ, SAFE_KHZ};
-use opendmd_core::sd_check::{after_failure, Blame, Every, MemoryFaulted, Next};
+use opendmd_core::sd_check::{after_failure, Blame, Every, Held, MemoryFaulted, Next};
 
 use crate::{config, sdhealth};
 
@@ -338,6 +342,9 @@ unsafe fn sectors(pdrv: u8, write: bool, buff: *mut u8, sector: u32, count: u32)
     };
     if Blame::of(err) == Blame::Memory {
         // Not the card's: no fault record, and the warning rate-limited.
+        // No allocation from here on (on the classic the DMA heap is the
+        // Rust heap, and a failed allocation aborts): `format_args!` into
+        // the log ring.
         bump(&MEM_FAULTS);
         if let Some(held) = MEM_LOG.due(now_us() / 1000, 10_000) {
             // SAFETY: read-only queries of the heap's accounting.
@@ -349,8 +356,8 @@ unsafe fn sectors(pdrv: u8, write: bool, buff: *mut u8, sector: u32, count: u32)
             };
             log::warn!(
                 "microSD: {}: out of DMA memory ({free} B free, largest {block}), not the card; not counted{}",
-                fault.note(),
-                if held > 0 { format!(" ({held} more since the last)") } else { String::new() }
+                fault.line(),
+                Held(held)
             );
         }
         return Err(err);
@@ -389,7 +396,10 @@ unsafe fn bounced(card: *mut sdmmc_card_t, write: bool, buff: *mut u8, sector: u
 /// Would the IDF move `count` sectors at `buf` by DMA (4-aligned, all of it
 /// in internal DRAM: its `esp_dma_is_buffer_alignment_satisfied` for the
 /// SPI host, whose alignment is 4 and internal RAM has no cache line), i.e.
-/// send one multi-block command with no bounce buffer?
+/// send one multi-block command with no bounce buffer? On the S3 a PSRAM
+/// buffer counts as not (the IDF would take a cache-line-aligned one,
+/// `SOC_PSRAM_DMA_CAPABLE`): it goes through [`BOUNCE`] a sector at a time,
+/// slower but never wrong.
 fn dma_capable(buf: *const u8, count: u32) -> bool {
     let a = buf as usize;
     let last = a.wrapping_add((count.max(1) as usize) * 512 - 1);
@@ -587,9 +597,14 @@ fn transfer_locked(write: bool, op: &mut dyn FnMut() -> Xfer) -> Xfer {
             Err(e) => e,
         }
     };
-    // Out of memory: the card was never asked; it is left exactly as it
-    // is (no CMD12, no slow-down, nothing recorded). See the module docs.
+    // Out of memory: not the card. Only CMD12, in case the shortage hit
+    // below the IDF's sector layer (the SPI driver's own DMA copy of a
+    // stack buffer, the SD-SPI host's block buffer) after the card took the
+    // read command: the retry must not meet a card still sending. A card
+    // not mid-transfer refuses it; its answer is ignored, never counted or
+    // a slow-down, and nothing is recorded. See the module docs.
     if after_failure(err, true) != Next::Card {
+        stop_card();
         return Err(err);
     }
     // Whatever happens next, the card first leaves the transfer that
@@ -639,9 +654,17 @@ fn transfer_locked(write: bool, op: &mut dyn FnMut() -> Xfer) -> Xfer {
 /// kept: 60 uploads at 40 MHz on a test board's card never failed a write,
 /// so it could not be shown to work.
 fn stop_locked() {
+    if stop_card() {
+        bump(&STOPS);
+    }
+}
+
+/// [`stop_locked`]'s commands alone, results ignored (no recovery
+/// counted): `false` with no card mounted.
+fn stop_card() -> bool {
     let card = CARD.load(Relaxed);
     if card.is_null() {
-        return;
+        return false;
     }
     // SAFETY: the mounted card (non-null under `IO`); no transfer in flight.
     unsafe {
@@ -657,7 +680,7 @@ fn stop_locked() {
         }
         let _ = esp_idf_sys::sdmmc_get_status(card);
     }
-    bump(&STOPS);
+    true
 }
 
 /// The test hook (`bench` builds only): a transfer at full speed that

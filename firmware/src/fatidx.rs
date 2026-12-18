@@ -564,26 +564,66 @@ unsafe extern "C" fn v_read(fd: i32, dst: *mut core::ffi::c_void, size: usize) -
             }
         }
     }
-    let at = (*f).fptr;
+    // A seek back that failed after a memory fault: the file's own
+    // position cannot be trusted; first back to where it should be.
+    let at = match resume(fd) {
+        Some(at) if !back_to(f, at) => return fail(sys::EIO) as isize,
+        Some(at) => {
+            set_resume(fd, None);
+            at
+        }
+        None => (*f).fptr,
+    };
     let mut br: sys::UINT = 0;
     match sys::f_read(f, dst, size as sys::UINT, &mut br) {
         sys::FRESULT_FR_OK => br as isize,
         r => {
-            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() {
-                // Out of memory, not the card (`cardspeed`): FatFs marked the
-                // file failed (`err`: every later read refused, the playlist
-                // dead until a restart) and may have moved part way. Back
-                // as it was, from the first cluster, so the next read tries
-                // again.
-                (*f).err = 0;
-                (*f).fptr = 0;
-                (*f).clust = 0;
-                (*f).sect = 0;
-                let _ = sys::f_lseek(f, at);
+            if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() && !back_to(f, at) {
+                // Out of memory, not the card (`cardspeed`), and the seek
+                // back failed too: the next read or seek tries it again.
+                set_resume(fd, Some(at));
             }
             fail(fr_code(r)) as isize
         }
     }
+}
+
+/// Per slot, the position (+1; 0: none) a file opened through here is to be
+/// read from when its own may not be trusted: a FatFs read or seek failed
+/// for want of memory (not the card) and the seek back ([`back_to`]) failed
+/// as well. In RTC slow memory, plain loads and stores (`.rtc.bss`, as
+/// `cardspeed`'s out-of-memory figures), only by the task using the slot.
+#[link_section = ".rtc.bss"]
+static RESUME: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+
+fn resume(fd: i32) -> Option<sys::FSIZE_t> {
+    match RESUME[fd as usize % SLOTS].load(Relaxed) {
+        0 => None,
+        p => Some(p - 1),
+    }
+}
+
+fn set_resume(fd: i32, at: Option<sys::FSIZE_t>) {
+    RESUME[fd as usize % SLOTS].store(at.map_or(0, |a| a.saturating_add(1)), Relaxed);
+}
+
+/// `f` back at `at` after a memory fault (not the card) in a FatFs call:
+/// FatFs marked the file failed (`err`: every later read and seek refused,
+/// the playlist dead until a restart) and may have moved part way. The mark
+/// cleared, a seek to `at` from the first cluster; `true` only if it
+/// succeeded and landed exactly on `at`. Otherwise the file stays failed
+/// (the caller keeps `at` in [`RESUME`]): never read from a position nobody
+/// asked for.
+unsafe fn back_to(f: *mut sys::FIL, at: sys::FSIZE_t) -> bool {
+    (*f).err = 0;
+    (*f).fptr = 0;
+    (*f).clust = 0;
+    (*f).sect = 0;
+    let ok = sys::f_lseek(f, at) == sys::FRESULT_FR_OK && (*f).fptr == at;
+    if !ok {
+        (*f).err = sys::FRESULT_FR_DISK_ERR as u8;
+    }
+    ok
 }
 
 unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_t {
@@ -594,7 +634,7 @@ unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_
     let r = TABLE.raw(fd as usize);
     let raw = (!r.is_null() && !(*r).broken).then(|| &mut *r);
     let base = match whence as u32 {
-        sys::SEEK_CUR => raw.as_ref().map_or((*f).fptr as i64, |r| r.file.pos() as i64),
+        sys::SEEK_CUR => raw.as_ref().map_or(resume(fd).unwrap_or((*f).fptr) as i64, |r| r.file.pos() as i64),
         sys::SEEK_END => (*f).obj.objsize as i64,
         _ => 0,
     };
@@ -607,16 +647,29 @@ unsafe extern "C" fn v_lseek(fd: i32, off: sys::off_t, whence: i32) -> sys::off_
         raw.file.seek(to as u64);
         return to as sys::off_t;
     }
+    // Where the file is: its own position, or the one kept after a seek
+    // back that failed (`RESUME`, its own then untrusted: walked afresh).
+    let pending = resume(fd);
+    let from = pending.unwrap_or((*f).fptr);
+    if pending.is_some() {
+        (*f).err = 0;
+        (*f).fptr = 0;
+        (*f).clust = 0;
+        (*f).sect = 0;
+    }
     match sys::f_lseek(f, to as sys::FSIZE_t) {
-        sys::FRESULT_FR_OK => (*f).fptr as sys::off_t,
+        sys::FRESULT_FR_OK => {
+            set_resume(fd, None);
+            (*f).fptr as sys::off_t
+        }
         r => {
             if r == sys::FRESULT_FR_DISK_ERR && crate::cardspeed::memory_faulted_here() {
-                // Out of memory, not the card: not a failed file (as in
-                // `v_read`); at the start, so the next seek walks again.
-                (*f).err = 0;
-                (*f).fptr = 0;
-                (*f).clust = 0;
-                (*f).sect = 0;
+                // Out of memory, not the card: the seek fails, the file
+                // where it was, as in `v_read` (or failed, `from` kept).
+                set_resume(fd, (!back_to(f, from)).then_some(from));
+            } else if pending.is_some() {
+                // Still not where it should be: failed, `from` kept.
+                (*f).err = sys::FRESULT_FR_DISK_ERR as u8;
             }
             fail(fr_code(r)) as sys::off_t
         }
@@ -911,7 +964,10 @@ fn hand_out(f: *mut sys::FIL, player: Option<&str>, raw: Option<Raw>, since: Opt
     };
     let claimed = TABLE.claim(f, raw.map(Box::new), player.map(|_| &mut note as &mut dyn FnMut(usize) -> bool));
     let k = match claimed {
-        Ok(k) => k,
+        Ok(k) => {
+            set_resume(k as i32, None);
+            k
+        }
         Err(why) => {
             // SAFETY: never handed out.
             unsafe { free_fil(f) };

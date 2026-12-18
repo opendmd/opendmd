@@ -416,15 +416,23 @@ impl IoFault {
 
     /// One line, at most 80 bytes (the restart ring's note).
     pub fn note(&self) -> String {
-        format!(
-            "{} CMD{} sector {} x{} at {} kHz: {}",
-            self.op(),
-            self.cmd,
-            self.sector,
-            self.count,
-            self.khz,
-            ErrName(self.err)
-        )
+        self.line().to_string()
+    }
+
+    /// [`note`](Self::note) without allocating, for `format_args!` and log
+    /// lines on a path that may be out of memory.
+    pub fn line(&self) -> Note<'_> {
+        Note(self)
+    }
+}
+
+/// [`IoFault::line`].
+pub struct Note<'a>(&'a IoFault);
+
+impl core::fmt::Display for Note<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let n = self.0;
+        write!(f, "{} CMD{} sector {} x{} at {} kHz: {}", n.op(), n.cmd, n.sector, n.count, n.khz, ErrName(n.err))
     }
 }
 
@@ -489,7 +497,9 @@ impl Blame {
 pub enum Next {
     /// Out of memory, the first try: let the I/O lock go (the task holding
     /// the memory may be waiting for it), yield, and try once more. The
-    /// card is not stopped, slowed or recorded.
+    /// card is sent CMD12 only (it may be mid-read when the shortage hit
+    /// below the IDF's sector layer; one that is not refuses it, which is
+    /// ignored), never slowed or recorded.
     Yield,
     /// Out of memory on the second try too: this one transfer fails, which
     /// the caller handles as any transient error (skips or retries the
@@ -611,6 +621,20 @@ impl Every {
     }
 }
 
+/// What [`Every::due`] held back, for the end of the line it lets through:
+/// nothing for none, else ` (N more since the last)`. No allocation.
+pub struct Held(pub u32);
+
+impl core::fmt::Display for Held {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0 == 0 {
+            Ok(())
+        } else {
+            write!(f, " ({} more since the last)", self.0)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +687,15 @@ mod tests {
         // 0 is no task.
         m.failed(0, Blame::Memory);
         assert!(!m.here(0));
+    }
+
+    #[test]
+    fn the_out_of_memory_line_pieces_format_without_a_string_of_their_own() {
+        let f = IoFault { write: false, cmd: 17, sector: 27_514, count: 1, err: ESP_ERR_NO_MEM, khz: 20_000 };
+        assert_eq!(format!("{}", f.line()), "read CMD17 sector 27514 x1 at 20000 kHz: ESP_ERR_NO_MEM");
+        assert_eq!(f.line().to_string(), f.note());
+        assert_eq!(format!("{}", Held(0)), "");
+        assert_eq!(format!("{}", Held(14)), " (14 more since the last)");
     }
 
     #[test]
