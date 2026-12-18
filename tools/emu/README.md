@@ -66,7 +66,7 @@ Files:
 - `build-emulator.sh`: clone/fetch https://github.com/opendmd/esp32sim, check out `ESP32SIM_COMMIT`
   (pinned in the script, a0a15f0 on the fork's `sdspi-card` branch, merged into `opendmd`), build. Stamp = repo + commit.
   With `SCRATCH` set (e.g. in `local.mk`), refuses a dir outside it.
-- The fork: our emulator changes live on its `opendmd` branch (upstream a57c5e0a, merged 2026-11-12, plus
+- The fork: our emulator changes live on its `opendmd` branch (upstream 724394f2, merged 2026-12-18, plus
   SD in SPI mode via --sd/--sd-spi); upstream PRs maybe later if a change is general enough. To bump, commit on the fork and change the pin.
   The card: esp32sim's own SD card model in SPI mode (from its `sdspi-card` branch, written to go upstream),
   on VSPI (SCLK 18, MOSI 23, MISO 19, CS 5) of a bare `esp32dev`: `--sd CARD.img --sd-spi 18,23,19,5`
