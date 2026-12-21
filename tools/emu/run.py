@@ -764,7 +764,7 @@ def main():
         # (The second case cannot be made when the Formula on screen holds
         # more than Endless road's open takes: the player loads compiled
         # Formulas now, and Time gate holds more.)
-        if swap[1] != "played" or not (swap[2] == "refused, the playlist on" or swap[2].startswith("not constructible")):
+        if swap[1] != "played" or not (swap[2] in ("refused, Time gate over again", "refused, the playlist on") or swap[2].startswith("not constructible")):
             die(f"formula over formula: {swap[0]}")
         # A card Formula over a card Formula (the same file written anew, the
         # same within a skip's transition, another): each played.

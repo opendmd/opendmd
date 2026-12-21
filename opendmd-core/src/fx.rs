@@ -272,14 +272,6 @@ impl Fx {
         }
     }
 
-    /// What the Library and `now_playing` call it.
-    pub fn title(&self) -> &'static str {
-        match *self {
-            #[cfg(feature = "psi")]
-            Fx::Psi(_) => "Formula",
-        }
-    }
-
     pub fn loop_frames(&mut self) -> u32 {
         self.effect().loop_frames()
     }
@@ -306,20 +298,13 @@ impl Fx {
         self.effect().frame(t, canvas)
     }
 
-    /// The formula a `@formula?src=…` path names, `None` if it names none
-    /// or does not compile (always `None` without the `psi` feature).
+    /// The Formula an `@formula…` path names, if it opens (tests and the
+    /// board probe; the player's is [`SynthSource`](crate::synth::SynthSource),
+    /// which says why not).
+    #[cfg(feature = "psi")]
     pub fn parse(path: &str) -> Option<Fx> {
-        if !crate::synth::is_formula(path) {
-            return None;
-        }
-        #[cfg(feature = "psi")]
-        {
-            crate::fx_psi::PsiFx::from_query(&path[crate::synth::FORMULA.len()..])
-                .ok()
-                .map(Fx::Psi)
-        }
-        #[cfg(not(feature = "psi"))]
-        None
+        let q = path.strip_prefix(crate::synth::FORMULA)?;
+        crate::fx_psi::PsiFx::from_query(q).ok().map(Fx::Psi)
     }
 }
 
@@ -346,8 +331,8 @@ mod tests {
 
     #[test]
     fn retired_effects_and_other_paths_name_nothing() {
-        for p in ["@fx:tunnel", "@fx:psi?src=gray(x)", "@fx:wire?shape=cube", "@formulax?src=1", "@card:A|", "/gifs/a.gif"] {
-            assert!(Fx::parse(p).is_none(), "{p}");
+        for p in ["@fx:tunnel", "@fx:psi?src=gray(x)", "@fx:wire?shape=cube", "@formulax?src=1", "/gifs/a.gif"] {
+            assert!(crate::synth::SynthSource::open(p).is_err(), "{p}");
         }
     }
 

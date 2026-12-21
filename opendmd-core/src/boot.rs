@@ -843,10 +843,10 @@ mod tests {
 
     #[test]
     fn the_virtual_file_plays_the_show_once_with_its_text() {
-        use crate::synth::{self, SynthSource};
-        assert_eq!(synth::title(PATH).as_deref(), Some("Startup"));
+        use crate::synth::SynthSource;
+        assert_eq!(crate::synth::title(PATH).as_deref(), Some("Startup"));
         let count = |path: &str| {
-            let mut src = SynthSource::new(synth::open(path).unwrap()).unwrap();
+            let mut src = SynthSource::open(path).unwrap();
             let mut c = Canvas::new();
             let mut n = 0;
             while let Some(d) = src.next_frame(&mut c).unwrap() {
@@ -1154,8 +1154,8 @@ mod tests {
             ["192.0.2.69", ""]
         );
         // The virtual file plays it for its longer minimum.
-        use crate::synth::{self, SynthSource};
-        let mut src = SynthSource::new(synth::open("@boot?v=1.0.0-beta.17&up=1").unwrap()).unwrap();
+        use crate::synth::SynthSource;
+        let mut src = SynthSource::open("@boot?v=1.0.0-beta.17&up=1").unwrap();
         let mut c = Canvas::new();
         let mut n = 0;
         while src.next_frame(&mut c).unwrap().is_some() {
@@ -1243,9 +1243,9 @@ mod tests {
             ["to v", "1.0.0-beta.17"]
         );
         // The virtual file draws the same picture.
-        use crate::synth::{self, SynthSource};
+        use crate::synth::SynthSource;
         let mut src =
-            SynthSource::new(synth::open("@boot?len=installing&v=1.0.0-beta.17").unwrap()).unwrap();
+            SynthSource::open("@boot?len=installing&v=1.0.0-beta.17").unwrap();
         let mut c = Canvas::new();
         assert!(src.next_frame(&mut c).unwrap().is_some());
         let mut want = Canvas::new();
@@ -1267,8 +1267,8 @@ mod tests {
     /// Every frame of `@boot?…` as played.
     #[cfg(feature = "psi")]
     fn frames_of(path: &str) -> Vec<Canvas> {
-        use crate::synth::{self, SynthSource};
-        let mut src = SynthSource::new(synth::open(path).unwrap()).unwrap();
+        use crate::synth::SynthSource;
+        let mut src = SynthSource::open(path).unwrap();
         let mut c = Canvas::new();
         let mut out = Vec::new();
         while let Some(d) = src.next_frame(&mut c).unwrap() {

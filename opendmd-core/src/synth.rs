@@ -4,16 +4,17 @@
 //!
 //! A virtual file has a path starting with `@` ([`POWER_ON`],
 //! [`card_path`]`(title, subtitle)` = `@card:<title>|<subtitle>`,
-//! `@boot[?options]` and the Formulas' `@formula…`). The engine
-//! asks [`open`] before its [`Source`](crate::engine::Source): for a virtual
-//! path it gets a few bytes in memory — the magic [`MAGIC`] and the path —
-//! which [`FrameSource`](crate::player::FrameSource) sniffs like any file
-//! and hands to [`SynthSource`]. So everything a file gets, a virtual file
-//! gets too: a transition in and out, the dwell policy (the sequence plays
-//! them with `loops=1`), `now_playing` and its position in `/api/status`,
-//! and the browser preview, which plays the same path through the same core
-//! (it has no bytes to fetch). Nothing touches the card and nothing is
-//! allocated beyond the path.
+//! `@boot[?options]` and the Formulas' `@formula…`). The engine opens one
+//! from its path ([`SynthSource::open`]), before its
+//! [`Source`](crate::engine::Source) is asked, and a Formula on the card
+//! from its compiled file's bytes ([`SynthSource::from_psb`]), as a
+//! [`FrameSource`](crate::player::FrameSource) like any file's. So
+//! everything a file gets, a virtual file gets too: a transition in and
+//! out, the dwell policy (the sequence plays them with `loops=1`),
+//! `now_playing` and its position in `/api/status`, and the browser
+//! preview, which plays the same path through the same core (it has no
+//! bytes to fetch). Nothing touches the card, and a Formula's compiled
+//! bytes are held once, only while its program is loaded from them.
 //!
 //! This is how the "overlay" for title cards and the power-on effect is
 //! realised: rather than a second layer composited over the decoder's
@@ -27,12 +28,11 @@
 
 use crate::canvas::{Canvas, Rgb, HEIGHT, WIDTH};
 use crate::text;
-use std::io::{self, Cursor, Read};
+use std::collections::TryReserveError;
+use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// First four bytes of a virtual file's in-memory stream.
-pub const MAGIC: [u8; 4] = *b"SYNV";
 /// The power-on effect's path.
 pub const POWER_ON: &str = "@power-on";
 /// The prefix of a title card's path.
@@ -57,11 +57,6 @@ pub const MAX_FORMULA_PATH: usize = 6144;
 pub const MAX_LOOK_PATH: usize = 2048;
 /// A compiled Formula's file (`.psb`, beside its `.psi`) may be this long.
 pub const MAX_FORMULA_FILE: usize = 16 * 1024;
-const MAX_READ: usize = if cfg!(feature = "psi") {
-    MAX_FORMULA_PATH + MAX_FORMULA_FILE * 4 / 3 + 16
-} else {
-    MAX_PATH
-};
 /// A Formula's name on its path (`&name=`) is cut to this many characters.
 pub const MAX_FORMULA_NAME: usize = 60;
 /// A formula's path starts with this: `@formula?psb=<the compiled
@@ -258,24 +253,6 @@ pub fn stem_title(stem: &str) -> String {
     }
 }
 
-/// A virtual stream holding a compiled Formula (read from a `.psb` file)
-/// and its options: what the engine plays for a [`FormulaRef::File`]. The
-/// marker can't come from a path ([`open`] refuses control characters).
-pub(crate) const TEXT_MARK: &str = "@formula\u{1}";
-
-/// The in-memory stream for a compiled Formula's bytes with `opts`
-/// (`a=0.5&fps=…`): base64url, so the stream stays text.
-pub fn open_formula_bytes(opts: &str, psb: &[u8]) -> Cursor<Vec<u8>> {
-    let b64 = to_base64(psb);
-    let mut bytes = Vec::with_capacity(4 + TEXT_MARK.len() + opts.len() + 1 + b64.len());
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(TEXT_MARK.as_bytes());
-    bytes.extend_from_slice(opts.as_bytes());
-    bytes.push(1);
-    bytes.extend_from_slice(b64.as_bytes());
-    Cursor::new(bytes)
-}
-
 /// Bytes as base64url without padding (a path's `psb=`).
 pub fn to_base64(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -289,8 +266,14 @@ pub fn to_base64(b: &[u8]) -> String {
     s
 }
 
-/// [`to_base64`]'s inverse (`None` on anything else).
+/// [`to_base64`]'s inverse (`None` on anything else, and with no memory
+/// for it: [`try_from_base64`] tells them apart).
 pub fn from_base64(s: &[u8]) -> Option<Vec<u8>> {
+    try_from_base64(s).ok().flatten()
+}
+
+/// [`from_base64`], or `Err` when the heap has no block for the bytes.
+pub(crate) fn try_from_base64(s: &[u8]) -> Result<Option<Vec<u8>>, TryReserveError> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',
@@ -301,20 +284,22 @@ pub fn from_base64(s: &[u8]) -> Option<Vec<u8>> {
             _ => return None,
         } as u32)
     };
-    let mut o = Vec::with_capacity(s.len() * 3 / 4);
+    let mut o = Vec::new();
+    o.try_reserve_exact(s.len() * 3 / 4)?;
     for ch in s.chunks(4) {
         if ch.len() == 1 {
-            return None;
+            return Ok(None);
         }
         let mut n = 0u32;
         for (i, &c) in ch.iter().enumerate() {
-            n |= val(c)? << (18 - 6 * i);
+            let Some(v) = val(c) else { return Ok(None) };
+            n |= v << (18 - 6 * i);
         }
         for i in 0..ch.len() - 1 {
             o.push((n >> (16 - 8 * i)) as u8);
         }
     }
-    Some(o)
+    Ok(Some(o))
 }
 
 /// A compiled Formula's name, read from its header without loading it
@@ -425,9 +410,13 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// `application/x-www-form-urlencoded` decoding: `%XX` and `+` for a space;
-/// invalid UTF-8 decodes to nothing.
+/// invalid UTF-8 decodes to nothing, and so does anything the heap has no
+/// room for (a start-up show's inline Formula: its wordmark plays).
 pub(crate) fn url_decode(b: &[u8]) -> String {
-    let mut out = Vec::with_capacity(b.len());
+    let mut out = Vec::new();
+    if out.try_reserve_exact(b.len()).is_err() {
+        return String::new();
+    }
     let mut i = 0;
     while i < b.len() {
         let c = match b[i] {
@@ -547,32 +536,18 @@ pub fn title(path: &str) -> Option<String> {
     match parse(path)? {
         Spec::PowerOn => Some("Power on".to_string()),
         Spec::Card { title, .. } => Some(title),
-        Spec::Fx(f) => Some(f.title().to_string()),
+        // (A Formula's was answered above.)
+        Spec::Fx(_) => None,
         Spec::Boot(_) => Some("Startup".to_string()),
     }
-}
-
-/// The in-memory stream for a virtual `path`, or `None` if it is not one
-/// (the caller opens it from its source as usual). An `@` path this build
-/// does not know is still returned, and fails to open as `InvalidData`.
-pub fn open(path: &str) -> Option<Cursor<Vec<u8>>> {
-    if !is_virtual(path) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(4 + path.len());
-    bytes.extend_from_slice(&MAGIC);
-    // (A control character names nothing, and would pass for the text
-    // form's marker: `open_formula_text`.)
-    if !path.bytes().any(|b| b < 0x20) {
-        bytes.extend_from_slice(path.as_bytes());
-    }
-    Some(Cursor::new(bytes))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Spec {
     PowerOn,
     Card { title: String, subtitle: String },
+    /// (Never without the `psi` feature: a Formula's path names nothing.)
+    #[cfg_attr(not(feature = "psi"), allow(dead_code))]
     Fx(crate::fx::Fx),
     Boot(BootSpec),
 }
@@ -601,7 +576,7 @@ pub struct BootSpec {
     note: String,
     /// `formula=`, as given.
     formula: String,
-    /// It, built (by [`SynthSource::new`]).
+    /// It, built (by [`SynthSource::open`]).
     #[cfg(feature = "psi")]
     show: Option<crate::boot::FormulaShow>,
 }
@@ -660,12 +635,10 @@ fn parse_boot(query: &str) -> BootSpec {
     b
 }
 
+/// What a virtual path that is not a Formula's names.
 fn parse(path: &str) -> Option<Spec> {
     if path == POWER_ON {
         return Some(Spec::PowerOn);
-    }
-    if is_formula(path) {
-        return crate::fx::Fx::parse(path).map(Spec::Fx);
     }
     let (base, query) = path.split_once('?').unwrap_or((path, ""));
     if base == crate::boot::PATH {
@@ -683,8 +656,7 @@ fn parse(path: &str) -> Option<Spec> {
 /// the same contract as [`GifSource`](crate::player::GifSource) — the
 /// canvas is cleared by the first frame, only changed pixels are written and
 /// marked, `Ok(None)` at the end of the stream.
-pub struct SynthSource<R: Read> {
-    reader: R,
+pub struct SynthSource {
     spec: Spec,
     frames: u64,
     /// The power-on effect's ignition times, while it plays.
@@ -696,57 +668,29 @@ pub struct SynthSource<R: Read> {
     name: Option<String>,
 }
 
-impl<R: Read> SynthSource<R> {
-    /// `reader` is the whole stream, magic included (as `FrameSource`
-    /// hands it over).
-    pub fn new(mut reader: R) -> io::Result<Self> {
-        let mut raw = Vec::new();
-        (&mut reader)
-            .take(MAX_READ as u64 + 4)
-            .read_to_end(&mut raw)?;
-        let path = raw
-            .strip_prefix(&MAGIC)
-            .and_then(|p| std::str::from_utf8(p).ok())
-            .unwrap_or("");
-        // A compiled Formula, read from its file (`open_formula_bytes`).
-        if let Some(rest) = path.strip_prefix(TEXT_MARK) {
-            let (opts, text) = rest.split_once('\u{1}').unwrap_or((rest, ""));
-            #[cfg(not(feature = "psi"))]
-            {
-                let _ = (opts, text);
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown virtual file"));
-            }
-            #[cfg(feature = "psi")]
-            {
-                let psb = from_base64(text.as_bytes()).unwrap_or_default();
-                let spec = crate::fx_psi::PsiFx::from_bytes(&psb, opts)
-                    .map(|f| Spec::Fx(crate::fx::Fx::Psi(f)))
-                    .map_err(crate::fx_psi::io_error)?;
-                let name = compiled_name(&psb);
-                return Ok(SynthSource {
-                    reader,
-                    spec,
-                    frames: 0,
-                    table: None,
-                    elapsed: Duration::ZERO,
-                    name,
-                });
-            }
+impl SynthSource {
+    /// The virtual file `path` names; `InvalidData` for one this build does
+    /// not know, and for a Formula's what [`crate::fx_psi::io_error`] makes
+    /// of why it does not open. The path is read where it is: an inline
+    /// Formula's compiled bytes are the one copy made of it.
+    pub fn open(path: &str) -> io::Result<Self> {
+        let unknown = || io::Error::new(io::ErrorKind::InvalidData, "unknown virtual file");
+        // (A control character names nothing.)
+        if path.bytes().any(|b| b < 0x20) {
+            return Err(unknown());
+        }
+        #[cfg(feature = "psi")]
+        if is_formula(path) {
+            let f = crate::fx_psi::PsiFx::from_query(&path[FORMULA.len()..]).map_err(crate::fx_psi::io_error)?;
+            return Ok(Self::of(Spec::Fx(crate::fx::Fx::Psi(f)), None));
         }
         // Only a formula (or the show with one) may be longer than a
         // virtual path.
-        let path = if path.len() > MAX_PATH && !is_formula(path) && !is_boot_formula(path) {
-            ""
-        } else {
-            path
-        };
-        let Some(mut spec) = parse(path) else {
-            #[cfg(feature = "psi")]
-            if let Some(e) = crate::fx_psi::open_error(path) {
-                return Err(e);
-            }
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown virtual file"));
-        };
+        if path.len() > MAX_PATH && !is_boot_formula(path) {
+            return Err(unknown());
+        }
+        #[cfg_attr(not(feature = "psi"), allow(unused_mut))]
+        let mut spec = parse(path).ok_or_else(unknown)?;
         // The show's Formula, if it builds (else the wordmark, as on the
         // panel).
         #[cfg(feature = "psi")]
@@ -755,16 +699,27 @@ impl<R: Read> SynthSource<R> {
                 b.show = crate::boot::FormulaShow::open(&b.formula).ok();
             }
         }
-        #[cfg(not(feature = "psi"))]
-        let _ = &mut spec;
-        Ok(SynthSource {
-            reader,
+        Ok(Self::of(spec, None))
+    }
+
+    /// The Formula in a compiled file's bytes, with `opts` (`a=0.5&fps=…`):
+    /// what the engine plays for a [`FormulaRef::File`]. The bytes go as
+    /// soon as the program is loaded from them.
+    #[cfg(feature = "psi")]
+    pub fn from_psb(psb: Vec<u8>, opts: &str) -> io::Result<Self> {
+        let name = compiled_name(&psb);
+        let f = crate::fx_psi::PsiFx::from_vec(psb, opts).map_err(crate::fx_psi::io_error)?;
+        Ok(Self::of(Spec::Fx(crate::fx::Fx::Psi(f)), name))
+    }
+
+    fn of(spec: Spec, name: Option<String>) -> Self {
+        SynthSource {
             spec,
             frames: 0,
             table: None,
             elapsed: Duration::ZERO,
-            name: None,
-        })
+            name,
+        }
     }
 
     /// A Formula read from its file: its `name "…"` line (what the engine
@@ -833,10 +788,6 @@ impl<R: Read> SynthSource<R> {
             Spec::Fx(f) => Some(f),
             _ => None,
         }
-    }
-
-    pub fn into_inner(self) -> R {
-        self.reader
     }
 
     pub fn frames_decoded(&self) -> u64 {
@@ -1074,8 +1025,12 @@ mod tests {
     use super::*;
     use crate::player::FrameSource;
 
+    fn drawn(path: &str) -> FrameSource<io::Empty> {
+        FrameSource::drawn(SynthSource::open(path).unwrap())
+    }
+
     fn play(path: &str) -> (Vec<Canvas>, Vec<Duration>) {
-        let mut src = FrameSource::open(open(path).unwrap()).unwrap();
+        let mut src = drawn(path);
         assert_eq!(src.kind(), "synth");
         let mut canvas = Canvas::new();
         canvas.fill(Rgb::new(1, 2, 3));
@@ -1091,15 +1046,15 @@ mod tests {
     #[test]
     fn paths() {
         assert!(is_virtual(POWER_ON) && !is_virtual("/gifs/x.gif"));
-        assert!(open("/gifs/x.gif").is_none());
         let p = card_path("Sonic | 3\n", "Mega Drive");
         assert_eq!(p, "@card:Sonic   3|Mega Drive");
         assert_eq!(title(&p).as_deref(), Some("Sonic   3"));
         assert_eq!(title(POWER_ON).as_deref(), Some("Power on"));
         assert_eq!(title("@nonsense"), None);
         assert!(card_path(&"é".repeat(400), "").len() <= MAX_PATH);
-        // An unknown `@` path opens as a stream but not as a file.
-        assert!(FrameSource::open(open("@nonsense").unwrap()).is_err());
+        for unknown in ["@nonsense", "/gifs/x.gif"] {
+            assert_eq!(SynthSource::open(unknown).err().unwrap().kind(), io::ErrorKind::InvalidData, "{unknown}");
+        }
     }
 
     #[test]
@@ -1162,7 +1117,7 @@ mod tests {
 
     #[test]
     fn power_on_marks_only_what_changes() {
-        let mut src = FrameSource::open(open(POWER_ON).unwrap()).unwrap();
+        let mut src = drawn(POWER_ON);
         let mut canvas = Canvas::new();
         let mut prev = canvas.clone();
         while src.next_frame(&mut canvas).unwrap().is_some() {
@@ -1209,7 +1164,7 @@ mod tests {
         for p in ["@clock", "@clock?style=small&date=1", "@text?msg=Hi&scroll=0"] {
             assert!(is_retired_live(p) && is_virtual(p), "{p}");
             assert_eq!(title(p), None, "{p}");
-            assert!(SynthSource::new(open(p).unwrap()).is_err(), "{p}");
+            assert!(SynthSource::open(p).is_err(), "{p}");
         }
         for p in ["@clockx", "@texts", "@card:Clock|", "@boot", "/gifs/@clock.gif"] {
             assert!(!is_retired_live(p), "{p}");
@@ -1261,7 +1216,7 @@ mod tests {
         let a = crate::fx_psi::path("loop 2.4\nfps 50\ngray(frac(x + t/2.4))", "");
         let b = crate::fx_psi::path("loop 1.6\nfps 100\ngray(frac(y + t/1.6))", "");
         let m = format!("{a}\n{b}\n");
-        let cat = FileCatalog::build(Cursor::new(m.into_bytes()), &Filter::new()).unwrap();
+        let cat = FileCatalog::build(io::Cursor::new(m.into_bytes()), &Filter::new()).unwrap();
         let dwell = DwellPolicy {
             min: Duration::from_secs(3),
             max: Duration::from_secs(30),
@@ -1313,7 +1268,7 @@ mod tests {
         let formula = crate::fx_psi::path("loop 2.4\nfps 100\ngray(frac(x + t/2.4))", "");
         for (path, want) in [(formula, 600)] {
             let cat = FileCatalog::build(
-                Cursor::new(format!("{path}\n").into_bytes()),
+                io::Cursor::new(format!("{path}\n").into_bytes()),
                 &Filter::new(),
             )
             .unwrap();
@@ -1343,14 +1298,12 @@ mod tests {
 
     #[test]
     fn loops_by_rewinding() {
-        use std::io::{Seek, SeekFrom};
-        let mut src = FrameSource::open(open(POWER_ON).unwrap()).unwrap();
+        let mut src = drawn(POWER_ON);
         let mut canvas = Canvas::new();
         while src.next_frame(&mut canvas).unwrap().is_some() {}
-        let mut r = src.into_inner().unwrap();
-        r.seek(SeekFrom::Start(0)).unwrap();
-        let mut again = FrameSource::open(r).unwrap();
-        assert!(again.next_frame(&mut canvas).unwrap().is_some());
+        assert!(src.rewind_virtual());
+        assert!(src.next_frame(&mut canvas).unwrap().is_some());
+        assert!(src.into_inner().is_none(), "nothing read, so no reader to give back");
     }
 
     /// A playlist entry's `&name=` is for the playlist and the Now card: the
@@ -1360,7 +1313,7 @@ mod tests {
     fn a_formula_name_on_the_path_plays_the_same() {
         let src = "loop 1\nhsv(x + t, 1, a)";
         let frames = |p: &str| {
-            let mut s = SynthSource::new(open(p).unwrap()).unwrap();
+            let mut s = SynthSource::open(p).unwrap();
             let mut c = Canvas::new();
             let mut all = Vec::new();
             while s.next_frame(&mut c).unwrap().is_some() {
@@ -1439,10 +1392,6 @@ mod tests {
 
     #[test]
     fn a_path_with_a_control_character_names_nothing() {
-        // (It would pass for a Formula's text: `open_formula_text`.)
-        let mut raw = Vec::new();
-        open("@formula\u{1}\u{1}gray(x)").unwrap().read_to_end(&mut raw).unwrap();
-        assert_eq!(raw, MAGIC);
-        assert!(SynthSource::new(open("@formula\u{1}\u{1}gray(x)").unwrap()).is_err());
+        assert!(SynthSource::open("@formula\u{1}\u{1}gray(x)").is_err());
     }
 }

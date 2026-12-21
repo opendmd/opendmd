@@ -38,7 +38,7 @@ use crate::player::{
     MAX_LOGICAL_PIXELS,
 };
 use gif::DisposalMethod;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::Duration;
 
 /// The decoder's read buffer (as `OdmSource`'s).
@@ -56,6 +56,64 @@ fn try_filled<T: Clone>(x: T, n: usize) -> io::Result<Vec<T>> {
     v.resize(n, x);
     Ok(v)
 }
+
+/// What the decoder needs of `std::io::BufReader`, its buffer taken
+/// fallibly (std's aborts): a GIF opened right after a file refused for
+/// want of memory (the next in the playlist, the one a refused Formula let
+/// go) must not bring the board down for 2 KB.
+struct BufReader<R> {
+    inner: R,
+    buf: Vec<u8>,
+    /// The bytes not yet taken: `buf[at..end]`.
+    at: usize,
+    end: usize,
+}
+
+impl<R: Read> BufReader<R> {
+    fn try_new(inner: R) -> io::Result<Self> {
+        Ok(BufReader {
+            inner,
+            buf: try_filled(0u8, READ_BUF)?,
+            at: 0,
+            end: 0,
+        })
+    }
+
+    #[inline]
+    fn buffer(&self) -> &[u8] {
+        &self.buf[self.at..self.end]
+    }
+
+    #[inline]
+    fn consume(&mut self, n: usize) {
+        self.at = (self.at + n).min(self.end);
+    }
+
+    /// The bytes on hand, read when there are none (none then: the end).
+    #[inline]
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.at == self.end {
+            (self.at, self.end) = (0, 0);
+            self.end = self.inner.read(&mut self.buf)?;
+        }
+        Ok(self.buffer())
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R: Read> Read for BufReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let b = self.fill_buf()?;
+        let n = b.len().min(out.len());
+        out[..n].copy_from_slice(&b[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
 /// GIF's own limit on a code's width.
 pub const MAX_CAP: u8 = 12;
 /// Narrowest useful cap: minimum code size 2 starts at 3 bits.
@@ -781,7 +839,7 @@ impl<R: Read> GifSlim<R> {
     }
 
     fn open(reader: R, cap: Option<u8>) -> io::Result<Self> {
-        let mut reader = BufReader::with_capacity(READ_BUF, reader);
+        let mut reader = BufReader::try_new(reader)?;
         let (width, height, global, hint, repeat) = read_header(&mut reader)?;
         let cap = cap.or(hint.map(|h| h.cap)).unwrap_or(DEFAULT_CAP);
         if !(MIN_CAP..=MAX_CAP).contains(&cap) {

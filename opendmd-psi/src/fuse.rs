@@ -21,6 +21,7 @@
 //! leaves room for the markers; they are not counted as steps
 //! ([`Program::steps`]).
 
+use crate::jitplan::{try_filled, try_push};
 use crate::program::*;
 use alloc::vec::Vec;
 
@@ -236,10 +237,12 @@ fn floored(prog: &Prog, re: usize, k: usize) -> bool {
         .is_some_and(|op| op.code == code::FLOOR)
 }
 
-/// Put a marker before each run the VM may fuse (see the module).
+/// Put a marker before each run the VM may fuse (see the module). False
+/// when the heap had no room for its lists (nothing changed then): the
+/// player loads on a short heap, where a refusal is the answer.
 #[inline(never)]
 #[cfg_attr(target_arch = "xtensa", optimize(size))]
-pub(crate) fn fuse(prog: &mut Prog) {
+pub(crate) fn fuse(prog: &mut Prog) -> bool {
     let (re, pe) = (prog.row_end as usize, prog.len().min(MAX_OPS));
     let mut start = re.max(prog.column_run().end);
     if let Some(k) = prog.still_marker() {
@@ -251,12 +254,17 @@ pub(crate) fn fuse(prog: &mut Prog) {
         .slow_marker()
         .map_or(0..0, |m| m + 1..m + 1 + prog.ops[m].a as usize);
     // Scenes' guarded runs: a fused run inside one or outside all.
-    let guards: Vec<core::ops::Range<usize>> = (re..pe)
-        .filter(|&g| prog.ops[g].code == code::GUARD)
-        .map(|g| g + 1..g + 1 + prog.ops[g].b as usize)
-        .collect();
+    let mut guards: Vec<core::ops::Range<usize>> = Vec::new();
+    for g in (re..pe).filter(|&g| prog.ops[g].code == code::GUARD) {
+        if try_push(&mut guards, g + 1..g + 1 + prog.ops[g].b as usize).is_err() {
+            return false;
+        }
+    }
     let guard_of = |k: usize| guards.iter().position(|r| r.contains(&k));
-    let mut extra = alloc::vec![0usize; guards.len()];
+    // (The markers put in each guard so far, then what each guard counts.)
+    let Ok(mut extra) = try_filled(0usize, guards.len()) else {
+        return false;
+    };
     let mut runs: Vec<(usize, u8, usize)> = Vec::new();
     let mut k = start;
     while k < pe && runs.len() < room {
@@ -282,20 +290,21 @@ pub(crate) fn fuse(prog: &mut Prog) {
                 if let Some(j) = guard_of(k) {
                     extra[j] += 1;
                 }
-                runs.push((k, kind, n));
+                if try_push(&mut runs, (k, kind, n)).is_err() {
+                    return false;
+                }
                 k += n;
             }
             _ => k += 1,
         }
     }
     if runs.is_empty() {
-        return;
+        return true;
     }
     // Each guard counts the markers put among its steps.
-    let adds: Vec<usize> = guards
-        .iter()
-        .map(|r| runs.iter().filter(|&&(at, _, _)| r.contains(&at)).count())
-        .collect();
+    for (n, r) in extra.iter_mut().zip(&guards) {
+        *n = runs.iter().filter(|&&(at, _, _)| r.contains(&at)).count();
+    }
     // Insert the markers, from the end.
     let mut end = pe + runs.len();
     let mut src = pe;
@@ -319,7 +328,7 @@ pub(crate) fn fuse(prog: &mut Prog) {
     let mut j = 0;
     for op in &mut prog.ops[re..pe + runs.len()] {
         if op.code == code::GUARD {
-            let b = op.b as usize + adds.get(j).copied().unwrap_or(0);
+            let b = op.b as usize + extra.get(j).copied().unwrap_or(0);
             op.b = b as u8;
             j += 1;
         }
@@ -332,6 +341,7 @@ pub(crate) fn fuse(prog: &mut Prog) {
             .count();
         prog.ops[m].a += inside as u8;
     }
+    true
 }
 
 /// What a fused run of kind `kind` saves, ns a pixel, against its steps'

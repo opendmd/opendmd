@@ -794,6 +794,27 @@ mod with_psi {
             self.publish();
         }
 
+        /// A Formula being played was refused for want of memory: the
+        /// buffers go for it, back 10 s later as after any refusal
+        /// ([`Cause::Refused`]). False if none were held.
+        #[inline(never)]
+        pub fn give_way(&mut self, display: &mut Canvas) -> bool {
+            let Some(l) = self.active().filter(|l| l.is_held()) else {
+                return false;
+            };
+            let bytes = l.buffer_bytes();
+            let (now, free) = (since_boot(), free_heap());
+            l.release(display);
+            // (The step starts the wait.)
+            let net = Net { refused: true, ..Net::default() };
+            let cause = self.hold.step(now, free, bytes as u32, true, net).unwrap_or(Cause::Refused);
+            self.hold.gave_back(now, cause, free);
+            NOTE.note(&self.hold, now);
+            self.publish();
+            log::info!("formula look: its {bytes} B given back for the Formula being played ({free} B free before, {} B after); back 10 s after the last cause", free_heap());
+            true
+        }
+
         /// Paused (and the glow done fading): the buffers go, the panel
         /// keeps the look's last picture (nothing is pushed while paused);
         /// the next frame takes them again and draws every row.
@@ -913,6 +934,9 @@ mod without {
             false
         }
         pub fn release(&mut self, _: &mut Canvas) {}
+        pub fn give_way(&mut self, _: &mut Canvas) -> bool {
+            false
+        }
         pub fn let_go(&mut self) {}
         pub fn redraw(&mut self) {}
         pub fn yield_heap(

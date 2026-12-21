@@ -364,6 +364,9 @@ pub(crate) fn narrow(prog: &mut Prog) -> bool {
         if op.code != TURN {
             sc[op.d as usize] = value(&op, g(&sc, op.a), g(&sc, op.b), g(&sc, op.c), tabs);
             if k < off_end {
+                if off.try_reserve(1).is_err() {
+                    return false;
+                }
                 off.push(op.d);
             }
         }

@@ -15,8 +15,9 @@
 pub struct Kept {
     /// The engine's ordinal of the start.
     pub ordinal: u64,
-    /// What it plays, to play it again after a rebuild.
-    pub path: String,
+    /// What it plays, to play it again after a rebuild (the engine's own
+    /// string, shared: an inline Formula's path is up to 6 KB).
+    pub path: crate::SharedStr,
 }
 
 /// What happens to the panel.

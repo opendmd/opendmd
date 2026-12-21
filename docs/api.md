@@ -121,6 +121,10 @@ Formula (a clock is one, @formula:big-clock)`), or a retired `@fx:` path: the bu
 Formulas replace them (play one as @formula?psb=…)`); `503` no
 playlist running; `413` body over 8 KB, or an inline formula over 6,144 B
 (send a longer one as `POST /api/play/formula`);
+`503` + `Retry-After: 1` a Formula the panel has no memory for just now
+(`not enough memory for this Formula right now`): what was playing carries
+on, from its start if it had to make way for the try (the playlist goes on
+if it can't come back);
 `501` a Formula (any of the three forms, or `"over"`/`"live"`) on a build
 without Formulas (`/api/status` `features` lacks `"formulas"`):
 `{"error":"Formulas aren’t in this firmware build"}`.
@@ -155,7 +159,8 @@ Reply and errors as `/api/play` (`409` a live edit after the playlist moved
 on, `400` a formula that does not load, `503` no playlist), and `503` +
 `Retry-After: 2` when the heap has no room for the body just now, or
 `Retry-After: 1` when the display has none for the program or its canvas
-(retry then); `501` on a build without Formulas.
+(retry then; what was playing carries on as for `/api/play`, but a sent
+Formula replaced by another one sent is gone, and the playlist goes on); `501` on a build without Formulas.
 
 ```sh
 psi build my.psi -o my.psb

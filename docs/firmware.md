@@ -288,6 +288,29 @@ for 5 s, or takes over 120 s, is abandoned (`408`) and its partial file
 removed.
 Try it with `make api-load HOST=… WORKERS=1`.
 
+### Opening a Formula on a short heap
+
+A card Formula's compiled file (`.psb`, 16 KB at most) is read into one
+block of its size, its program is loaded from that, and the block goes
+before the canvas is asked for. Nothing else holds a copy, then or while it
+plays. An example: a 5,315 B file takes about 27 KB at its peak and 22 KB
+while it plays (measured on a PC, where there is no JIT; not yet on a panel).
+
+Every block that grows with the Formula is asked for so that a "no" is an
+answer, not a restart (`opendmd-core/tests/formula_open_heap.rs` refuses
+each in turn). For a play by hand, on a "no":
+
+1. What is on screen lets go of its memory, and the Formula is tried again.
+2. Refused again, what was on screen is opened anew: the same turn, from
+   its first frame. (Not a Formula the editor sent when the refused one was
+   sent too: its bytes went for the new ones, so the playlist goes on.)
+3. If a look is held, it is given back (next section) and the play is tried
+   once more.
+4. Refused still, the answer is `503`, and a line is logged.
+
+A playlist's Formula that is refused is skipped, like a file that will not
+open; a look is not given back for it.
+
 ### A look makes room for the network
 
 A look (a Formula drawn over every GIF, or a GIF's own Formula over that
@@ -337,7 +360,8 @@ The rules:
   from the card; the free heap under 20 KB on every pass of the main loop
   for half a second; the free heap under 13 KB at any pass (where heavy
   requests are refused). A status read that dips the heap for a moment is
-  ridden out.
+  ridden out. A Formula played by hand that is refused for want of memory
+  counts as a refused request, and takes the look's memory at once.
 - **Back 10 s after the last cause.** While the look is not held, the
   panel still checks for causes on the heap as it would be with the look
   held, so three downloads at once that would take a held look under the

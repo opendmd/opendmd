@@ -1269,7 +1269,7 @@ pub const SENT_GONE: &str = "that Formula is no longer on the panel: show it aga
 /// ignored: the name says what plays).
 fn resolve(rest: &str) -> Result<Query<'static>, psi::Error> {
     let Some(named) = rest.strip_prefix(':') else {
-        return Ok(query(rest.trim_start_matches('?')));
+        return query(rest.trim_start_matches('?'));
     };
     let (name, opts) = named.split_once('?').unwrap_or((named, ""));
     let err = |msg: &str| psi::Error {
@@ -1278,7 +1278,7 @@ fn resolve(rest: &str) -> Result<Query<'static>, psi::Error> {
         msg: msg.to_string(),
     };
     if name == crate::synth::SENT_NAME {
-        let mut q = query(opts);
+        let mut q = query(opts)?;
         q.held = Some(crate::synth::sent().ok_or_else(|| err(SENT_GONE))?);
         return Ok(q);
     }
@@ -1286,35 +1286,49 @@ fn resolve(rest: &str) -> Result<Query<'static>, psi::Error> {
         .then(|| crate::synth::bundled(name))
         .flatten()
         .ok_or_else(|| err(NO_SUCH_FORMULA))?;
-    let mut q = query(opts);
+    let mut q = query(opts)?;
     q.psb = std::borrow::Cow::Borrowed(psb);
     Ok(q)
 }
 
 /// A compiled Formula (read from its file) with `opts`.
-fn with_bytes<'a>(psb: &'a [u8], opts: &str) -> Query<'a> {
-    let mut q = query(opts);
-    q.psb = std::borrow::Cow::Borrowed(psb);
-    q
+fn with_bytes<'a>(psb: impl Into<std::borrow::Cow<'a, [u8]>>, opts: &str) -> Result<Query<'a>, psi::Error> {
+    let mut q = query(opts)?;
+    q.psb = psb.into();
+    Ok(q)
 }
 
-/// A compiled Formula's file (`.psb`), read whole; `InvalidInput` ("too
-/// long for the panel") past [`MAX_FORMULA_FILE`](crate::synth::MAX_FORMULA_FILE).
-pub fn read_psb<R: std::io::Read>(r: R) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let max = crate::synth::MAX_FORMULA_FILE;
-    let mut b = Vec::new();
-    r.take(max as u64 + 1).read_to_end(&mut b)?;
-    if b.len() > max {
+/// A compiled Formula's file (`.psb`), read whole into one block of its
+/// size; `InvalidInput`: "too long for the panel" past
+/// [`MAX_FORMULA_FILE`](crate::synth::MAX_FORMULA_FILE), or
+/// [`psi::NO_MEMORY`] when the heap has no such block ([`is_no_memory`]).
+pub fn read_psb<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, SeekFrom};
+    let len = r.seek(SeekFrom::End(0))?;
+    if len > crate::synth::MAX_FORMULA_FILE as u64 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "this Formula is too long for the panel",
         ));
     }
+    r.seek(SeekFrom::Start(0))?;
+    let mut b = Vec::new();
+    b.try_reserve_exact(len as usize).map_err(|_| io_error(no_memory()))?;
+    r.take(len).read_to_end(&mut b).map_err(open_failed)?;
     Ok(b)
 }
 
-fn query(query: &str) -> Query<'static> {
+/// Why a Formula's file did not open or read: short of memory for its
+/// handle is said as any other want of it ([`is_no_memory`]).
+pub fn open_failed(e: std::io::Error) -> std::io::Error {
+    if e.kind() == std::io::ErrorKind::OutOfMemory {
+        io_error(no_memory())
+    } else {
+        e
+    }
+}
+
+fn query(query: &str) -> Result<Query<'static>, psi::Error> {
     let mut q = Query {
         psb: std::borrow::Cow::Borrowed(&[]),
         held: None,
@@ -1326,7 +1340,10 @@ fn query(query: &str) -> Query<'static> {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         match k {
             "vm" => q.vm_only = true,
-            "psb" => q.psb = std::borrow::Cow::Owned(crate::synth::from_base64(v.as_bytes()).unwrap_or_default()),
+            "psb" => {
+                let psb = crate::synth::try_from_base64(v.as_bytes()).map_err(|_| no_memory())?;
+                q.psb = std::borrow::Cow::Owned(psb.unwrap_or_default());
+            }
             "fps" => {
                 q.delay_ms = match v {
                     "100" => Some(10),
@@ -1348,7 +1365,7 @@ fn query(query: &str) -> Query<'static> {
             _ => {}
         }
     }
-    q
+    Ok(q)
 }
 
 /// What the [`Governor`] can keep in budget at a frame time asked (ms):
@@ -1502,7 +1519,22 @@ pub fn io_error(e: psi::Error) -> std::io::Error {
 /// [`io_error`] makes it): it may open once the memory something else holds
 /// is let go (the Formula on screen, `Engine::retune`).
 pub fn is_no_memory(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::InvalidInput && e.to_string() == psi::NO_MEMORY
+    says(e, psi::NO_MEMORY)
+}
+
+/// Whether `e` is [`io_error`]'s of the sentence `what`, asked without a
+/// copy of it: the heap is short when this is.
+pub(crate) fn says(e: &std::io::Error, what: &str) -> bool {
+    use std::fmt::Write;
+    struct Rest<'a>(&'a str);
+    impl Write for Rest<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 = self.0.strip_prefix(s).ok_or(std::fmt::Error)?;
+            Ok(())
+        }
+    }
+    let mut rest = Rest(what);
+    e.kind() == std::io::ErrorKind::InvalidInput && write!(rest, "{e}").is_ok() && rest.0.is_empty()
 }
 
 /// A zeroed `Box<T>`, or `None` when the heap has no block for it.
@@ -1554,31 +1586,39 @@ impl PsiFx {
     /// The effect for what follows `@formula` on a path (`?src=…`, the
     /// query alone, or `:<name>?…` for a bundled one), or why not.
     pub fn from_query(q: &str) -> Result<PsiBox, psi::Error> {
-        Self::open(&resolve(q)?)
+        Self::open(resolve(q)?)
     }
 
     /// The effect for a compiled Formula (read from its file) with `opts`.
     pub fn from_bytes(psb: &[u8], opts: &str) -> Result<PsiBox, psi::Error> {
-        Self::open(&with_bytes(psb, opts))
+        Self::open(with_bytes(psb, opts)?)
     }
 
-    fn open(q: &Query) -> Result<PsiBox, psi::Error> {
+    /// [`from_bytes`](Self::from_bytes) of bytes that are done with once the
+    /// program is loaded: they go before its canvas is asked for.
+    pub fn from_vec(psb: Vec<u8>, opts: &str) -> Result<PsiBox, psi::Error> {
+        Self::open(with_bytes(psb, opts)?)
+    }
+
+    fn open(q: Query) -> Result<PsiBox, psi::Error> {
         // (The box first, as before the store was sized per Formula: on a
         // short heap it is the one refused, before the load's own working
         // memory is asked for.)
         let mut fx = PsiBox::try_new().ok_or_else(no_memory)?;
-        let (prog, est, delay) = compile(q)?;
+        let (prog, est, delay) = compile(&q)?;
         clock_check(&prog)?;
         fx.vm_only = q.vm_only;
         #[cfg(all(feature = "psi-jit", target_arch = "xtensa", target_os = "espidf"))]
         {
             fx.jit_key = jit_key(q.bytes());
         }
+        let sliders = q.sliders;
+        drop(q);
         fx.prog = prog;
         fx.ink = canvas_for(&fx.prog, &mut None)?;
         fx.clock = reads_clock(&fx.prog);
         fx.delay_ms = delay;
-        let s = fx.prog.meta().values(q.sliders);
+        let s = fx.prog.meta().values(sliders);
         fx.set_sliders(s);
         fx.inputs.seed = next_seed();
         fx.gov = Governor::new(start_estimate(&fx.prog, est), fx.ms());
@@ -2786,7 +2826,7 @@ impl FormulaLook {
     /// The look for a compiled Formula (read from its `.psb` file) with
     /// `opts`.
     pub fn from_bytes(psb: &[u8], opts: &str) -> Result<FormulaLook, psi::Error> {
-        Self::open(&with_bytes(psb, opts))
+        Self::open(&with_bytes(psb, opts)?)
     }
 
     fn open(q: &Query) -> Result<FormulaLook, psi::Error> {
@@ -7022,7 +7062,6 @@ mod tests {
         for (name, src) in psi::sketches::ALL {
             let mut fx = Fx::parse(&path(src)).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(fx.name(), "psi");
-            assert_eq!(fx.title(), "Formula");
             let prog = psi::compile(src).unwrap();
             assert_eq!(fx.loop_frames(), prog.loop_ms() / 20);
             let mut c = Canvas::new();
@@ -7203,7 +7242,7 @@ mod tests {
         // The compiled Formula comes back as it went.
         let src = "k = ' ' + '+' + '%' + '#' + '&' + '?' + ';' + '=' -- c\ngray(glyph(k, px % 5, 31 - py))";
         let q = query(path(src).strip_prefix("@formula?").unwrap());
-        assert_eq!(&*q.psb, &psi::build(src).unwrap()[..]);
+        assert_eq!(&*q.unwrap().psb, &psi::build(src).unwrap()[..]);
     }
 
     #[test]
@@ -7310,7 +7349,7 @@ mod tests {
     fn governed(f: &str, opts: &str) {
         set_clock(Some(fake_clock));
         let p = super::path(f, opts);
-        let mut src = crate::synth::SynthSource::new(crate::synth::open(&p).unwrap()).unwrap();
+        let mut src = crate::synth::SynthSource::open(&p).unwrap();
         let prog = psi::compile(f).unwrap();
         assert!(prog.esp32_us() < 5_000);
         let mut s = psi::Scratch::<128>::new();
@@ -7343,7 +7382,7 @@ mod tests {
         use std::io::ErrorKind;
         let a = super::path("rgb(a, x, t / 4)", "a=0.25");
         let b = super::path("rgb(b, y, t / 4)", "b=1");
-        let mut src = crate::synth::SynthSource::new(crate::synth::open(&a).unwrap()).unwrap();
+        let mut src = crate::synth::SynthSource::open(&a).unwrap();
         let mut c = Canvas::new();
         for _ in 0..10 {
             src.next_frame(&mut c).unwrap();
@@ -7375,7 +7414,7 @@ mod tests {
         assert!(src.retune("@power-on", Retune::Edit).is_none());
         assert!(src.retune("@formulas", Retune::Edit).is_none());
         let mut clock =
-            crate::synth::SynthSource::new(crate::synth::open("@power-on").unwrap()).unwrap();
+            crate::synth::SynthSource::open("@power-on").unwrap();
         assert!(
             clock.retune(&b, Retune::Edit).is_none(),
             "a formula only replaces a formula"
@@ -7428,7 +7467,7 @@ mod tests {
         arm_beam(true);
         for (lp, src) in [(4_850u32, "loop 4.85\ngray(frac(x + t/4.85))"), (4_000, "loop 4\ngray(frac(x + t/4))")] {
             let p = path(src);
-            let mut s = crate::synth::SynthSource::new(crate::synth::open(&p).unwrap()).unwrap();
+            let mut s = crate::synth::SynthSource::open(&p).unwrap();
             let mut c = Canvas::new();
             let (mut ts, mut wraps, mut clock_us) = (Vec::new(), 0, 0u64);
             while wraps < 2 {
@@ -7494,7 +7533,7 @@ mod tests {
         }
         assert_eq!(LOOK_MAX_EST_US, psi::LOOK_MAX_US);
         let open =
-            |p: &str| crate::synth::SynthSource::new(crate::synth::open(p).unwrap()).map(|_| ());
+            |p: &str| crate::synth::SynthSource::open(p).map(|_| ());
         // ~11 ms a frame with the JIT, ~52 without.
         let jit_side = waves(48);
         // ~1 ms with the still cache and the JIT, ~64 without either.
@@ -7531,7 +7570,7 @@ mod tests {
     fn opening_reports_why_and_holds_the_limits() {
         use std::io::ErrorKind;
         let open =
-            |p: &str| crate::synth::SynthSource::new(crate::synth::open(p).unwrap()).map(|_| ());
+            |p: &str| crate::synth::SynthSource::open(p).map(|_| ());
         let e = open(&super::path("gray(tme)", "")).unwrap_err();
         assert_eq!(
             (e.kind(), e.to_string().as_str()),
@@ -7612,7 +7651,7 @@ mod tests {
             crate::synth::title("@formula?src=gray(nope)").as_deref(),
             Some("Formula")
         );
-        let mut src = crate::synth::SynthSource::new(crate::synth::open(&p).unwrap()).unwrap();
+        let mut src = crate::synth::SynthSource::open(&p).unwrap();
         let mut c = Canvas::new();
         let mut frames = 0;
         while src.next_frame(&mut c).unwrap().is_some() {
@@ -7971,7 +8010,7 @@ mod tests {
         let mut look = FormulaLook::from_path(&super::path(F, "")).unwrap();
         assert!(look.take());
         let mut src =
-            crate::synth::SynthSource::new(crate::synth::open(&super::path(STARS, "")).unwrap())
+            crate::synth::SynthSource::open(&super::path(STARS, ""))
                 .unwrap();
         let mut c = Canvas::new();
         let mut t = Duration::ZERO;

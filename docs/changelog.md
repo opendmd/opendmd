@@ -20,6 +20,19 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
+## 1.2.1 · 2026-12-21
+
+Playing a big Formula no longer restarts the panel when it is short of
+memory.
+
+- Playing a big Formula from the card while another Formula or a look was
+  on could restart the panel. Now it plays, or the web app says the panel
+  is short of memory just now and what was playing carries on.
+- Formulas take less memory to start and while they play, so more of them
+  fit beside a look.
+- If a look is in the way of the Formula you play, the look steps aside
+  and comes back on its own once there is room again.
+
 ## 1.2.0 · 2026-12-15
 
 A GIF can have a Formula of its own, in step with its frames, and looks

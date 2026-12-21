@@ -1570,15 +1570,15 @@ impl Prog {
             .fold(0, |m, o| m | 1 << ((o.c >> 4) & 15));
         // Scenes (`code::GUARD`): each one's steps apart, then the two
         // costliest counted ("the panel budgets for two scenes at once").
-        let guards = self.guard_runs();
+        // (Walked beside the steps, not listed: this runs as a Formula
+        // loads, on whatever heap there is.)
+        let mut guards = self.guard_runs().filter(|g| g.0.start > self.row_end as usize).peekable();
         let mut scene = [(0u32, 0u32, 0u32, 0u32); 16];
         let mut k = self.row_end as usize;
         while k < self.len() {
             let op = &self.ops[k];
-            let s = guards
-                .iter()
-                .find(|g| g.0.contains(&k) && g.0.start > self.row_end as usize)
-                .map_or(0, |g| g.1 as usize);
+            while guards.next_if(|g| g.0.end <= k).is_some() {}
+            let s = guards.peek().filter(|g| g.0.contains(&k)).map_or(0, |g| g.1 as usize);
             let before = (px, kp, saved);
             if skip.contains(&k) {
             } else if slow.contains(&k) {
@@ -1630,10 +1630,10 @@ impl Prog {
         // (With the JIT, the row stage is the kernel's: its row steps as
         // before, 10 µs a frame each, the road's P0b-4 rows' fit.)
         let mut row_n = (re.saturating_sub(de)) as u32;
-        for (r, sn) in &guards {
+        for (r, sn) in self.guard_runs() {
             if r.start <= self.row_end as usize {
                 let n = row_sum(r.clone());
-                scene[*sn as usize % 16].3 += if jit { r.len() as u32 * 10_000 / H as u32 } else { n };
+                scene[sn as usize % 16].3 += if jit { r.len() as u32 * 10_000 / H as u32 } else { n };
                 row -= n;
                 row_n -= r.len() as u32;
             }
@@ -1943,16 +1943,15 @@ impl Prog {
     }
 
     /// Each scene's guarded runs (`code::GUARD`, in the row and the pixel
-    /// sections): the steps it skips, and the scene's number.
-    pub(crate) fn guard_runs(&self) -> alloc::vec::Vec<(core::ops::Range<usize>, u8)> {
+    /// sections), in order: the steps it skips, and the scene's number.
+    pub(crate) fn guard_runs(&self) -> impl Iterator<Item = (core::ops::Range<usize>, u8)> + '_ {
         let (de, pe) = (self.draw_end as usize, self.len().min(MAX_OPS));
         (de.min(pe)..pe)
             .filter(|&g| self.ops[g].code == code::GUARD)
-            .map(|g| {
+            .map(move |g| {
                 let op = &self.ops[g];
                 (g + 1..(g + 1 + op.b as usize).min(pe), op.c >> 4)
             })
-            .collect()
     }
 
     /// The tweens (`code::TWEEN`): the frame section's last steps, run
@@ -2692,22 +2691,20 @@ impl Prog {
     /// the player after a portable program is loaded ([`crate::psb`]): the
     /// narrowed steps (`narrow`), the fused runs (`fuse`), and the draw
     /// loops that run as lanes, decided once.
+    ///
+    /// False when the heap had no room for the working memory (the
+    /// narrowing's 4 KB, the fusing's lists): the player lets the program
+    /// go, the compiler keeps it with the steps it has (the same picture).
     #[inline(never)]
-    /// False when the heap had no room for the narrowing's working memory
-    /// (4 KB: nothing changed then).
     pub(crate) fn finish(&mut self, narrow: bool, fuse: bool) -> bool {
-        if narrow {
-            if !crate::range::narrow(self) {
-                return false;
-            }
-            if fuse {
-                crate::fuse::fuse(self);
-            }
+        if narrow && !crate::range::narrow(self) {
+            return false;
         }
+        let fused = !(narrow && fuse) || crate::fuse::fuse(self);
         self.mark_lane_loops();
         let one = self.paints_alone();
         self.uses = (self.uses & !PAINT_ONE) | if one { PAINT_ONE } else { 0 };
-        true
+        fused
     }
 
     /// Mark each draw loop that may run as lanes (its FOR's `c`,

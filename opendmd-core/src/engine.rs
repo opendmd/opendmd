@@ -188,6 +188,55 @@ pub trait Source {
 /// What the engine plays: a decoder over whatever the source opened.
 type Stream = FrameSource<Box<dyn ReadSeek>>;
 
+/// What a path opened as ([`Engine::open_reader`]), before its decoder is
+/// built ([`stream`](Self::stream)): a decoder on screen goes in between.
+enum Opened<'a> {
+    /// The source's file.
+    File(Box<dyn ReadSeek>),
+    /// A virtual file: its path is all there is of it.
+    Virtual(&'a str),
+    /// A card Formula's compiled file, read and closed, and its options.
+    #[cfg(feature = "psi")]
+    Formula(Vec<u8>, &'a str),
+}
+
+impl Opened<'_> {
+    fn stream(self) -> io::Result<Stream> {
+        Ok(Stream::drawn(match self {
+            Opened::File(reader) => return Stream::open(reader),
+            Opened::Virtual(path) => synth::SynthSource::open(path)?,
+            #[cfg(feature = "psi")]
+            Opened::Formula(psb, opts) => synth::SynthSource::from_psb(psb, opts)?,
+        }))
+    }
+}
+
+/// Whether an open failed only for want of memory for a Formula: its file's
+/// bytes, its program, its working memory or its canvas.
+fn short_of_memory(e: &io::Error) -> bool {
+    #[cfg(feature = "psi")]
+    return crate::fx_psi::is_no_memory(e) || crate::fx_psi::says(e, crate::fx_psi::NO_CANVAS);
+    #[cfg(not(feature = "psi"))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// `path` copied, or the error of a Formula with no memory: an inline
+/// Formula's path is up to 6 KB.
+fn copied(path: &str) -> io::Result<String> {
+    let mut s = String::new();
+    s.try_reserve_exact(path.len()).map_err(|_| {
+        #[cfg(feature = "psi")]
+        return crate::fx_psi::open_failed(io::ErrorKind::OutOfMemory.into());
+        #[cfg(not(feature = "psi"))]
+        io::Error::from(io::ErrorKind::OutOfMemory)
+    })?;
+    s.push_str(path);
+    Ok(s)
+}
+
 /// A GIF gifslim could not play went to the `gif` crate: say so once (a
 /// loop reopens it with the crate directly, see `restart_current`).
 fn note_fallback(playing: &mut Playing) {
@@ -322,12 +371,14 @@ impl Default for DwellPolicy {
     }
 }
 
-/// A string shared by count (`Arc<str>`): what [`NowPlaying`] carries, so
-/// the outcome of every frame clones no string on the heap (the display
-/// loop takes no heap lock a frame: CPU0 allocating would hold it). Reads
-/// as a `str`, compares with `str`, `&str` and `String`.
+/// A string shared by count: what [`NowPlaying`] carries, so the outcome of
+/// every frame clones no string on the heap (the display loop takes no heap
+/// lock a frame: CPU0 allocating would hold it). Reads as a `str`, compares
+/// with `str`, `&str` and `String`. An `Arc<String>`, not an `Arc<str>`: a
+/// `String` becomes one without its characters copied (an inline Formula's
+/// path is up to 6 KB, and an `Arc<str>` can't be asked for fallibly).
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
-pub struct SharedStr(std::sync::Arc<str>);
+pub struct SharedStr(std::sync::Arc<String>);
 
 impl SharedStr {
     pub fn as_str(&self) -> &str {
@@ -356,37 +407,37 @@ impl std::borrow::Borrow<str> for SharedStr {
 
 impl From<String> for SharedStr {
     fn from(s: String) -> Self {
-        SharedStr(s.into())
+        SharedStr(std::sync::Arc::new(s))
     }
 }
 
 impl From<&str> for SharedStr {
     fn from(s: &str) -> Self {
-        SharedStr(s.into())
+        SharedStr(std::sync::Arc::new(s.to_string()))
     }
 }
 
 impl From<SharedStr> for String {
     fn from(s: SharedStr) -> String {
-        s.0.to_string()
+        std::sync::Arc::unwrap_or_clone(s.0)
     }
 }
 
 impl PartialEq<str> for SharedStr {
     fn eq(&self, o: &str) -> bool {
-        &*self.0 == o
+        self.as_str() == o
     }
 }
 
 impl PartialEq<&str> for SharedStr {
     fn eq(&self, o: &&str) -> bool {
-        &*self.0 == *o
+        self.as_str() == *o
     }
 }
 
 impl PartialEq<String> for SharedStr {
     fn eq(&self, o: &String) -> bool {
-        &*self.0 == o.as_str()
+        *self.0 == *o
     }
 }
 
@@ -1056,19 +1107,18 @@ impl Engine {
         self.current.as_ref().is_some_and(|p| p.done)
     }
 
-    /// Open `path` for playing: a virtual file ([`synth`]) in memory, else
-    /// through the source.
+    /// Open `path` for playing: a virtual file ([`synth`]), else through
+    /// the source.
     fn open_stream(&self, path: &str) -> io::Result<Stream> {
-        self.open_reader(path).and_then(Stream::open)
+        self.open_reader(path).and_then(Opened::stream)
     }
 
-    /// What `path` reads as: a virtual file in memory, a Formula's `.psi`
-    /// path played from the compiled `.psb` beside it (read through the
-    /// source, then closed: [`crate::fx_psi::read_psb`]) as a virtual file,
-    /// else the source's file.
-    fn open_reader(&self, path: &str) -> io::Result<Box<dyn ReadSeek>> {
-        if let Some(bytes) = synth::open(path) {
-            return Ok(Box::new(bytes));
+    /// What `path` is: a virtual file, a Formula's `.psi` path played from
+    /// the compiled `.psb` beside it (read through the source, then closed:
+    /// [`crate::fx_psi::read_psb`]), else the source's file.
+    fn open_reader<'a>(&self, path: &'a str) -> io::Result<Opened<'a>> {
+        if synth::is_virtual(path) {
+            return Ok(Opened::Virtual(path));
         }
         if let Some((file, opts)) = synth::formula_file(path) {
             #[cfg(feature = "psi")]
@@ -1077,11 +1127,10 @@ impl Engine {
                     if e.kind() == io::ErrorKind::NotFound {
                         io::Error::new(io::ErrorKind::NotFound, crate::fx_psi::NOT_PREPARED)
                     } else {
-                        e
+                        crate::fx_psi::open_failed(e)
                     }
                 })?;
-                let psb = crate::fx_psi::read_psb(f)?;
-                return Ok(Box::new(synth::open_formula_bytes(opts, &psb)));
+                return Ok(Opened::Formula(crate::fx_psi::read_psb(f)?, opts));
             }
             #[cfg(not(feature = "psi"))]
             {
@@ -1092,7 +1141,33 @@ impl Engine {
                 ));
             }
         }
-        self.source.open(path)
+        self.source.open(path).map(Opened::File)
+    }
+
+    /// What was on screen again, let go for a play that then had no memory:
+    /// opened anew, the start it was (its ordinal, its dwell so far, whether
+    /// it was kept), from its first frame. Not the Formula the editor sent
+    /// when the play that failed was another one sent: its bytes went as
+    /// those came ([`synth::set_sent`]). One that will not open leaves the
+    /// screen to the playlist at the next tick.
+    fn put_back(&mut self, was: Option<Playing>, failed: &str, at: Duration) {
+        let Some(mut p) = was else { return };
+        if synth::is_sent(&p.path) && synth::is_sent(failed) {
+            return;
+        }
+        match self.open_stream(&p.path) {
+            Ok(gif) => {
+                log::info!("no memory for the new one: what was playing starts over");
+                p.gif = gif;
+                p.loop_len = Duration::ZERO;
+                p.loop_steady = false;
+                p.loop_pos = p.frame_at + p.frame_delay;
+                p.loop_at = at;
+                p.linger = false;
+                self.current = Some(p);
+            }
+            Err(e) => log::warn!("no memory for the new one, and what was playing does not open again: {e}"),
+        }
     }
 
     /// How new files come in (default [`Transition::DEFAULT`], Dissolve over
@@ -1303,7 +1378,10 @@ impl Engine {
     ///
     /// Errors: the open failed (the current GIF is untouched), or the file
     /// opened but is not a GIF (the current GIF is gone
-    /// and the scheduler picks the next entry at the next tick).
+    /// and the scheduler picks the next entry at the next tick). A Formula
+    /// short of memory ([`fx_psi::is_no_memory`](crate::fx_psi::is_no_memory))
+    /// is tried once more without what is on screen, which starts over if
+    /// that fails too ([`put_back`](Self::put_back)).
     pub fn play_now(&mut self, path: &str, now: Duration) -> io::Result<()> {
         self.play_now_with(path, now, None)
     }
@@ -1324,23 +1402,44 @@ impl Engine {
         now: Duration,
         ov: Option<Override>,
     ) -> io::Result<()> {
-        let reader = self.open_reader(path)?;
-        self.current = None;
+        // (An inline Formula's path is long: copied before anything goes.)
+        let named = copied(path)?;
+        let opened = match self.open_reader(path) {
+            // No room for a Formula's file beside what is on screen: read
+            // below, once that has let go.
+            Err(e) if short_of_memory(&e) && self.current.is_some() => None,
+            r => Some(r?),
+        };
+        let unread = opened.is_none();
+        let mut was = self.current.take();
+        if let Some(p) = &mut was {
+            p.gif.let_go();
+        }
         self.skip_requested = false;
         // The pick is still what comes after this file; a copy held for it
         // is let go, as this file's decoder may be an original's.
         self.ahead.release_file();
         self.ahead.blocked = false;
         self.started_ahead = false;
-        let gif = Stream::open(reader).inspect_err(|e| formula_refused(path, e))?;
-        self.started_count += 1;
         // A paused engine has not run its clock; `resume` shifts these by the
         // pause, so start them at the pause instant rather than `now`.
         let at = self.paused_since.unwrap_or(now);
+        let gif = match opened.map_or_else(|| self.open_reader(path), Ok).and_then(Opened::stream) {
+            Ok(gif) => gif,
+            Err(e) => {
+                formula_refused(path, &e);
+                if unread || short_of_memory(&e) {
+                    self.put_back(was, path, at);
+                }
+                return Err(e);
+            }
+        };
+        drop(was);
+        self.started_count += 1;
         let title = synth::title(path).unwrap_or_else(|| Entry::from_path(path).title);
         let mut playing = Playing::new(
             OFF_PLAYLIST,
-            path.to_string(),
+            named,
             title,
             self.started_count,
             gif,
@@ -1374,9 +1473,9 @@ impl Engine {
     /// share the heap with (Time gate on screen, Endless road sent). It is
     /// let go and `path` is played from nothing instead, once
     /// ([`play_now_with`](Self::play_now_with) with `ov`: a new start, its
-    /// clock from zero). Refused again: nothing is on screen and the
-    /// playlist goes on at the next tick, as after any failed play, and the
-    /// error is returned.
+    /// clock from zero). Refused again: the error is returned, and the
+    /// formula let go starts over, or the playlist goes on at the next tick
+    /// when it can't ([`put_back`](Self::put_back)).
     #[cfg(feature = "psi")]
     pub fn retune(
         &mut self,
@@ -1386,13 +1485,24 @@ impl Engine {
         how: crate::fx_psi::Retune,
     ) -> Option<io::Result<()>> {
         let at = self.paused_since.unwrap_or(now);
+        // (Not a formula: played as usual, with a copy of its own there.)
+        if !synth::is_formula(path) {
+            return None;
+        }
         let p = self.current.as_mut()?;
         if how == crate::fx_psi::Retune::Edit && self.sent != Some(p.ordinal) {
             return None;
         }
-        let r = p.gif.synth_mut()?.retune(path, how)?;
+        let s = p.gif.synth_mut()?;
+        // (Its path, up to 6 KB inline, copied before anything changes.)
+        let named = match copied(path) {
+            Ok(n) => n,
+            Err(e) => return Some(Err(e)),
+        };
+        let r = s.retune(path, how)?;
         if let Err(e) = &r {
             if crate::fx_psi::is_no_memory(e) {
+                drop(named);
                 log::info!("formula: no room to compile beside the one on screen: letting it go, then again");
                 let r = self.play_now_with(path, now, ov);
                 if r.is_ok() {
@@ -1406,7 +1516,7 @@ impl Engine {
             // The new formula's own name (`&name=`), as `play_now` would
             // report it: `now_playing.title` follows what is on the panel.
             p.title = synth::title(path).unwrap_or_else(|| Entry::from_path(path).title).into();
-            p.path = path.into();
+            p.path = named.into();
             p.started_at = at;
             p.loops = 0;
             p.loop_len = Duration::ZERO;
@@ -2782,7 +2892,8 @@ mod tests {
     /// beside the one on screen (Time gate, then Endless road: refused
     /// until a GIF or a light formula had played): the one on screen is let
     /// go and the new one played from nothing, with the keep asked; refused
-    /// again, nothing is on screen and the playlist goes on.
+    /// again, the one let go starts over, still kept, and with no memory
+    /// for that either the playlist goes on.
     #[cfg(feature = "psi")]
     #[test]
     fn a_formula_short_of_memory_beside_another_lets_it_go_and_tries_again() {
@@ -2837,7 +2948,23 @@ mod tests {
             "the road's picture (red from y), not the gate's: {px:?}"
         );
 
-        // Refused before and after: the error, nothing on screen, then the playlist.
+        // Refused before and after: the error, and the road over again.
+        let on = e.now_playing().unwrap().ordinal;
+        crate::fx_psi::refuse_loads(2);
+        let err = e
+            .retune(&gate, Duration::from_millis(t), keep, crate::fx_psi::Retune::Play)
+            .unwrap()
+            .unwrap_err();
+        assert!(crate::fx_psi::is_no_memory(&err), "{err}");
+        let start = t;
+        while t < start + 30_000 {
+            t += 50;
+            e.tick(Duration::from_millis(t), &mut c).unwrap();
+            let np = e.now_playing().unwrap();
+            assert_eq!((np.path.as_str(), np.ordinal), (road.as_str(), on), "the same start, kept ({t})");
+        }
+
+        // No memory for the road either: nothing on screen, then the playlist.
         crate::fx_psi::refuse_loads(u32::MAX);
         let err = e
             .retune(&gate, Duration::from_millis(t), keep, crate::fx_psi::Retune::Play)
@@ -2861,6 +2988,50 @@ mod tests {
             .unwrap_err();
         assert!(!crate::fx_psi::is_no_memory(&err));
         assert_eq!(e.now_playing().unwrap().ordinal, on);
+    }
+
+    /// A GIF of the playlist let go for a Formula refused, once while
+    /// paused and once playing: back at the same start, paused still, for
+    /// what was left of its turn and no more.
+    #[cfg(feature = "psi")]
+    #[test]
+    fn what_a_refused_formula_let_go_keeps_its_turn() {
+        let (a, b) = ("/gifs/Consoles/NES_A_01.gif", "/gifs/Consoles/NES_B_01.gif");
+        let mut e = engine_with(
+            &[(a, one_pixel_gif(255, 0, 0)), (b, one_pixel_gif(0, 255, 0))],
+            &format!("{a}\n{b}"),
+            DwellPolicy {
+                min: Duration::from_secs(10),
+                max: Duration::from_secs(10),
+                min_loops: 0,
+            },
+        );
+        let ms = Duration::from_millis;
+        let mut c = Canvas::new();
+        e.tick(Duration::ZERO, &mut c).unwrap();
+        let (first, on) = e.now_playing().map(|p| (p.path, p.ordinal)).unwrap();
+        let formula = crate::fx_psi::path("rgb(x, y, 0)", "");
+        e.pause(ms(4_000));
+        crate::fx_psi::refuse_loads(1);
+        assert!(crate::fx_psi::is_no_memory(&e.play_now(&formula, ms(5_000)).unwrap_err()));
+        assert!(e.is_paused());
+        assert_eq!(e.now_playing().unwrap().ordinal, on);
+        e.resume(ms(6_000));
+        // (2 s paused: its turn ends at 12 s.)
+        let mut left = None;
+        for t in (6_000..20_000).step_by(20) {
+            if t == 8_000 {
+                crate::fx_psi::refuse_loads(1);
+                e.play_now(&formula, ms(t)).unwrap_err();
+            }
+            e.tick(ms(t), &mut c).unwrap();
+            if e.now_playing().is_some_and(|p| p.path != first) {
+                left = Some(t);
+                break;
+            }
+        }
+        let left = left.expect("its turn ends");
+        assert!((11_900..=12_500).contains(&left), "{left} ms");
     }
 
     #[test]

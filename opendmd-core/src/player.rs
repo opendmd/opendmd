@@ -530,9 +530,8 @@ impl Iterator for InterlaceRows {
 /// A playable file, chosen by its first four bytes: `GIF8` is a GIF, played
 /// by [`GifSlim`](crate::gifslim::GifSlim) — at the cap its `OPENDMD1LZW`
 /// hint names (a prepared copy: 9, ~16 KB of heap with the canvas), else
-/// at 12 (~27 KB) — and `SYNV` a virtual file drawn by
-/// [`SynthSource`](crate::synth::SynthSource) (only ever produced in memory
-/// by [`crate::synth::open`]).
+/// at 12 (~27 KB). A virtual file has no bytes: [`drawn`](Self::drawn) by
+/// [`SynthSource`](crate::synth::SynthSource).
 ///
 /// **The fallback.** A GIF gifslim does not decode — interlaced frames,
 /// `Previous` disposal (`Unsupported`), or a code wider than the cap
@@ -563,8 +562,9 @@ enum Dec<R: Read> {
     Gif(GifSource<R>),
     /// A virtual file ([`crate::synth`]): a title card or the power-on
     /// effect, drawn rather than decoded.
-    Synth(crate::synth::SynthSource<R>),
-    /// A fallback that failed half-way: the reader is gone.
+    Synth(crate::synth::SynthSource),
+    /// Let go ([`FrameSource::let_go`]), or a fallback that failed
+    /// half-way: the reader is gone.
     Gone,
 }
 
@@ -596,7 +596,6 @@ impl<R: Read + io::Seek> FrameSource<R> {
         let dec = match &magic {
             b"GIF8" if full => Dec::Gif(GifSource::new(stream)?),
             b"GIF8" => Dec::Slim(crate::gifslim::GifSlim::new(stream)?),
-            m if *m == crate::synth::MAGIC => Dec::Synth(crate::synth::SynthSource::new(stream)?),
             _ => {
                 return Err(invalid(format!(
                     "not a GIF file (starts with {magic:02x?})"
@@ -609,25 +608,40 @@ impl<R: Read + io::Seek> FrameSource<R> {
         })
     }
 
+    /// A virtual file as one of these.
+    pub fn drawn(file: crate::synth::SynthSource) -> Self {
+        FrameSource {
+            dec: Dec::Synth(file),
+            fallback: None,
+        }
+    }
+
+    /// Drop the decoder, its buffers and the reader, for the heap they hold:
+    /// nothing plays from this until it is opened again (`kind()` is
+    /// `"gone"`).
+    pub fn let_go(&mut self) {
+        self.dec = Dec::Gone;
+    }
+
     /// Give the underlying reader back, dropping the decoder (and with it the
     /// LZW state and buffers) first. Whatever the decoders had buffered is
     /// discarded, so the reader's position is somewhere past the last byte
     /// decoded: seek it before reusing it. This is how the engine loops a
-    /// file without opening it again. `None` only after a fallback that
-    /// failed (the reader went with it).
+    /// file without opening it again. `None` after a fallback that failed
+    /// (the reader went with it), and for a virtual file, which has none
+    /// (it loops in place: [`rewind_virtual`](Self::rewind_virtual)).
     pub fn into_inner(self) -> Option<R> {
         Some(match self.dec {
             Dec::Slim(s) => s.into_inner(),
             Dec::Gif(s) => s.into_inner(),
-            Dec::Synth(s) => s.into_inner(),
-            Dec::Gone => return None,
+            Dec::Synth(_) | Dec::Gone => return None,
         })
     }
 
     /// The virtual file being drawn, if this is one (a live edit of a
     /// formula on screen).
     #[cfg(feature = "psi")]
-    pub fn synth_mut(&mut self) -> Option<&mut crate::synth::SynthSource<R>> {
+    pub fn synth_mut(&mut self) -> Option<&mut crate::synth::SynthSource> {
         match &mut self.dec {
             Dec::Synth(s) => Some(s),
             _ => None,

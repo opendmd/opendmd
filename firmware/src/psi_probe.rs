@@ -1705,14 +1705,13 @@ fn store_short_heap(canvas: &mut Canvas) {
 const CARD_FORMULA: &str = "/formulas/ci-test.psi";
 
 /// Formulas by reference, opened as the engine opens them (`Engine::open_reader`):
-/// a bundled one by name through its virtual stream, and the card's `.psi`
-/// file read through the card (compacted as it is read) into one, each
-/// drawn for a few frames. `make emu-probe` requires the summary line.
+/// a bundled one by name, and the card's `.psi` file (built here from its
+/// source) from its compiled bytes, each drawn for a few frames. `make emu-probe` requires the summary line.
 #[inline(never)]
 fn refs(root: &str, canvas: &mut Canvas) {
     use opendmd_core::FrameSource;
-    let draw = |r: std::io::Result<std::io::Cursor<Vec<u8>>>, canvas: &mut Canvas| -> String {
-        let mut src = match r.and_then(FrameSource::open) {
+    let draw = |r: std::io::Result<opendmd_core::synth::SynthSource>, canvas: &mut Canvas| -> String {
+        let mut src = match r.map(FrameSource::<std::io::Empty>::drawn) {
             Ok(s) => s,
             Err(e) => return format!("did not open: {e}"),
         };
@@ -1728,8 +1727,7 @@ fn refs(root: &str, canvas: &mut Canvas) {
     };
     let h0 = heap();
     let named = draw(
-        opendmd_core::synth::open("@formula:endless-road?a=0.5")
-            .ok_or_else(|| std::io::Error::other("not virtual")),
+        opendmd_core::synth::SynthSource::open("@formula:endless-road?a=0.5"),
         canvas,
     );
     say!(info, "psi-probe: @formula:endless-road: {named} (heap {h0} B free at open)");
@@ -1745,7 +1743,7 @@ fn refs(root: &str, canvas: &mut Canvas) {
             .join()
             .map_err(|_| std::io::Error::other("the build panicked"))?
             .map_err(std::io::Error::other)?;
-        Ok(opendmd_core::synth::open_formula_bytes("a=1", &psb))
+        opendmd_core::synth::SynthSource::from_psb(psb, "a=1")
     });
     let card = draw(card, canvas);
     say!(info, "psi-probe: {CARD_FORMULA}: {card} (heap {h0} B free at open)");
@@ -1766,8 +1764,8 @@ const ROAD_OPEN_NEED: usize = 18 * 1024;
 /// Time gate on screen, the heap made short so that Endless road fits only
 /// once Time gate is let go (seen on a test panel: refused until a
 /// GIF or a lighter formula had played). Then a heap short even without
-/// Time gate, when that can be made: refused, nothing on screen, the
-/// playlist's GIF next. First, Time gate and a GIF in turn, the heap after
+/// Time gate, when that can be made: refused, and Time gate starts over,
+/// or with no memory for that either the playlist's GIF is next. First, Time gate and a GIF in turn, the heap after
 /// each GIF (a leak would fall). `make emu-probe` requires the summary line.
 #[inline(never)]
 fn swap(root: &str, canvas: &mut Canvas) {
@@ -1879,7 +1877,8 @@ fn swap(root: &str, canvas: &mut Canvas) {
             }
         }
     }
-    // 2. Short even without Time gate: refused, the playlist goes on —
+    // 2. Short even without Time gate: refused, and Time gate starts over
+    // (or, with no memory for it either by then, the playlist goes on) —
     // when that can be made: Time gate holds more than Endless road's open
     // takes, so with a compiled Formula letting it go always makes room.
     let now = run(&mut e, canvas, 0);
@@ -1902,7 +1901,9 @@ fn swap(root: &str, canvas: &mut Canvas) {
                 drop(b);
                 run(&mut e, canvas, 600);
                 let next = e.now_playing().is_some_and(|p| p.path == gif);
+                let back = !gone && gate_on(&e);
                 second = match r {
+                    Some(Err(err)) if fx_psi::is_no_memory(&err) && back => "refused, Time gate over again".to_string(),
                     Some(Err(err)) if fx_psi::is_no_memory(&err) && gone && next => "refused, the playlist on".to_string(),
                     Some(Err(err)) => format!("NOT as asked ({err}; nothing on screen {gone}, the GIF next {next})"),
                     _ => "NOT refused".to_string(),

@@ -124,19 +124,24 @@ impl Entry {
     /// Parse a manifest path into an entry. Never fails: worst case the title
     /// is the whole filename stem.
     pub fn from_path(path: &str) -> Entry {
+        Entry::from_owned(path.to_string())
+    }
+
+    /// [`Entry::from_path`], the path not copied.
+    fn from_owned(path: String) -> Entry {
         // A virtual file (`@card:…`, a Formula): what it shows is its
         // title; no category, no platform.
-        if crate::synth::is_virtual(path) || crate::synth::formula_file(path).is_some() {
+        if crate::synth::is_virtual(&path) || crate::synth::formula_file(&path).is_some() {
             return Entry {
-                path: path.to_string(),
+                title: crate::synth::title(&path).unwrap_or_else(|| path.clone()),
+                path,
                 category: None,
                 platform: None,
-                title: crate::synth::title(path).unwrap_or_else(|| path.to_string()),
                 variant: None,
                 flags: Vec::new(),
             };
         }
-        Entry::from_gif_path(path)
+        Entry::from_gif_path(&path)
     }
 
     /// [`Entry::from_path`] for a path known to name a file on the card (no
@@ -309,8 +314,9 @@ pub fn index_matching<R: BufRead>(reader: R, filter: &Filter) -> io::Result<Vec<
 ///
 /// Seeks, reads at most one line into a stack buffer and parses it; no
 /// allocation beyond the returned [`Entry`]'s own strings — but for a line
-/// longer than [`MAX_LINE`] (a Formula's path), whose rest is read onto the
-/// heap, up to [`MAX_LONG_LINE`] in all.
+/// longer than [`MAX_LINE`] (a Formula's path), read onto the heap, up to
+/// [`MAX_LONG_LINE`] in all, as the entry's path (`OutOfMemory` when there
+/// is no block for it).
 pub fn entry_at<R: Read + Seek>(reader: &mut R, offset: u32) -> io::Result<Entry> {
     reader.seek(SeekFrom::Start(offset as u64))?;
 
@@ -326,20 +332,27 @@ pub fn entry_at<R: Read + Seek>(reader: &mut R, offset: u32) -> io::Result<Entry
         }
     }
 
-    let long;
     let bytes = match buf[..filled].iter().position(|b| *b == b'\n') {
         Some(end) => &buf[..end],
         None if filled < MAX_LINE => &buf[..filled],
         None => {
-            let mut v = Vec::with_capacity(MAX_LONG_LINE);
+            let mut v = Vec::new();
+            v.try_reserve_exact(MAX_LONG_LINE).map_err(|_| io::ErrorKind::OutOfMemory)?;
             v.extend_from_slice(&buf);
             reader
                 .by_ref()
                 .take((MAX_LONG_LINE - MAX_LINE) as u64)
                 .read_to_end(&mut v)?;
             v.truncate(v.iter().position(|b| *b == b'\n').unwrap_or(v.len()));
-            long = v;
-            &long[..]
+            let mut line = String::from_utf8(v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error()))?;
+            let bom = if line.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+            let len = trim_line(&line).len();
+            line.truncate(bom + len);
+            line.drain(..bom);
+            if !line.is_empty() {
+                return Ok(Entry::from_owned(line));
+            }
+            &[]
         }
     };
     let raw =

@@ -360,7 +360,8 @@ pub struct Status {
     pub mdns: String,
     // Now playing
     pub ordinal: u64,
-    pub path: String,
+    /// The engine's own string, shared (an inline Formula's is up to 6 KB).
+    pub path: opendmd_core::SharedStr,
     pub title: String,
     /// What plays next, once the engine has picked it (`Engine::ahead_path`;
     /// empty until then).
@@ -372,7 +373,7 @@ pub struct Status {
     pub kept: Option<opendmd_core::keep::Kept>,
     /// A kept start the last rebuild of the same playlist let go, to play
     /// again, kept, before the new engine's first tick (`rebuild`).
-    pub carry: Option<String>,
+    pub carry: Option<opendmd_core::SharedStr>,
     /// The `seed` the Formula on screen opened with (Q16.16, 0..1), set
     /// at each start (`Engine::seed`); `None` for anything else.
     pub seed: Option<i32>,
@@ -488,7 +489,7 @@ impl Status {
             hostname,
             mdns: String::new(),
             ordinal: 0,
-            path: String::new(),
+            path: Default::default(),
             title: String::new(),
             next: String::new(),
             kept: None,

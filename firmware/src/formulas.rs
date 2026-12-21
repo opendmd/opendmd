@@ -37,7 +37,10 @@ pub fn read_card(file: &str) -> Result<Vec<u8>, opendmd_core::psi::Error> {
         err(if e.kind() == std::io::ErrorKind::NotFound {
             opendmd_core::fx_psi::NOT_PREPARED.into()
         } else {
-            format!("that Formula could not be read: {e}")
+            match opendmd_core::fx_psi::open_failed(e) {
+                e if opendmd_core::fx_psi::is_no_memory(&e) => e.to_string(),
+                e => format!("that Formula could not be read: {e}"),
+            }
         })
     })?;
     opendmd_core::fx_psi::read_psb(f).map_err(|e| err(e.to_string()))
