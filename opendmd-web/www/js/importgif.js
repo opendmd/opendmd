@@ -41,6 +41,8 @@ export function received() {
       end(res, { file: new File([d.gif], name, { type: 'image/gif' }), init });
     }
     addEventListener('message', on);
-    for (const f of from) o.postMessage({ type: READY }, f);
+    // (`feat`, as the Formulas hand-off's (js/formulas.js): this app's compiler level, 3 since OpenDMD 1.2.0, whose Add GIFs
+    // takes a GIF's own Formula out of the GIF. The site's pages send a GIF with its Formula knowing whether it will arrive with it.)
+    for (const f of from) o.postMessage({ type: READY, feat: 3 }, f);
   });
 }

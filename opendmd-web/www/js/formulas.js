@@ -197,7 +197,7 @@ const goes = () => {
 function overRow(id) {
   const say = h('span', { id: id + '-say' }), name = h('b', { id: id + '-name' });
   const clr = h('button.sm', { id: id + '-clear', 'aria-label': 'Draw it over black again', title: 'No GIF', onclick: () => setUnder(null) }, '✕');
-  const el = h('div.row.cap.psi-under', { id, hidden: true }, say, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, 'Pick a GIF…'), clr);
+  const el = h('div.row.cap.psi-under', { id, hidden: true }, say, h('button.sm', { id: id + '-pick', onclick: (e) => pickGif(e.currentTarget) }, PAGE && !app.src ? 'Pick a GIF from this computer…' : 'Pick a GIF…'), clr);
   const upd = () => {
     if (U) { name.textContent = U.name; clear(say, B?.draft?.gif && B.editing ? 'Its own Formula, in step with ' : 'Drawn over ', name); } else say.textContent = 'Part of this Formula is see-through. On the panel a GIF shows through; pick one to see it here.';
     clr.hidden = !U;
@@ -884,7 +884,7 @@ function editor() {
   const edb = h('div.card.psi-edb', band, cond, err,
     h('div.psi-code', h('div.psi-src', { translate: 'no' }, gut, h('div.psi-wrap', hl, ta, kp)), strip,
       h('div.row.acts', help, learn, vers, picB, pf, h('span.cap', touch ? 'Tap a number, then drag the bar under the code to try other values; tap a colour to pick another' : 'Drag a number (or Alt + ↑ ↓) to try other values; click a colour to pick another · Tab indents: Esc, then Tab, leaves the code (or goes to the colour)'))),
-    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), gplay, plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, putE, boot, copyB, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
+    h('div.psi-acts', PAGE ? [h('div.row.acts', PAGE.acts), h('p.cap', { id: 'psi-ed-pnote' }, PAGE.note)] : [h('div.row.acts', showBtn('psi-ed-show', () => live), gplay, plBtn('psi-ed-pl', () => ({ ...live }), () => keep()), look, putE, boot, copyB, h('button', { id: 'psi-ed-gif', onclick: (e) => { if (ready()) toGif(B.draft, e.currentTarget); } }, 'Save as GIF…'),
       h('button', { id: 'psi-ed-code', onclick: () => copyCode({ src: ta.value }) }, 'Copy code'),
       h('button', { id: 'psi-ed-submit', onclick: (e) => { if (ready()) submit(e.currentTarget, B.draft); } }, 'Submit to the gallery…')), h('p.cap', NOTE()), h('p.cap', { id: 'psi-ed-gnote' }, 'Save keeps it with the GIF: it plays over the GIF wherever the GIF plays.')]));
   const el = h('div', { id: 'psi-ed' }, head, edb);
@@ -1034,7 +1034,7 @@ function editor() {
   // Only for one timed by `t` or `phase` (gif.t is the GIF's own whatever its loop).
   function loopSay() {
     const i = good && gifOn() ? info(good) : [];
-    gloop.hidden = !(i[4] > 0 && i[4] !== U.total && readsT(good));
+    gloop.hidden = !(i[4] > 0 && i[4] !== U.total && readsT(good)) || !!PAGE?.keepLoop;
     if (!gloop.hidden) glSay.textContent = `Its loop is ${i[4] / 1000} s; the GIF’s is ${U.total / 1000} s.`;
   }
   underSet.push(() => { if (pv && B.draft?.gif) frameStrip(); });
@@ -1586,6 +1586,8 @@ function editor() {
       if (copyB) copyB.hidden = f.id == null;
       // A GIF's own (js/gifpsi.js): over its GIF, in step; formulas.css hides what doesn't apply to one.
       el.classList.toggle('gifmode', !!f.gif);
+      // (On the site's page, whose own styles win over formulas.css: its GIF stays, no other picked over it.)
+      if (PAGE) for (const b of el.querySelectorAll('#psi-ed-under-pick, #psi-ed-under-clear')) b.style.display = f.gif ? 'none' : '';
       const bk = el.querySelector('#psi-back');
       if (bk) bk.textContent = f.gif ? '‹ Back' : '‹ Formulas';
       name.placeholder = f.gif ? 'Its name (optional)' : 'Untitled formula';

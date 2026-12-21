@@ -144,5 +144,5 @@ html:has(.psied>#psi-ed.pin):has(#psi-src:focus){scroll-padding-top:calc(var(--p
 /* (A phone, on its GIF: where the GIF is on a row of its own, the caption under it.) */
 @media (max-width:760px){#psi-ed.gifmode #psi-t-now,#psi-ed.gifmode .psi-top>#psi-ed-cap{grid-column:1/-1}}
 #psi-ed.gifmode :is(#psi-ed-copy,#psi-ed-pl,#psi-ed-look,#psi-ed-boot,#psi-ed-submit,#psi-ed-show,#psi-ed-put,#psi-ed-under-pick,#psi-ed-under-clear){display:none}
-#psi-ed:not(.gifmode) :is(#psi-ed-gplay,#psi-ed-gnote),#psi-ed.gifmode .psi-acts>p.cap:not(#psi-ed-gnote){display:none}
+#psi-ed:not(.gifmode) :is(#psi-ed-gplay,#psi-ed-gnote),#psi-ed.gifmode .psi-acts>p.cap:not(#psi-ed-gnote,#psi-ed-pnote){display:none}
 .psi-pic>.gfx{position:absolute;right:4px;top:4px;padding:1px 5px;border-radius:3px;background:#000b}

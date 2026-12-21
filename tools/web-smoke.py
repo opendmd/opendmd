@@ -9429,6 +9429,41 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
     expected.remove("/api/play")
 
 
+def in_step(page) -> dict[int, tuple[int, float]]:
+    """The editor's preview held on each of the forge GIF's frames (its strip's buttons): for frame k,
+    (the GIF frame its hearth, left of where the Formula's firelight reaches, matches best; how much greener
+    than the GIF the anvil's hot iron is, where the Formula's cue flares)."""
+    from PIL import Image, ImageSequence
+    im = Image.open(REPO / "art/Blacksmith_Forge.gif")
+    frames, prev = [], None
+    for f in ImageSequence.Iterator(im):
+        frames.append(f.convert("RGB").load())
+    grid = """() => { const c = document.querySelector('#psi-ed-panel'), x = c.getContext('2d'), d = x.getImageData(0, 0, c.width, c.height).data, s = c.width / 128, o = [];
+        for (let y = 0; y < 32; y++) for (let i = 0; i < 128; i++) { const p = (Math.floor((y + 0.5) * s) * c.width + Math.floor((i + 0.5) * s)) * 4; o.push(d[p], d[p + 1], d[p + 2]); } return o; }"""
+    out = {}
+    sigs = {tuple(frames[j][x, y] for y in range(4, 30) for x in range(4, 26)) for j in range(len(frames))}
+    assert len(sigs) > 1, "the hearth never changes: no frame to tell apart"
+    for k in range(len(frames)):
+        page.evaluate(f"document.querySelector('.psi-frames button[data-k=\"{k}\"]').click()")
+        page.wait_for_timeout(250)
+        g = page.evaluate(grid)
+        px = lambda x, y: g[(y * 128 + x) * 3:(y * 128 + x) * 3 + 3]  # noqa: E731
+        region = [(x, y) for y in range(4, 30) for x in range(4, 26)]
+        top = max(1, max(sum(px(x, y)) for x, y in region))
+        def sad(j):
+            fr = frames[j]
+            tf = max(1, max(sum(fr[x, y]) for x, y in region))
+            return sum(abs(a * 765 / top - b * 765 / tf) for x, y in region for a, b in zip(px(x, y), fr[x, y]))
+        best = min(range(len(frames)), key=sad)
+        # (The hearth's fire repeats sooner than the GIF: a frame whose hearth is the same pixels is the same here.)
+        if all(frames[best][x, y] == frames[k][x, y] for x, y in region):
+            best = k
+        iron = [(x, y) for y in range(17, 21) for x in range(56, 62)]
+        flare = sum(px(x, y)[1] - frames[k][x, y][1] for x, y in iron) / len(iron)
+        out[k] = (best, flare)
+    return out
+
+
 def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
     """The site's Formula page's editor (`editorPage`, js/formulas.js) given
     a GIF (`f.gif` {name, bytes}: the Studio's Add a Formula, a gallery GIF
@@ -9440,7 +9475,7 @@ def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
     gif = base64.b64encode((REPO / "art/Blacksmith_Forge.gif").read_bytes()).decode()
     src = (REPO / "art/Blacksmith_Forge.psi").read_text()
     writes: list[str] = []
-    seen = {}
+    seen, vis = {}, {}
     for with_gif in (True, False):
         page = new_page(browser, "laptop", errors)
         page.on("request", lambda r: writes.append(r.method + " " + r.url) if r.method in ("PUT", "POST", "DELETE") and "/api/" in r.url else None)
@@ -9448,11 +9483,11 @@ def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
         page.route("**/demo/formulas.json", lambda r: r.fulfill(status=200, body="[]", headers={"content-type": "application/json"}))
         page.route("**/js/fcost.js", lambda r: r.fulfill(status=200, body="export const cost = () => ({ seen() {} });", headers={"content-type": "text/javascript"}))
         page.goto(base + "/version.txt")
-        page.evaluate("""async ([gif, src, on]) => { document.body.innerHTML = '<div id="ed"></div>';
+        page.evaluate("""async ([gif, src, on]) => { document.body.innerHTML = '<link rel="stylesheet" href="app.css"><link rel="stylesheet" href="formulas.css"><div id="ed"></div>';
             await (await import('./js/web.js')).init();  // (as the site's /f/ does first)
             const b = Uint8Array.from(atob(gif), (c) => c.charCodeAt(0)), m = await import('./js/formulas.js');
             window.pg = await m.editorPage(document.getElementById('ed'), { name: '', src, ...(on && { gif: { name: 'Blacksmith_Forge.gif', bytes: b } }) },
-              { acts: [], note: '', key: 'test-gif', changed() {} }); }""", [gif, src, with_gif])
+              { acts: [], note: 'The page’s own note', key: 'test-gif', keepLoop: on, changed() {} }); }""", [gif, src, with_gif])
         page.wait_for_function("+(document.querySelector('#psi-ed-panel')?.dataset.frames || 0) > 20", timeout=30000)
         # Its distinct pictures over about three of the GIF's loops (16 frames of 80 ms).
         n = page.evaluate("""async () => { const c = document.querySelector('#psi-ed-panel'), x = c.getContext('2d'), m = new Set(); let lit = 0;
@@ -9460,6 +9495,12 @@ def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
               for (let i = 0; i < d.length; i += 4) { h = (Math.imul(h, 31) + d[i] * 65536 + d[i + 1] * 256 + d[i + 2]) | 0; if (d[i] + d[i + 1] + d[i + 2] > 150) l++; }
               m.add(h); lit = Math.max(lit, l); await new Promise((r) => setTimeout(r, 45)); }
             return [m.size, lit]; }""")
+        shown = page.evaluate("""() => Object.fromEntries(['psi-ed-pnote', 'psi-ed-under-pick', 'psi-ed-under-clear', 'psi-ed-gloop-set'].map((id) => {
+            const e = document.getElementById(id); return [id, !!e && getComputedStyle(e).display !== 'none' && !e.closest('[hidden]') && e.getClientRects().length > 0]; }))""")
+        picks = page.evaluate("document.getElementById('psi-ed-under-pick')?.textContent")
+        if with_gif:
+            held = in_step(page)
+        vis[with_gif] = (shown, picks)
         seen[with_gif] = (n, page.evaluate("!!document.querySelector('#ed .gifmode, #ed.gifmode, .psied .gifmode') || !!document.querySelector('.gifmode')"),
                           page.evaluate("(document.querySelector('#psi-ed-under-say')?.textContent || '').trim()"))
         page.context.close()
@@ -9469,6 +9510,18 @@ def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
           f"editor page: given a GIF, its own Formula is drawn over it in step (gif mode {on_mode}, {on_say!r}, {on_n} pictures, {on_lit} bright px against {off_lit} over black)")
     check(not off_mode and not off_say.startswith("Its own"), f"editor page: with no GIF, none: over black as before (gif mode {off_mode}, {off_say!r})")
     check(not writes, f"editor page: nothing written to the panel ({writes[:3]})")
+    (on_shown, _), (off_shown, off_pick) = vis[True], vis[False]
+    check(on_shown["psi-ed-pnote"] and not on_shown["psi-ed-under-pick"] and not on_shown["psi-ed-under-clear"] and not on_shown["psi-ed-gloop-set"],
+          f"editor page, given a GIF: the page's own note shown; no Pick a GIF… and no ✕ (its GIF stays); no loop hint where the page keeps its loop ({on_shown})")
+    # In step: held on frame k (its strip), the GIF's frame k is under it, and the Formula's cue (`cue strike = 0, 4`: the
+    # hot iron's flare, +0.6 green at the anvil, fading over 1/6 s: two 80 ms frames) is lit on frames 0 and 4 and the one after each, never else.
+    under_ok = [k for k, (j, _) in held.items() if j == k]
+    flare = {k: round(f, 1) for k, (_, f) in held.items()}
+    lit = sorted(k for k, f in flare.items() if f > 20)
+    check(len(under_ok) == len(held) and lit == [0, 1, 4, 5] and max(f for k, f in flare.items() if k not in lit) < 10,
+          f"editor page, given a GIF: in step: held on each frame, that GIF frame is under it ({len(under_ok)} of {len(held)}), and its cue's flare lit on frames {lit} (green over the GIF {flare})")
+    check(off_shown["psi-ed-pnote"] and off_shown["psi-ed-under-pick"] and off_pick == "Pick a GIF from this computer…",
+          f"editor page, no GIF: the note shown; Pick a GIF says it is from this computer (no card here) ({off_shown}, {off_pick!r})")
 
 
 def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
