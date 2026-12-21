@@ -955,6 +955,10 @@ fn ignition_table() -> Option<Vec<u8>> {
 /// file transitions in from a dark panel. A pure function of `(f, x, y)`;
 /// the colour for each age is worked out once per frame (a 176-entry table),
 /// so a pixel costs a subtraction and a lookup.
+///
+/// Not inlined: its table is ~700 B of stack, which every Formula's frame
+/// would then carry ([`SynthSource::next_frame`]) down to its kernel.
+#[inline(never)]
 fn power_on_frame(f: u32, canvas: &mut Canvas, table: Option<&[u8]>) {
     let t_ms = f * POWER_ON_FRAME.as_millis() as u32;
     let t = t_ms as f32;

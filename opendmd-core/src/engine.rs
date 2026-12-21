@@ -853,6 +853,25 @@ impl Playing {
         }
     }
 
+    /// The same start from its first frame again, `gif` its file opened
+    /// anew at `at` ([`Engine::put_back`]).
+    fn start_over(&mut self, gif: Stream, at: Duration) {
+        self.gif = gif;
+        // (Done, it draws nothing more: where it ended stands.)
+        if !self.done {
+            self.frames = 0;
+            self.frame_at = Duration::ZERO;
+            self.frame_delay = Duration::ZERO;
+            self.lap_at = Duration::ZERO;
+            self.laps = 0;
+        }
+        self.loop_len = Duration::ZERO;
+        self.loop_steady = false;
+        self.loop_pos = self.frame_at + self.frame_delay;
+        self.loop_at = at;
+        self.linger = false;
+    }
+
     /// A new turn from `now` for the file on screen, which carries on
     /// ([`runs_on`]).
     fn renew(&mut self, now: Duration) {
@@ -1144,38 +1163,32 @@ impl Engine {
         self.source.open(path).map(Opened::File)
     }
 
-    /// What was on screen again, let go for a play that then had no memory:
+    /// What was on screen again, let go (still [`current`](Self::current))
+    /// for a play that then had no memory:
     /// opened anew, the start it was (its ordinal, its dwell so far, whether
     /// it was kept), from its first frame, its position from zero (a
     /// Formula has a new seed too: the caller reports both again). Not the Formula the editor sent
     /// when the play that failed was another one sent: its bytes went as
     /// those came ([`synth::set_sent`]). One that will not open leaves the
     /// screen to the playlist at the next tick.
-    fn put_back(&mut self, was: Option<Playing>, failed: &str, at: Duration) {
-        let Some(mut p) = was else { return };
-        if synth::is_sent(&p.path) && synth::is_sent(failed) {
+    #[inline(never)]
+    fn put_back(&mut self, failed: &str, at: Duration) {
+        let Some(path) = self.current.as_ref().map(|p| p.path.clone()) else { return };
+        if synth::is_sent(&path) && synth::is_sent(failed) {
+            self.current = None;
             return;
         }
-        match self.open_stream(&p.path) {
+        match self.open_stream(&path) {
             Ok(gif) => {
                 log::info!("no memory for the new one: what was playing starts over");
-                p.gif = gif;
-                // (Done, it draws nothing more: where it ended stands.)
-                if !p.done {
-                    p.frames = 0;
-                    p.frame_at = Duration::ZERO;
-                    p.frame_delay = Duration::ZERO;
-                    p.lap_at = Duration::ZERO;
-                    p.laps = 0;
+                if let Some(p) = &mut self.current {
+                    p.start_over(gif, at);
                 }
-                p.loop_len = Duration::ZERO;
-                p.loop_steady = false;
-                p.loop_pos = p.frame_at + p.frame_delay;
-                p.loop_at = at;
-                p.linger = false;
-                self.current = Some(p);
             }
-            Err(e) => log::warn!("no memory for the new one, and what was playing does not open again: {e}"),
+            Err(e) => {
+                log::warn!("no memory for the new one, and what was playing does not open again: {e}");
+                self.current = None;
+            }
         }
     }
 
@@ -1432,7 +1445,7 @@ impl Engine {
         room: &mut dyn FnMut() -> bool,
     ) -> io::Result<()> {
         // (An inline Formula's path is long: copied before anything goes.)
-        let named = copied(path)?;
+        let mut named = copied(path)?;
         let opened = match self.open_reader(path) {
             Err(e) if !short_of_memory(&e) => return Err(e),
             r => r,
@@ -1440,8 +1453,10 @@ impl Engine {
         // (No room for its file beside what is on screen: that alone, let
         // go, is worth the second try.)
         let beside = opened.is_err() && self.current.is_some();
-        let mut was = self.current.take();
-        if let Some(p) = &mut was {
+        // (Let go where it is: it is put back there, or the new one goes
+        // over it. A `Playing` or a `Stream` held here by value, a few
+        // hundred bytes each, would be stack under the whole load.)
+        if let Some(p) = &mut self.current {
             p.gif.let_go();
         }
         self.skip_requested = false;
@@ -1453,38 +1468,56 @@ impl Engine {
         // A paused engine has not run its clock; `resume` shifts these by the
         // pause, so start them at the pause instant rather than `now`.
         let at = self.paused_since.unwrap_or(now);
+        let timed = ov.filter(Override::affects_dwell);
         let mut again = false;
-        let mut built = opened.and_then(Opened::stream);
-        if built.as_ref().is_err_and(short_of_memory) {
+        let mut r = match opened {
+            Ok(o) => self.start_by_hand(o, path, &mut named, at, timed),
+            Err(e) => Err(e),
+        };
+        if r.as_ref().is_err_and(short_of_memory) {
             again = room() || beside;
             if again {
-                built = self.open_stream(path);
+                r = match self.open_reader(path) {
+                    Ok(o) => self.start_by_hand(o, path, &mut named, at, timed),
+                    Err(e) => Err(e),
+                };
             }
         }
-        let gif = match built {
-            Ok(gif) => gif,
-            Err(e) => {
-                formula_refused(path, &e);
-                if again || short_of_memory(&e) {
-                    self.put_back(was, path, at);
-                }
-                return Err(e);
+        if let Err(e) = &r {
+            formula_refused(path, e);
+            if again || short_of_memory(e) {
+                self.put_back(path, at);
+            } else {
+                self.current = None;
             }
-        };
-        drop(was);
+        }
+        r
+    }
+
+    /// `opened` built and on screen as a new start, `named` its path (taken).
+    /// An error leaves [`current`](Self::current) as it was. Its own
+    /// function, not inlined: the built decoder is on its stack alone.
+    #[inline(never)]
+    fn start_by_hand(
+        &mut self,
+        opened: Opened<'_>,
+        path: &str,
+        named: &mut String,
+        at: Duration,
+        timed: Option<Override>,
+    ) -> io::Result<()> {
+        let gif = opened.stream()?;
+        self.show_by_hand(gif, path, std::mem::take(named), at, timed);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn show_by_hand(&mut self, gif: Stream, path: &str, named: String, at: Duration, timed: Option<Override>) {
         self.started_count += 1;
         let title = synth::title(path).unwrap_or_else(|| Entry::from_path(path).title);
-        let mut playing = Playing::new(
-            OFF_PLAYLIST,
-            named,
-            title,
-            self.started_count,
-            gif,
-            at,
-        );
-        playing.timed = ov.filter(Override::affects_dwell);
+        let mut playing = Playing::new(OFF_PLAYLIST, named, title, self.started_count, gif, at);
+        playing.timed = timed;
         self.current = Some(playing);
-        Ok(())
     }
 
     /// A formula on screen takes `path`'s formula in place (no transition,

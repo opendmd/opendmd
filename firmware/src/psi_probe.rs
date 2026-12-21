@@ -1755,6 +1755,17 @@ fn refs(root: &str, canvas: &mut Canvas) {
     );
 }
 
+/// A player of `gif` alone, on the heap: this task's stack already carries
+/// the main loop's own engine and the probe's frames, and one more in the
+/// caller's, under a Formula's load and its kernel's making, ran out of it.
+#[inline(never)]
+fn engine_of(gif: &str) -> Option<Box<opendmd_core::Engine>> {
+    use opendmd_core::{DwellPolicy, Engine, FileCatalog, Filter, Mode, Scheduler};
+    let cat = FileCatalog::build(std::io::Cursor::new(format!("{gif}\n").into_bytes()), &Filter::new()).ok()?;
+    let sched = Scheduler::new(1, Mode::Sequential, 0);
+    Some(Box::new(Engine::new(Box::new(cat), sched, DwellPolicy::default(), Box::new(crate::sd::SdSource))))
+}
+
 /// What opening Endless road takes, with 2 KB to spare: its box and canvas
 /// (15,828 B in the emulator's bundled step).
 const ROAD_OPEN_NEED: usize = 18 * 1024;
@@ -1769,7 +1780,7 @@ const ROAD_OPEN_NEED: usize = 18 * 1024;
 /// each GIF (a leak would fall). `make emu-probe` requires the summary line.
 #[inline(never)]
 fn swap(root: &str, canvas: &mut Canvas) {
-    use opendmd_core::{DwellPolicy, Engine, FileCatalog, Filter, Mode, Scheduler};
+    use opendmd_core::Engine;
     const GATE: &str = "@formula:time-gate";
     const ROAD: &str = "@formula:endless-road";
     let gif = std::fs::read_to_string(format!("{root}/filelist.txt"))
@@ -1779,11 +1790,10 @@ fn swap(root: &str, canvas: &mut Canvas) {
         say!(error, "psi-probe: formula over formula: no GIF in filelist.txt");
         return;
     };
-    let Ok(cat) = FileCatalog::build(std::io::Cursor::new(format!("{gif}\n").into_bytes()), &Filter::new()) else {
+    let Some(mut e) = engine_of(&gif) else {
         say!(error, "psi-probe: formula over formula: no catalog");
         return;
     };
-    let mut e = Engine::new(Box::new(cat), Scheduler::new(1, Mode::Sequential, 0), DwellPolicy::default(), Box::new(crate::sd::SdSource));
     // The engine's own clock: ticks 20 ms apart, past any transition.
     let mut t = Duration::ZERO;
     let mut run = |e: &mut Engine, canvas: &mut Canvas, ms: u64| {
@@ -1978,7 +1988,7 @@ fn swap_card_write(root: &str, file: &str, src: &str) -> Result<(), String> {
 
 #[inline(never)]
 fn swap_card(root: &str, canvas: &mut Canvas, files: Result<(), String>) {
-    use opendmd_core::{DwellPolicy, Engine, FileCatalog, Filter, Mode, Scheduler};
+    use opendmd_core::Engine;
     const NEON: &str = SWAP_NEON;
     const WORM: &str = SWAP_WORM;
     // A test panel with a GIF on screen.
@@ -1994,10 +2004,9 @@ fn swap_card(root: &str, canvas: &mut Canvas, files: Result<(), String>) {
         say!(error, "psi-probe: card formula over card formula: no GIF in filelist.txt");
         return;
     };
-    let Ok(cat) = FileCatalog::build(std::io::Cursor::new(format!("{gif}\n").into_bytes()), &Filter::new()) else {
+    let Some(mut e) = engine_of(&gif) else {
         return;
     };
-    let mut e = Engine::new(Box::new(cat), Scheduler::new(1, Mode::Sequential, 0), DwellPolicy::default(), Box::new(crate::sd::SdSource));
     e.set_transition_gate(Some(crate::transition_gate));
     let mut t = Duration::ZERO;
     let mut run = |e: &mut Engine, canvas: &mut Canvas, ms: u64| {
