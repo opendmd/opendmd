@@ -32,7 +32,7 @@ Library: the Formula comes with it. Or add this GIF there, then **…** ›
 
 ## Licence
 
-These GIFs, and the Formula `Blacksmith_Forge.psi`, are licensed under
+These GIFs are licensed under
 [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
 (SPDX `CC-BY-SA-4.0`; the full text is in [`LICENSE`](LICENSE)). This is a
 different licence from the code's, which is MIT or Apache 2.0.
@@ -44,8 +44,10 @@ credit that does it:
 > "Arcade Cat" by [OpenDMD](https://opendmd.dev),
 > [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 
-The Lighthouse and Cat clock Formulas in the gallery
-(`opendmd-web/formulas/`) are separate works, under CC0.
+The Formula `Blacksmith_Forge.psi` is a separate work, under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), as all of
+OpenDMD's Formulas in the gallery are (`opendmd-web/formulas/`, the Lighthouse
+and Cat clock ones among them); its GIF stays CC BY-SA 4.0.
 
 The licence covers copies at another size or in another format too. Nothing in
 the GIFs comes from anyone else's art.

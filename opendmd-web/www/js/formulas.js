@@ -1622,15 +1622,26 @@ function editor() {
 // with `f` in it. `o`: {acts (its buttons), note (the line under them),
 // key (its Earlier versions'), changed() (on every edit)}. Returns {P,
 // now(paste), back(v)} (pkg-psi; the text now; a draft or version put back).
+// `f.gif` ({name, bytes}: the Studio's Add a Formula, a gallery GIF with its
+// Formula): `f` is that GIF's own Formula, drawn over it in step; the page's
+// own buttons save it (nothing is written to a card).
 export async function editorPage(el, f, o) {
   PAGE = o;
   await psi();
+  let gif = null;
+  if (f.gif?.bytes) {
+    G ??= await import('./gifpsi.js');
+    const name = String(f.gif.name || 'GIF').replace(/\.gif$/i, '');
+    gif = `/gifs/${name.replace(/[^\w-]+/g, '_')}.gif`;
+    await loadGif(name.replace(/_/g, ' '), f.gif.bytes, gif, true);
+    if (U?.path !== gif) gif = null;
+  }
   EX = await fetch(new URL('../demo/formulas.json', location.href)).then((r) => r.json()).then((x) => (Array.isArray(x) ? x.filter((e) => typeof e?.src == 'string') : []), () => []);
   B = { root: el, editing: true, tiles() {}, draft: null };
   B.ed = editor();
   el.append(B.ed.el);
   el.classList.add('psied');
-  B.ed.open(B.draft = opened(f));
+  B.ed.open(B.draft = gif ? { ...opened(f), gif } : opened(f));
   return { P, now: (paste) => B.ed.now(paste), back: B.ed.back };
 }
 

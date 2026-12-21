@@ -1,4 +1,4 @@
--- by OpenDMD, CC BY-SA 4.0
+-- by OpenDMD, CC0 1.0 (its GIF, Blacksmith_Forge.gif, is CC BY-SA 4.0)
 name "Forge sparks"
 about "For Blacksmith_Forge.gif: every spark thrown live as the hammer lands, new each blow; embers, firelight"
 loop 3600

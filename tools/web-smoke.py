@@ -6440,6 +6440,7 @@ def mock_pass(browser) -> None:
         formulas_store_checks(browser, base, overlay, errors)
         formulas_copy_checks(browser, base, errors)
         formulas_over_checks(browser, base, errors)
+        editor_page_gif_checks(browser, base, errors)
         looks_checks(browser, base, errors)
         startup_checks(browser, base, overlay, errors)
         online_checks(page)
@@ -9426,6 +9427,48 @@ def formulas_panel_checks(browser, base: str, errors: list[str]) -> None:
     shot(page, "formulas-panel", "laptop")
     page.context.close()
     expected.remove("/api/play")
+
+
+def editor_page_gif_checks(browser, base: str, errors: list[str]) -> None:
+    """The site's Formula page's editor (`editorPage`, js/formulas.js) given
+    a GIF (`f.gif` {name, bytes}: the Studio's Add a Formula, a gallery GIF
+    with its Formula): its own Formula drawn over that GIF in step, as the
+    Library's Edit its Formula draws it (gif mode, its frames, "Its own
+    Formula, in step with" the GIF); the same Formula with no GIF over black.
+    Nothing is written to the card. The OpenDMD Blacksmith Forge, art/."""
+    import base64
+    gif = base64.b64encode((REPO / "art/Blacksmith_Forge.gif").read_bytes()).decode()
+    src = (REPO / "art/Blacksmith_Forge.psi").read_text()
+    writes: list[str] = []
+    seen = {}
+    for with_gif in (True, False):
+        page = new_page(browser, "laptop", errors)
+        page.on("request", lambda r: writes.append(r.method + " " + r.url) if r.method in ("PUT", "POST", "DELETE") and "/api/" in r.url else None)
+        # (The site's own files beside it: its examples' list and the cost bars, the site repo's.)
+        page.route("**/demo/formulas.json", lambda r: r.fulfill(status=200, body="[]", headers={"content-type": "application/json"}))
+        page.route("**/js/fcost.js", lambda r: r.fulfill(status=200, body="export const cost = () => ({ seen() {} });", headers={"content-type": "text/javascript"}))
+        page.goto(base + "/version.txt")
+        page.evaluate("""async ([gif, src, on]) => { document.body.innerHTML = '<div id="ed"></div>';
+            await (await import('./js/web.js')).init();  // (as the site's /f/ does first)
+            const b = Uint8Array.from(atob(gif), (c) => c.charCodeAt(0)), m = await import('./js/formulas.js');
+            window.pg = await m.editorPage(document.getElementById('ed'), { name: '', src, ...(on && { gif: { name: 'Blacksmith_Forge.gif', bytes: b } }) },
+              { acts: [], note: '', key: 'test-gif', changed() {} }); }""", [gif, src, with_gif])
+        page.wait_for_function("+(document.querySelector('#psi-ed-panel')?.dataset.frames || 0) > 20", timeout=30000)
+        # Its distinct pictures over about three of the GIF's loops (16 frames of 80 ms).
+        n = page.evaluate("""async () => { const c = document.querySelector('#psi-ed-panel'), x = c.getContext('2d'), m = new Set(); let lit = 0;
+            for (let k = 0; k < 90; k++) { const d = x.getImageData(0, 0, c.width, c.height).data; let h = 0, l = 0;
+              for (let i = 0; i < d.length; i += 4) { h = (Math.imul(h, 31) + d[i] * 65536 + d[i + 1] * 256 + d[i + 2]) | 0; if (d[i] + d[i + 1] + d[i + 2] > 150) l++; }
+              m.add(h); lit = Math.max(lit, l); await new Promise((r) => setTimeout(r, 45)); }
+            return [m.size, lit]; }""")
+        seen[with_gif] = (n, page.evaluate("!!document.querySelector('#ed .gifmode, #ed.gifmode, .psied .gifmode') || !!document.querySelector('.gifmode')"),
+                          page.evaluate("(document.querySelector('#psi-ed-under-say')?.textContent || '').trim()"))
+        page.context.close()
+    (on_n, on_lit), on_mode, on_say = seen[True]
+    (off_n, off_lit), off_mode, off_say = seen[False]
+    check(on_mode and on_say.startswith("Its own Formula, in step with") and "Blacksmith Forge" in on_say and on_lit > 4 * max(off_lit, 1) and on_n > 20,
+          f"editor page: given a GIF, its own Formula is drawn over it in step (gif mode {on_mode}, {on_say!r}, {on_n} pictures, {on_lit} bright px against {off_lit} over black)")
+    check(not off_mode and not off_say.startswith("Its own"), f"editor page: with no GIF, none: over black as before (gif mode {off_mode}, {off_say!r})")
+    check(not writes, f"editor page: nothing written to the panel ({writes[:3]})")
 
 
 def formulas_over_checks(browser, base: str, errors: list[str]) -> None:
@@ -13138,6 +13181,8 @@ ONLY_BROWSER["psi_import"] = psi_import_checks
 # (Now's dimmed mirror: WEB_SMOKE_ONLY=now_dim. The web demo's passes are the
 # site repository's, its tools/demo-smoke.py, with the demo's player.)
 ONLY_BROWSER.update(now_dim=now_dim_checks)
+# (The site's editor page given a GIF: WEB_SMOKE_ONLY=editor_page_gif.)
+ONLY_BROWSER.update(editor_page_gif=editor_page_gif_checks)
 # (Settings' Remote control card, with mocks of its own: WEB_SMOKE_ONLY=remote.)
 # (The Library selection after bulk actions: WEB_SMOKE_ONLY=selection, an overlay of its own.)
 ONLY_BROWSER.update(selection=lambda browser, base, errors: selection_checks(browser, base, OUT / "overlay-only", errors))
