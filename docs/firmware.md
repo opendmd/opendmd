@@ -300,13 +300,18 @@ Every block that grows with the Formula is asked for so that a "no" is an
 answer, not a restart (`opendmd-core/tests/formula_open_heap.rs` refuses
 each in turn). For a play by hand, on a "no":
 
-1. What is on screen lets go of its memory, and the Formula is tried again.
-2. Refused again, what was on screen is opened anew: the same turn, from
-   its first frame. (Not a Formula the editor sent when the refused one was
-   sent too: its bytes went for the new ones, so the playlist goes on.)
-3. If a look is held, it is given back (next section) and the play is tried
-   once more.
-4. Refused still, the answer is `503`, and a line is logged.
+1. What is on screen lets go of its memory, and a held look gives its
+   memory back too (next section).
+2. If that freed anything, the Formula is tried once more.
+3. Refused still, what was on screen is opened anew: the same turn, from
+   its first frame, and the status gives its new seed and position. (Not a
+   Formula the editor sent when the refused one was sent too: its bytes
+   went for the new ones, so the playlist goes on.)
+4. The answer is `503`, and a line is logged.
+
+The display waits while files open, and an original in a big folder takes
+about 330 ms, so a refused play opens three files at most: the Formula
+twice and what was playing once.
 
 A playlist's Formula that is refused is skipped, like a file that will not
 open; a look is not given back for it.

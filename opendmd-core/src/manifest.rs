@@ -314,9 +314,9 @@ pub fn index_matching<R: BufRead>(reader: R, filter: &Filter) -> io::Result<Vec<
 ///
 /// Seeks, reads at most one line into a stack buffer and parses it; no
 /// allocation beyond the returned [`Entry`]'s own strings — but for a line
-/// longer than [`MAX_LINE`] (a Formula's path), read onto the heap, up to
-/// [`MAX_LONG_LINE`] in all, as the entry's path (`OutOfMemory` when there
-/// is no block for it).
+/// longer than [`MAX_LINE`] (a Formula's path), measured, then read again
+/// into one block of its length ([`MAX_LONG_LINE`] at most), which is the
+/// entry's path (`OutOfMemory` when there is no such block).
 pub fn entry_at<R: Read + Seek>(reader: &mut R, offset: u32) -> io::Result<Entry> {
     reader.seek(SeekFrom::Start(offset as u64))?;
 
@@ -336,14 +336,20 @@ pub fn entry_at<R: Read + Seek>(reader: &mut R, offset: u32) -> io::Result<Entry
         Some(end) => &buf[..end],
         None if filled < MAX_LINE => &buf[..filled],
         None => {
+            let mut len = filled;
+            while len < MAX_LONG_LINE {
+                let n = reader.read(&mut buf)?;
+                let end = buf[..n].iter().position(|b| *b == b'\n');
+                len += end.unwrap_or(n);
+                if n == 0 || end.is_some() {
+                    break;
+                }
+            }
+            let len = len.min(MAX_LONG_LINE);
+            reader.seek(SeekFrom::Start(offset as u64))?;
             let mut v = Vec::new();
-            v.try_reserve_exact(MAX_LONG_LINE).map_err(|_| io::ErrorKind::OutOfMemory)?;
-            v.extend_from_slice(&buf);
-            reader
-                .by_ref()
-                .take((MAX_LONG_LINE - MAX_LINE) as u64)
-                .read_to_end(&mut v)?;
-            v.truncate(v.iter().position(|b| *b == b'\n').unwrap_or(v.len()));
+            v.try_reserve_exact(len).map_err(|_| io::ErrorKind::OutOfMemory)?;
+            reader.by_ref().take(len as u64).read_to_end(&mut v)?;
             let mut line = String::from_utf8(v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error()))?;
             let bom = if line.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
             let len = trim_line(&line).len();
@@ -1579,6 +1585,9 @@ mod tests {
         let mut r = cursor(&text);
         let e = entry_at(&mut r, offsets[1]).unwrap();
         assert_eq!(e.path, src);
+        // (One block of the line's length, its `\r` with it: the entry
+        // keeps it for as long as it plays.)
+        assert!(e.path.capacity() <= src.len() + 1, "{} for {}", e.path.capacity(), src.len());
         assert_eq!(e.title, "Star field");
         assert_eq!(
             entry_at(&mut r, offsets[2]).unwrap().path,
@@ -1589,6 +1598,15 @@ mod tests {
         assert_eq!(parse_manifest(&text)[1], e);
         let last = format!("/gifs/x.gif\n{src}");
         assert_eq!(entry_at(&mut cursor(&last), 12).unwrap().path, src);
+        // Every length about the stack buffer's, and about twice it.
+        for len in (MAX_LINE - 3..MAX_LINE + 4).chain(2 * MAX_LINE - 3..2 * MAX_LINE + 4) {
+            let path = format!("@formula?psb={}", "A".repeat(len - 13));
+            for text in [format!("{path}\n/gifs/y.gif\n"), path.clone()] {
+                let e = entry_at(&mut cursor(&text), 0).unwrap();
+                assert_eq!(e.path, path, "{len}");
+                assert!(e.path.capacity() <= len.max(MAX_LINE), "{} for {len}", e.path.capacity());
+            }
+        }
         // A line past any path's limit is cut, never read on without end.
         let huge = "/gifs/".to_string() + &"x".repeat(10_000);
         assert_eq!(

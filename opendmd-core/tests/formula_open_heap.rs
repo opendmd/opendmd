@@ -30,6 +30,8 @@ const SMALL: usize = 88;
 /// bytes or more from the `AT`th on, `RUN` of them.
 struct Short;
 thread_local! {
+    /// The files [`Card`] was asked for.
+    static OPENS: Cell<usize> = const { Cell::new(0) };
     static ON: Cell<bool> = const { Cell::new(false) };
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
@@ -104,6 +106,7 @@ struct Card(&'static [u8], &'static [u8]);
 
 impl Source for Card {
     fn open(&self, path: &str) -> io::Result<Box<dyn ReadSeek>> {
+        OPENS.set(OPENS.get() + 1);
         Ok(Box::new(Cursor::new(match path {
             GIF_PATH => GIF,
             "/formulas/heavy.psb" => self.0,
@@ -234,6 +237,101 @@ fn a_card_formula_refused_leaves_what_plays() {
         });
         println!("over {on}: {n} allocations, {back} refusals with it back on screen, {gone} on to the playlist");
         assert!(back > 0);
+    }
+}
+
+/// What a refused play costs the display, which waits on each open (330 ms
+/// for an original in a big folder): with a look's buffers to give (`room`)
+/// or not, the Formula's file twice at most and what was playing once, and
+/// the look asked once at most, before the second try. With the memory the
+/// look gives being enough, nothing is put back.
+#[test]
+fn a_refused_play_opens_no_more_than_it_must() {
+    let psb = heavy();
+    for on in [GIF_PATH, LIGHT] {
+        let (mut most, mut saved) = (0, 0);
+        for look in [false, true] {
+            each_refused(|at, run| {
+                let mut c = Canvas::new();
+                let mut e = playing(on, on != GIF_PATH, psb, &mut c);
+                OPENS.set(0);
+                let mut asked = 0;
+                let (r, _, n) = short(at, run, || {
+                    e.play_making_room(HEAVY, MS(1000), Some(hand_picked()), &mut || {
+                        asked += 1;
+                        if look {
+                            RUN.set(0); // (its memory: nothing is refused from here)
+                        }
+                        look
+                    })
+                });
+                assert!(asked <= 1, "{on}: {at}/{run}: asked {asked} times");
+                let opens = OPENS.get();
+                if look {
+                    // (Its path's copy, refused first of all, opens nothing.)
+                    assert!(r.is_ok() || opens == 0, "{on}: {at}/{run}");
+                    assert!(opens <= 2, "{on}: {at}/{run}: {opens} opens");
+                    saved += asked;
+                } else if r.is_err() {
+                    assert!(opens <= 3, "{on}: {at}/{run}: {opens} opens");
+                    most = most.max(opens);
+                }
+                n
+            });
+        }
+        assert!(saved > 0, "{on}: the look made room");
+        assert!(most >= 2, "{on}: the Formula, and what was playing again");
+    }
+    // A look that gives too little: still one more try, one put back.
+    let mut c = Canvas::new();
+    let mut e = playing(GIF_PATH, false, psb, &mut c);
+    let ordinal = e.now_playing().unwrap().ordinal;
+    OPENS.set(0);
+    let mut asked = 0;
+    let (r, _, _) = short(0, usize::MAX, || {
+        e.play_making_room(HEAVY, MS(1000), None, &mut || {
+            asked += 1;
+            AT.set(SEEN.get());
+            RUN.set(1); // (the second try's first block, and no more)
+            true
+        })
+    });
+    assert!(fx_psi::is_no_memory(&r.unwrap_err()));
+    assert_eq!((asked, OPENS.get()), (1, 3), "the Formula twice, the GIF once");
+    assert_eq!(e.now_playing().unwrap().ordinal, ordinal, "put back");
+}
+
+/// A Formula over one on screen (in place), nothing for it anywhere but a
+/// look: asked once, whatever was refused, and the one on screen stays or
+/// is put back.
+#[test]
+fn a_refused_retune_asks_the_look_once() {
+    let inline = fx_psi::path_of(heavy(), "a=0.5");
+    for look in [false, true] {
+        let mut given = 0;
+        each_refused(|at, run| {
+            let mut c = Canvas::new();
+            let mut e = playing(LIGHT, true, heavy(), &mut c);
+            OPENS.set(0);
+            let mut asked = 0;
+            let (r, _, n) = short(at, run, || {
+                e.retune_making_room(&inline, MS(1000), Some(hand_picked()), Retune::Play, &mut || {
+                    asked += 1;
+                    if look {
+                        RUN.set(0);
+                    }
+                    look
+                })
+                .expect("a Formula over a Formula")
+            });
+            assert!(asked <= 1 && OPENS.get() <= 1, "{at}/{run}: asked {asked}, {} opens", OPENS.get());
+            // (Its path's copy, refused first of all, asks for nothing.)
+            assert!(!look || r.is_ok() || asked == 0, "{at}/{run}");
+            assert!(run > 1 || e.now_playing().is_some(), "{at}");
+            given += asked;
+            n
+        });
+        assert!(given > 0);
     }
 }
 

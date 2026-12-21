@@ -1146,7 +1146,8 @@ impl Engine {
 
     /// What was on screen again, let go for a play that then had no memory:
     /// opened anew, the start it was (its ordinal, its dwell so far, whether
-    /// it was kept), from its first frame. Not the Formula the editor sent
+    /// it was kept), from its first frame, its position from zero (a
+    /// Formula has a new seed too: the caller reports both again). Not the Formula the editor sent
     /// when the play that failed was another one sent: its bytes went as
     /// those came ([`synth::set_sent`]). One that will not open leaves the
     /// screen to the playlist at the next tick.
@@ -1159,6 +1160,14 @@ impl Engine {
             Ok(gif) => {
                 log::info!("no memory for the new one: what was playing starts over");
                 p.gif = gif;
+                // (Done, it draws nothing more: where it ended stands.)
+                if !p.done {
+                    p.frames = 0;
+                    p.frame_at = Duration::ZERO;
+                    p.frame_delay = Duration::ZERO;
+                    p.lap_at = Duration::ZERO;
+                    p.laps = 0;
+                }
                 p.loop_len = Duration::ZERO;
                 p.loop_steady = false;
                 p.loop_pos = p.frame_at + p.frame_delay;
@@ -1380,8 +1389,9 @@ impl Engine {
     /// opened but is not a GIF (the current GIF is gone
     /// and the scheduler picks the next entry at the next tick). A Formula
     /// short of memory ([`fx_psi::is_no_memory`](crate::fx_psi::is_no_memory))
-    /// is tried once more without what is on screen, which starts over if
-    /// that fails too ([`put_back`](Self::put_back)).
+    /// is tried once more if there was something to let go
+    /// ([`play_making_room`](Self::play_making_room)); what was on screen
+    /// starts over if it fails for good.
     pub fn play_now(&mut self, path: &str, now: Duration) -> io::Result<()> {
         self.play_now_with(path, now, None)
     }
@@ -1402,15 +1412,34 @@ impl Engine {
         now: Duration,
         ov: Option<Override>,
     ) -> io::Result<()> {
+        self.play_making_room(path, now, ov, &mut || false)
+    }
+
+    /// [`play_now_with`](Self::play_now_with), where a Formula short of
+    /// memory may have more: `room` lets go of what the caller can spare (a
+    /// look's buffers) and says whether there was any. It is called once at
+    /// most, and only for such a refusal. Each open may take 330 ms (an
+    /// original in a big folder) with the display waiting, so a refusal is
+    /// one let-go, one more try and one [`put_back`](Self::put_back) at
+    /// most: a file that does not fit beside what is on screen is read again
+    /// once both that and `room` have let go, one that was read and does not
+    /// load once `room` has.
+    pub fn play_making_room(
+        &mut self,
+        path: &str,
+        now: Duration,
+        ov: Option<Override>,
+        room: &mut dyn FnMut() -> bool,
+    ) -> io::Result<()> {
         // (An inline Formula's path is long: copied before anything goes.)
         let named = copied(path)?;
         let opened = match self.open_reader(path) {
-            // No room for a Formula's file beside what is on screen: read
-            // below, once that has let go.
-            Err(e) if short_of_memory(&e) && self.current.is_some() => None,
-            r => Some(r?),
+            Err(e) if !short_of_memory(&e) => return Err(e),
+            r => r,
         };
-        let unread = opened.is_none();
+        // (No room for its file beside what is on screen: that alone, let
+        // go, is worth the second try.)
+        let beside = opened.is_err() && self.current.is_some();
         let mut was = self.current.take();
         if let Some(p) = &mut was {
             p.gif.let_go();
@@ -1424,11 +1453,19 @@ impl Engine {
         // A paused engine has not run its clock; `resume` shifts these by the
         // pause, so start them at the pause instant rather than `now`.
         let at = self.paused_since.unwrap_or(now);
-        let gif = match opened.map_or_else(|| self.open_reader(path), Ok).and_then(Opened::stream) {
+        let mut again = false;
+        let mut built = opened.and_then(Opened::stream);
+        if built.as_ref().is_err_and(short_of_memory) {
+            again = room() || beside;
+            if again {
+                built = self.open_stream(path);
+            }
+        }
+        let gif = match built {
             Ok(gif) => gif,
             Err(e) => {
                 formula_refused(path, &e);
-                if unread || short_of_memory(&e) {
+                if again || short_of_memory(&e) {
                     self.put_back(was, path, at);
                 }
                 return Err(e);
@@ -1484,6 +1521,22 @@ impl Engine {
         ov: Option<Override>,
         how: crate::fx_psi::Retune,
     ) -> Option<io::Result<()>> {
+        self.retune_making_room(path, now, ov, how, &mut || false)
+    }
+
+    /// [`retune`](Self::retune) with `room` as
+    /// [`play_making_room`](Self::play_making_room) has it: called once at
+    /// most, before the one other try (in place again when only the new
+    /// canvas had no room, as the formula on screen is whole then).
+    #[cfg(feature = "psi")]
+    pub fn retune_making_room(
+        &mut self,
+        path: &str,
+        now: Duration,
+        ov: Option<Override>,
+        how: crate::fx_psi::Retune,
+        room: &mut dyn FnMut() -> bool,
+    ) -> Option<io::Result<()>> {
         let at = self.paused_since.unwrap_or(now);
         // (Not a formula: played as usual, with a copy of its own there.)
         if !synth::is_formula(path) {
@@ -1499,16 +1552,20 @@ impl Engine {
             Ok(n) => n,
             Err(e) => return Some(Err(e)),
         };
-        let r = s.retune(path, how)?;
+        let mut r = s.retune(path, how)?;
         if let Err(e) = &r {
             if crate::fx_psi::is_no_memory(e) {
                 drop(named);
+                room();
                 log::info!("formula: no room to compile beside the one on screen: letting it go, then again");
                 let r = self.play_now_with(path, now, ov);
                 if r.is_ok() {
                     self.note_sent();
                 }
                 return Some(r);
+            }
+            if short_of_memory(e) && room() {
+                r = s.retune(path, how)?;
             }
         }
         if r.is_ok() {
@@ -3015,7 +3072,9 @@ mod tests {
         crate::fx_psi::refuse_loads(1);
         assert!(crate::fx_psi::is_no_memory(&e.play_now(&formula, ms(5_000)).unwrap_err()));
         assert!(e.is_paused());
-        assert_eq!(e.now_playing().unwrap().ordinal, on);
+        // From its first frame, and says so: the status is told again.
+        let np = e.now_playing().unwrap();
+        assert_eq!((np.ordinal, np.elapsed, np.frame, np.laps), (on, Duration::ZERO, 0, 0));
         e.resume(ms(6_000));
         // (2 s paused: its turn ends at 12 s.)
         let mut left = None;

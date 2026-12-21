@@ -529,7 +529,12 @@ mod with_psi {
                 e.clear();
             }
             self.last = None;
-            path.clone_into(&mut self.gif_path);
+            // (A Formula's path names no GIF, and inline is up to 6 KB.)
+            if opendmd_core::synth::is_virtual(path) {
+                self.gif_path = String::new();
+            } else {
+                path.clone_into(&mut self.gif_path);
+            }
             // (Its Formula, or the setting's look back for a file without
             // one: both after the frame is up, `after_frame`, never here
             // in the frame's path.)

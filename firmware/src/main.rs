@@ -1258,51 +1258,41 @@ fn main() -> Result<()> {
                         if opendmd_core::synth::is_formula(&path) || opendmd_core::synth::formula_file(&path).is_some() {
                             room_for_formula(engine.as_mut(), &mut canvas);
                         }
-                        let mut again = false;
-                        let r = loop {
-                            let r = match retune(engine.as_mut(), &path, live, epoch.elapsed(), keep) {
-                                Some(r) => {
-                                    // No new start (the ordinal stays), but
-                                    // status names the formula now on the panel:
-                                    // its path and its title (`&name=`).
-                                    let r = r.map(|rate| in_place = rate);
-                                    if r.is_ok() {
-                                        let np = engine.as_ref().and_then(|e| e.now_playing());
-                                        if let (Ok(mut s), Some(np)) = (status.lock(), np) {
-                                            s.path = np.path;
-                                            s.title = np.title.into();
-                                            // (A live edit of the sent one: its new bytes.)
-                                            if opendmd_core::synth::is_sent(&path) {
-                                                s.sent = opendmd_core::synth::sent_crc().map(|crc| (np.ordinal, crc));
-                                            }
+                        // Short of memory with a look held: its buffers go,
+                        // and it is tried once more (`play_making_room`).
+                        // (No transition runs then, `room_for_formula`: the
+                        // picture on the panel is `canvas`.)
+                        let mut room = || looks.give_way(&mut canvas);
+                        let r = match retune(engine.as_mut(), &path, live, epoch.elapsed(), keep, &mut room) {
+                            Some(r) => {
+                                // No new start (the ordinal stays), but
+                                // status names the formula now on the panel:
+                                // its path and its title (`&name=`).
+                                let r = r.map(|rate| in_place = rate);
+                                if r.is_ok() {
+                                    let np = engine.as_ref().and_then(|e| e.now_playing());
+                                    if let (Ok(mut s), Some(np)) = (status.lock(), np) {
+                                        s.path = np.path;
+                                        s.title = np.title.into();
+                                        // (A live edit of the sent one: its new bytes.)
+                                        if opendmd_core::synth::is_sent(&path) {
+                                            s.sent = opendmd_core::synth::sent_crc().map(|crc| (np.ordinal, crc));
                                         }
                                     }
-                                    r
                                 }
-                                None if engine.is_none() => Err(PlayError::NoPlaylist),
-                                // (Not a Formula on screen, or not the one sent;
-                                // tried again, the one it edits went for the
-                                // first try.)
-                                None if live && !again => Err(PlayError::MovedOn),
-                                None => play_now(engine.as_mut(), &path, epoch.elapsed(), keep),
-                            };
-                            // Short of memory with a look held: its buffers
-                            // go, and it is tried once more.
-                            let shown = match engine.as_mut() {
-                                Some(e) => e.display_mut(&mut canvas),
-                                None => &mut canvas,
-                            };
-                            if again || !short_of_memory(&r) || !looks.give_way(shown) {
-                                break r;
+                                r
                             }
-                            again = true;
+                            None if engine.is_none() => Err(PlayError::NoPlaylist),
+                            // (Not a Formula on screen, or not the one sent.)
+                            None if live => Err(PlayError::MovedOn),
+                            None => play_now(engine.as_mut(), &path, epoch.elapsed(), keep, &mut room),
                         };
                         if r.is_ok() {
                             // What this play put on screen is the one later
                             // live edits change; once anything else starts
                             // (the playlist, even another Formula) they are
                             // `MovedOn`, 409 (`Engine::retune`).
-                            if !live || again {
+                            if !live {
                                 if let Some(e) = engine.as_mut() {
                                     e.note_sent();
                                 }
@@ -1315,6 +1305,14 @@ fn main() -> Result<()> {
                             if opendmd_core::synth::is_sent(&path) {
                                 s.sent = ordinal.zip(opendmd_core::synth::sent_crc());
                             }
+                        } else if let Some((e, np)) = engine.as_ref().and_then(|e| Some((e, e.now_playing()?))) {
+                            // Refused, and what was playing may have started
+                            // over to make way: a new seed and position (no
+                            // new start says so, and paused no frame does).
+                            let mut s = status.lock().unwrap();
+                            s.seed = seed_on_screen(e);
+                            s.frame_elapsed = np.elapsed;
+                            s.frame = np.frame;
                         }
                         r
                     };
@@ -1351,7 +1349,7 @@ fn main() -> Result<()> {
                     let target = status.lock().unwrap().recent.back();
                     let outcome = match target {
                         Some(path) => {
-                            let r = play_now(engine.as_mut(), &path, epoch.elapsed(), None);
+                            let r = play_now(engine.as_mut(), &path, epoch.elapsed(), None, &mut || false);
                             match &r {
                                 Ok(()) => log::info!("previous: {path}"),
                                 Err(e) => log::warn!("previous: {e:?}"),
@@ -1800,7 +1798,7 @@ fn main() -> Result<()> {
                     // it again, kept: `carry_kept`.)
                     let carried = status.lock().unwrap().carry.is_some();
                     if active && outcome.is_ok() && !carried && !on_screen.is_empty() && !on_screen.starts_with('@') {
-                        if let Err(e) = play_now(engine.as_mut(), &on_screen, epoch.elapsed(), None) {
+                        if let Err(e) = play_now(engine.as_mut(), &on_screen, epoch.elapsed(), None, &mut || false) {
                             log::warn!("overrides: {on_screen} did not carry on: {e:?}");
                         }
                     }
@@ -3598,22 +3596,19 @@ fn apply_schedule(
 /// only costs the formatting (`logring`), and the heap walk behind
 /// `largest_free_block`.
 /// `Engine::play_now`, its error as `/api/play` reports it (404 / 415 / 503).
-/// `keep`: a kept Formula's one-off dwell (`FormulaKeep::dwell`).
+/// `keep`: a kept Formula's one-off dwell (`FormulaKeep::dwell`); `room`: more
+/// memory for a Formula short of it (`Engine::play_making_room`).
 fn play_now(
     engine: Option<&mut Engine>,
     path: &str,
     now: Duration,
     keep: Option<overrides::Override>,
+    room: &mut dyn FnMut() -> bool,
 ) -> Result<(), PlayError> {
     let Some(e) = engine else {
         return Err(PlayError::NoPlaylist);
     };
-    e.play_now_with(path, now, keep).map_err(|err| play_error(path, err))
-}
-
-/// A Formula refused only for want of memory just now (a 503).
-fn short_of_memory<T>(r: &Result<T, PlayError>) -> bool {
-    matches!(r, Err(PlayError::BadFormula(e)) if http::short_of_memory(e))
+    e.play_making_room(path, now, keep, room).map_err(|err| play_error(path, err))
 }
 
 fn play_error(path: &str, err: std::io::Error) -> PlayError {
@@ -3638,13 +3633,14 @@ fn retune(
     live: bool,
     now: Duration,
     keep: Option<overrides::Override>,
+    room: &mut dyn FnMut() -> bool,
 ) -> Option<Result<Option<(u32, u32)>, PlayError>> {
     use opendmd_core::fx_psi::Retune;
     let how = if live { Retune::Edit } else { Retune::Play };
     let e = engine?;
     // (Not one a probe left: none, if this one was played from nothing.)
     opendmd_core::fx_psi::take_retuned();
-    let r = e.retune(path, now, keep, how)?;
+    let r = e.retune_making_room(path, now, keep, how, room)?;
     Some(r.map(|()| opendmd_core::fx_psi::take_retuned()).map_err(|e| play_error(path, e)))
 }
 
@@ -3655,6 +3651,7 @@ fn retune(
     _: bool,
     _: Duration,
     _: Option<overrides::Override>,
+    _: &mut dyn FnMut() -> bool,
 ) -> Option<Result<Option<(u32, u32)>, PlayError>> {
     None
 }

@@ -84,9 +84,10 @@ impl<R: Read> BufReader<R> {
         &self.buf[self.at..self.end]
     }
 
+    /// `n` of [`buffer`](Self::buffer)'s bytes taken.
     #[inline]
     fn consume(&mut self, n: usize) {
-        self.at = (self.at + n).min(self.end);
+        self.at += n;
     }
 
     /// The bytes on hand, read when there are none (none then: the end).
@@ -538,17 +539,25 @@ impl<R: Read> Codes<'_, R> {
             }
             self.left = len as usize;
         }
-        if self.r.buffer().is_empty() && self.r.fill_buf()?.is_empty() {
+        let buf = self.r.fill_buf()?;
+        if buf.is_empty() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let buf = self.r.buffer();
         let k = self
             .left
             .min(buf.len())
             .min(((64 - self.nbits) / 8) as usize);
-        for &b in &buf[..k] {
-            self.acc |= (b as u64) << self.nbits;
-            self.nbits += 8;
+        // (Eight bytes at once, all but the last few of a buffer: `k` of
+        // them kept, one shift for them all.)
+        if let Some(b) = buf.first_chunk::<8>() {
+            let keep = u64::MAX >> (64 - 8 * k as u32);
+            self.acc |= (u64::from_le_bytes(*b) & keep) << self.nbits;
+            self.nbits += 8 * k as u32;
+        } else {
+            for &b in &buf[..k] {
+                self.acc |= (b as u64) << self.nbits;
+                self.nbits += 8;
+            }
         }
         self.r.consume(k);
         self.left -= k;
