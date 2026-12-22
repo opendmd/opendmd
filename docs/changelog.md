@@ -20,7 +20,7 @@ it can be written ahead. Write for a panel's owner: GIFs, Formulas, playlists,
 the web app. No internals.
 -->
 
-## 1.2.1 · 2026-12-21
+## 1.2.1 · 2026-12-22
 
 Playing a big Formula no longer restarts the panel when it is short of
 memory.
@@ -32,6 +32,8 @@ memory.
   fit beside a look.
 - If a look is in the way of the Formula you play, the look steps aside
   and comes back on its own once there is room again.
+- A panel short of memory no longer mistakes that for a failing microSD
+  card. Before, it could slow the card down or restart.
 
 ## 1.2.0 · 2026-12-15
 
