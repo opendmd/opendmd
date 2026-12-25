@@ -196,7 +196,7 @@ pub fn note_written(full: &str) {
         return;
     };
     let Ok((fs, geo)) = volume() else { return };
-    let Ok(path) = std::ffi::CString::new(format!("0:{card}")) else { return };
+    let Ok(path) = fat_path(card) else { return };
     // The FIL (its sector buffer: ~0.5 KB) on the heap, taken fallibly:
     // Remote control's sends call this from the network worker, whose
     // stack has ~1 KB to spare.
@@ -253,7 +253,13 @@ fn note_name(card: &str, present: bool) {
         NAMES_OK.store(false, Relaxed);
         return;
     }
-    d.push((card.to_string(), present, uptime_ms()));
+    let Ok(name) = try_string(card).and_then(|n| d.try_reserve(1).map(|()| n).map_err(|_| heap_short())) else {
+        // No room to note it: as past the limit above.
+        *d = Vec::new();
+        NAMES_OK.store(false, Relaxed);
+        return;
+    };
+    d.push((name, present, uptime_ms()));
 }
 
 /// `GET /api/files?dir=/gifs/<dir>&names=1`: a `/gifs/` folder's names
@@ -312,7 +318,8 @@ pub fn names(card_dir: &str) -> Option<Names> {
     for (p, present, _) in NAMES_DELTA.lock().unwrap_or_else(|p| p.into_inner()).iter() {
         let Some((d, n)) = p.rsplit_once('/') else { continue };
         if d.eq_ignore_ascii_case(dir) {
-            delta.push((n.to_string(), *present));
+            delta.try_reserve(1).ok()?;
+            delta.push((try_string(n).ok()?, *present));
         }
     }
     Some(Names { file: std::io::BufReader::with_capacity(512, f.take(len as u64)), delta })
@@ -394,7 +401,7 @@ fn volume() -> io::Result<(*mut sys::FATFS, Geometry)> {
 
 /// `f_opendir` a card directory: its volume and first cluster.
 fn open_dir(card_dir: &str) -> io::Result<(*mut sys::FATFS, u32)> {
-    let path = std::ffi::CString::new(format!("0:{card_dir}")).map_err(|_| errno(sys::EINVAL))?;
+    let path = fat_path(card_dir)?;
     // SAFETY: plain data FatFs fills; closing only invalidates it (FF_FS_LOCK 0).
     unsafe {
         let mut d: sys::FF_DIR = std::mem::zeroed();
@@ -924,7 +931,7 @@ fn open_path_raw_as(full: &str, player: bool) -> io::Result<Option<(File, bool)>
     let Ok((fs, geo)) = volume() else {
         return Ok(None);
     };
-    let path = std::ffi::CString::new(format!("0:{card}")).map_err(|_| errno(sys::EINVAL))?;
+    let path = fat_path(card)?;
     // SAFETY: a zeroed FIL f_open fills; freed below or by `v_close`.
     let f = unsafe {
         let p = std::alloc::alloc_zeroed(std::alloc::Layout::new::<sys::FIL>()) as *mut sys::FIL;
@@ -982,7 +989,9 @@ fn hand_out(f: *mut sys::FIL, player: Option<&str>, raw: Option<Raw>, since: Opt
             })
         })
     };
-    let claimed = TABLE.claim(f, raw.map(Box::new), player.map(|_| &mut note as &mut dyn FnMut(usize) -> bool));
+    // (No room for its extents: FatFs reads this one, as when they don't add up.)
+    let raw = raw.and_then(|r| try_box(|| r).ok());
+    let claimed = TABLE.claim(f, raw, player.map(|_| &mut note as &mut dyn FnMut(usize) -> bool));
     let k = match claimed {
         Ok(k) => {
             set_resume(k as i32, None);
@@ -1112,7 +1121,8 @@ fn indexed_now(full: &str, raw: bool) -> Option<io::Result<File>> {
                 if mapped < sectors {
                     Err(io::Error::from(io::ErrorKind::UnexpectedEof))
                 } else {
-                    let mut buf = vec![0u8; sectors as usize * SS];
+                    // (No room: by path, the index kept.)
+                    let Ok(mut buf) = try_buf(sectors as usize * SS) else { return None };
                     let mut done = 0usize;
                     let mut r = Ok(());
                     for &(lba, n) in &runs[..nr] {
@@ -1129,12 +1139,14 @@ fn indexed_now(full: &str, raw: bool) -> Option<io::Result<File>> {
                     }
                     r.map(|()| {
                         let from = (at - first) as usize;
-                        buf[from..from + len].to_vec()
+                        buf.copy_within(from..from + len, 0);
+                        buf.truncate(len);
+                        buf
                     })
                 }
             }
             None => {
-                let mut recs = vec![0u8; len];
+                let Ok(mut recs) = try_buf(len) else { return None };
                 let r = l.file.seek(SeekFrom::Start(at)).and_then(|_| l.file.read_exact(&mut recs));
                 drop(g);
                 r.map(|()| recs)
@@ -1214,7 +1226,7 @@ fn open_at(loc: u32, name: &[u8], raw: Option<&str>) -> io::Result<Option<File>>
     if rel as u64 >= (geo.n_fatent as u64 - 2) * geo.csize as u64 {
         return Ok(None);
     }
-    let mut buf = vec![0u8; 2 * SS];
+    let mut buf = try_buf(2 * SS)?;
     let (pbuf, cur) = buf.split_at_mut(SS);
     // The player's opens read the card without FatFs's volume lock (the
     // card's I/O lock only, `card_read`): a FatFs call walking a big
@@ -1286,12 +1298,12 @@ fn load(path: &str) -> io::Result<Loaded> {
 /// again: a directory changed since aborts the build, `dir_changed`).
 fn load_as(path: &str, known: Option<fatdir::DirSet>) -> io::Result<Loaded> {
     let mut file = File::open(path)?;
-    let mut raw = vec![0u8; fatdir::HEADER + fatdir::FANOUT * 4];
+    let mut raw = try_buf(fatdir::HEADER + fatdir::FANOUT * 4)?;
     file.read_exact(&mut raw)?;
     let (_, geo) = volume()?;
     let h = Header::decode(&raw).filter(|h| h.n_fatent == geo.n_fatent && h.database == geo.database);
     let h = h.ok_or_else(|| errno(sys::EINVAL))?;
-    let mut fanout = Box::new([0u32; fatdir::FANOUT]);
+    let mut fanout = try_box(|| [0u32; fatdir::FANOUT])?;
     for (i, c) in raw[fatdir::HEADER..].chunks_exact(4).enumerate() {
         fanout[i] = u32::from_le_bytes(c.try_into().unwrap());
     }
@@ -1339,7 +1351,7 @@ fn load_as(path: &str, known: Option<fatdir::DirSet>) -> io::Result<Loaded> {
 /// chain under the volume lock): `None` if anything does not add up.
 fn index_extents(file: &str) -> Option<(fatread::RawFile, u8)> {
     let (fs, geo) = volume().ok()?;
-    let path = std::ffi::CString::new(format!("0:{}", file.strip_prefix(config::SD_MOUNT)?)).ok()?;
+    let path = fat_path(file.strip_prefix(config::SD_MOUNT)?).ok()?;
     // SAFETY: a zeroed FIL f_open fills; closed before return.
     let (first, size) = unsafe {
         let mut f: sys::FIL = std::mem::zeroed();
@@ -1447,7 +1459,11 @@ pub fn tick() {
             // behind card writes for the volume lock, and the player's
             // lookups meanwhile must not find the lock taken (they go by
             // path while there is no index, as they would anyway).
-            let l = load(INDEX).ok();
+            // (Short of memory: the file is good, loaded at a later tick.)
+            let l = match load(INDEX) {
+                Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return,
+                l => l.ok(),
+            };
             // An index from an earlier boot: rebuilt once this boot, when
             // quiet (the copies written since its build were noted in RAM
             // only; a PC may have added some).
@@ -1553,7 +1569,27 @@ fn try_buf(n: usize) -> io::Result<Vec<u8>> {
 }
 
 fn heap_short() -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "heap short: the build waits")
+    // (The kind alone: an error with a message allocates.)
+    io::ErrorKind::OutOfMemory.into()
+}
+
+/// A copy of `s`, or `OutOfMemory`.
+fn try_string(s: &str) -> io::Result<String> {
+    let mut o = String::new();
+    o.try_reserve_exact(s.len()).map_err(|_| heap_short())?;
+    o.push_str(s);
+    Ok(o)
+}
+
+/// FatFs's name for a card path (`0:/gifs/...`), or `OutOfMemory`.
+fn fat_path(card: &str) -> io::Result<std::ffi::CString> {
+    let mut v = Vec::new();
+    // (With its NUL, so the `CString` takes the buffer as it is.)
+    v.try_reserve_exact(card.len() + 3).map_err(|_| heap_short())?;
+    v.extend_from_slice(b"0:");
+    v.extend_from_slice(card.as_bytes());
+    v.push(0);
+    std::ffi::CString::from_vec_with_nul(v).map_err(|_| errno(sys::EINVAL))
 }
 
 /// A box of a `T` made in place by `make`, or `OutOfMemory`.
