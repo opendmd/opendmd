@@ -343,10 +343,13 @@ and **No card screen** shows what the panel says without a card.
 **Time** sets your time zone, for the clock and schedules.
 
 **Location** is roughly where the panel is, so Formulas can follow the real
-sun: daylight, dawn and dusk, the seasons. Type the latitude and longitude
-from a map app, or press **Use this browser’s location**. Browsers only
-share a location with secure https pages, so on the display's own page
-you'll usually type them. **Clear** removes it. The location stays on the
+sun: daylight, dawn and dusk, the seasons. In Google Maps, right-click your
+spot and click the two numbers, such as `51.5074, -0.1278`, to copy them. On
+a phone, press and hold the spot to drop a pin, then tap the numbers in its
+details. Paste them into the box and they save straight away.
+**Use this browser’s location** fills them in for you, but browsers only
+share a location with secure https pages, and the display's own page isn't
+one. **Clear** removes it. The location stays on the
 display and is never written to the card or shared.
 
 **Schedule** picks a playlist or brightness for certain days and times,

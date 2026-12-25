@@ -396,7 +396,7 @@ FSTORE = {"js/fstore.js"}
 # travel, Start a game / Back to the menu / Night, a slider per built-in read;
 # imported by js/formulas.js only for a formula that reads one), a line of
 # its own, <= 4 KB; and Settings › Schedule › Location (js/location.js:
-# latitude, longitude, the browser's location on a click, Clear; imported
+# latitude and longitude pasted as a pair, the browser's location on a click, Clear; imported
 # with the tab on a player that keeps one), <= 2 KB. (Measured 3,187 and
 # 1,427 B gz.)
 FCONDS_GZ_BUDGET = 4 * 1024

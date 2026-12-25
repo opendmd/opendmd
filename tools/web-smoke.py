@@ -9874,8 +9874,9 @@ def set_range(page: Page, sel: str, v: int) -> None:
 
 def location_checks(browser, base: str, errors: list[str]) -> None:
     """Settings › Schedule › Location: /api/config's `lat`/`lon` (both or
-    neither, in range, rounded to 0.01°, never in status), the fields saving
-    as they change, "Use this browser's location" rounded before it is sent,
+    neither, in range, rounded to 0.01°, never in status), a map app's pair
+    saved as it is pasted, typed ones on leaving the box or Enter, anything
+    else refused, "Use this browser's location" rounded before it is sent,
     Clear, and the privacy words."""
     c = get_json(base + "/api/config")
     check(c.get("lat", 0) is None and c.get("lon", 0) is None and "lat" not in get_json(base + "/api/status"),
@@ -9883,24 +9884,46 @@ def location_checks(browser, base: str, errors: list[str]) -> None:
     for bad in ({"lat": 51.5}, {"lon": 0}, {"lat": 91, "lon": 0}, {"lat": 10, "lon": -180.5}, {"lat": "51", "lon": 0}, {"lat": 51.5, "lon": None}):
         check(put_status(base, bad) == 400, f"location: {bad} refused (400)")
     page = new_page(browser, "laptop", errors)
-    page.context.grant_permissions(["geolocation"], origin=base)
+    page.context.grant_permissions(["geolocation", "clipboard-read", "clipboard-write"], origin=base)
     page.context.set_geolocation({"latitude": 53.34987, "longitude": -6.26031})
     asked: list[str] = []
     page.on("request", lambda r: r.method == "PUT" and r.url.endswith("/api/config") and asked.append(r.post_data or ""))
     sent = lambda: json.loads(asked[-1]) if asked else None
     page.goto(base + "/")
     goto_view(page, "settings/time")
-    page.wait_for_selector("#loc #loc-lat", timeout=10000)
+    page.wait_for_selector("#loc #loc-at", timeout=10000)
     words = page.inner_text("#loc")
     check("Location" in words and "stays on your panel" in words and "isn’t written to the card or shared" in words
           and "Not set" in words and page.locator("#loc-clear:visible").count() == 0,
           f"location: the card says what it is for and that it stays on the panel; nothing set, no Clear ({words[:160]!r})")
-    page.fill("#loc-lat", "51.5074")
-    page.fill("#loc-lon", "-0.1278")
-    page.locator("#loc-lon").blur()
+    page.fill("#loc-at", "51.5074, -0.1278")
+    page.locator("#loc-at").blur()
     wait_config(base, lambda c: c.get("lat") == 51.51 and c.get("lon") == -0.13)
     page.wait_for_function("/51.51°N, 0.13°W/.test(document.querySelector('#loc-now').textContent)", timeout=5000)
     check(sent() == {"lat": 51.51, "lon": -0.13}, f"location: typed, saved rounded to 0.01° ({asked[-1:]})")
+    # Google Maps' clipboard, pasted over what is there: saved with no Enter.
+    page.evaluate("navigator.clipboard.writeText('51.50329961234567, -0.119543012345678')")
+    page.click("#loc-at")
+    page.keyboard.press("End")
+    page.keyboard.press("ControlOrMeta+V")
+    wait_config(base, lambda c: c.get("lat") == 51.5 and c.get("lon") == -0.12)
+    page.wait_for_function("document.querySelector('#loc-at').value === '51.5, -0.12'", timeout=5000)
+    check(sent() == {"lat": 51.5, "lon": -0.12}, f"location: Google Maps' pair saved as it is pasted ({asked[-1:]})")
+    # A phone keyboard's clipboard: an input event with the whole text, no paste event.
+    page.fill("#loc-at", "")
+    page.focus("#loc-at")
+    page.keyboard.insert_text("-33.8688, 151.2093")
+    wait_config(base, lambda c: c.get("lat") == -33.87 and c.get("lon") == 151.21)
+    page.wait_for_function("document.querySelector('#loc-at').value === '-33.87, 151.21'", timeout=5000)
+    check(sent() == {"lat": -33.87, "lon": 151.21}, f"location: put in whole by a keyboard, saved at once ({asked[-1:]})")
+    pairs = {"(-33.8688, 151.2093)": [-33.87, 151.21], "33.87° S, 70.5° W": [-33.87, -70.5], "\u221233.87 70.5": [-33.87, 70.5], " 0,0 ": [0, 0], "90, -180": [90, -180],
+             "91, 0": None, "0, 181": None, "53.35": None, "53.35, ": None, "1, 2, 3": None, "1e3, 5": None, "Dublin": None, "": None}
+    got = page.evaluate("(l) => import('./js/location.js').then((m) => l.map((t) => m.parsePlace(t)))", list(pairs))
+    check(got == list(pairs.values()), f"location: the forms read, and those that are no place ({got})")
+    page.fill("#loc-at", "Dublin")
+    page.press("#loc-at", "Enter")
+    page.wait_for_selector("text=a comma, then longitude", timeout=5000)
+    check(sent() == {"lat": -33.87, "lon": 151.21}, "location: a place's name is refused, nothing sent")
     # (The request itself, not `asked`: a request event reaches it only
     # while a Playwright call runs, and wait_config makes none.)
     put_config = lambda r: r.method == "PUT" and r.url.endswith("/api/config")
@@ -9911,8 +9934,8 @@ def location_checks(browser, base: str, errors: list[str]) -> None:
     # (Headless Chromium's position can take seconds.)
     with page.expect_request(put_config, timeout=30000):
         page.click("#loc-here")
-    page.wait_for_function("document.querySelector('#loc-lat').value == '53.35'", timeout=30000)
-    check(sent() == {"lat": 53.35, "lon": -6.26} and page.input_value("#loc-lat") == "53.35",
+    page.wait_for_function("document.querySelector('#loc-at').value === '53.35, -6.26'", timeout=30000)
+    check(sent() == {"lat": 53.35, "lon": -6.26} and page.input_value("#loc-at") == "53.35, -6.26",
           f"location: this browser's location, rounded in the page before it is sent ({asked[-1:]})")
     put_json(base + "/api/config", {"lat": None, "lon": None})
     page.context.close()
