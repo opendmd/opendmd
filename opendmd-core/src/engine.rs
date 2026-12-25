@@ -2389,34 +2389,20 @@ impl Engine {
         self.started_ahead = false;
         self.ahead.blocked = false;
         // The pick made ahead plays first, with whatever was opened of it.
-        if let Some(Next {
-            index,
-            path,
-            title,
-            file,
-        }) = self.ahead.next.take()
-        {
-            let gif = match file {
-                AheadFile::Ready(gif) => {
-                    self.source.adopt(&path);
-                    self.ahead.stats.used += 1;
-                    self.started_ahead = true;
-                    Ok(gif)
-                }
-                AheadFile::Opened(reader) => {
-                    self.source.adopt(&path);
-                    Stream::open(reader)
-                }
-                AheadFile::Picked | AheadFile::Cold => self.open_stream(&path),
+        let held = |f: &AheadFile| matches!(f, AheadFile::Opened(_) | AheadFile::Ready(_));
+        let pick = self.ahead.next.as_mut().map(|n| {
+            (n.index, std::mem::take(&mut n.path), std::mem::take(&mut n.title), held(&n.file))
+        });
+        if let Some((index, mut path, mut title, held)) = pick {
+            let r = if held {
+                self.start_held(index, &mut path, &mut title, now)
+            } else {
+                self.ahead.next = None;
+                self.start_entry(index, &mut path, &mut title, now)
             };
-            match gif {
-                Ok(gif) => {
+            match r {
+                Ok(()) => {
                     self.ahead.stats.picks_used += 1;
-                    self.started_count += 1;
-                    let mut playing =
-                        Playing::new(index, path, title, self.started_count, gif, now);
-                    playing.timed = self.timed_for(index);
-                    self.current = Some(playing);
                     return true;
                 }
                 Err(e) => {
@@ -2445,24 +2431,15 @@ impl Engine {
                 }
                 return false;
             };
-            let entry = match self.catalog.entry(index) {
-                Ok(entry) => entry,
+            let (mut path, mut title) = match self.entry_names(index) {
+                Ok(names) => names,
                 Err(e) => {
                     note(format_args!("catalog entry {index} unreadable: {e}"));
                     continue;
                 }
             };
-            let (path, title) = (entry.path, entry.title);
-            let title = synth::title(&path).unwrap_or(title);
-            match self.open_stream(&path) {
-                Ok(gif) => {
-                    self.started_count += 1;
-                    let mut playing =
-                        Playing::new(index, path, title, self.started_count, gif, now);
-                    playing.timed = self.timed_for(index);
-                    self.current = Some(playing);
-                    return true;
-                }
+            match self.start_entry(index, &mut path, &mut title, now) {
+                Ok(()) => return true,
                 Err(e) => {
                     formula_refused(&path, &e);
                     note(format_args!("skipping {path}: {e}"))
@@ -2471,6 +2448,58 @@ impl Engine {
         }
         log::error!("no playable entries after {budget} attempts ({failed} not opened; the first is above)");
         false
+    }
+
+    // The parts of [`open_next`](Self::open_next), each a function of its own
+    // and not inlined: a `Stream`, a `Playing`, a `Next` or an `Entry` held by
+    // value there would be main task stack under a whole load.
+
+    /// Catalog entry `index`'s path and the title it plays under.
+    #[inline(never)]
+    fn entry_names(&mut self, index: usize) -> io::Result<(String, String)> {
+        let entry = self.catalog.entry(index)?;
+        let title = synth::title(&entry.path).unwrap_or(entry.title);
+        Ok((entry.path, title))
+    }
+
+    /// Entry `index` opened and on screen as a new start (`path` and `title` taken, not copied: an
+    /// inline Formula's path is long). An
+    /// error leaves [`current`](Self::current) as it was.
+    #[inline(never)]
+    fn start_entry(&mut self, index: usize, path: &mut String, title: &mut String, now: Duration) -> io::Result<()> {
+        let opened = self.open_reader(path)?;
+        let gif = opened.stream()?;
+        self.show_entry(index, std::mem::take(path), std::mem::take(title), gif, now);
+        Ok(())
+    }
+
+    /// [`start_entry`](Self::start_entry) with what was opened of the pick
+    /// made ahead, which is taken.
+    #[inline(never)]
+    fn start_held(&mut self, index: usize, path: &mut String, title: &mut String, now: Duration) -> io::Result<()> {
+        let gif = match self.ahead.next.take().map(|n| n.file) {
+            Some(AheadFile::Ready(gif)) => {
+                self.source.adopt(path);
+                self.ahead.stats.used += 1;
+                self.started_ahead = true;
+                gif
+            }
+            Some(AheadFile::Opened(reader)) => {
+                self.source.adopt(path);
+                Stream::open(reader)?
+            }
+            _ => self.open_stream(path)?,
+        };
+        self.show_entry(index, std::mem::take(path), std::mem::take(title), gif, now);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn show_entry(&mut self, index: usize, path: String, title: String, gif: Stream, now: Duration) {
+        self.started_count += 1;
+        let mut playing = Playing::new(index, path, title, self.started_count, gif, now);
+        playing.timed = self.timed_for(index);
+        self.current = Some(playing);
     }
 }
 
