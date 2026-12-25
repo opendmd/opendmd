@@ -209,8 +209,8 @@ pub fn note_written(full: &str) {
         if f.is_null() {
             return note_unplaced(card);
         }
-        let opened = sys::f_open(f, path.as_ptr(), sys::FA_READ as u8) == sys::FRESULT_FR_OK;
-        let loc = opened.then(|| {
+        let r = sys::f_open(f, path.as_ptr(), sys::FA_READ as u8);
+        let loc = (r == sys::FRESULT_FR_OK).then(|| {
             let slot = (((*f).dir_ptr as usize).wrapping_sub(std::ptr::addr_of!((*fs).win) as usize) / 32) & 15;
             let rel = (*f).dir_sect.wrapping_sub(geo.database);
             sys::f_close(f);
@@ -219,14 +219,16 @@ pub fn note_written(full: &str) {
         std::alloc::dealloc(f.cast(), layout);
         match loc {
             Some(l) => l,
-            None => return,
+            // (Gone again already: nothing to note.)
+            None if matches!(r, sys::FRESULT_FR_NO_FILE | sys::FRESULT_FR_NO_PATH) => return,
+            None => return note_unplaced(card),
         }
     };
     push_delta(fatdir::hash(card.as_bytes()), loc);
     note_name(card, true);
 }
 
-/// `card` was written, but there was no memory to find its entry: its record
+/// `card` was written, but its entry was not found (no memory): its record
 /// is unknown (an older note of it, maybe "gone", goes), its name is not.
 fn note_unplaced(card: &str) {
     let h = fatdir::hash(card.as_bytes());
@@ -420,8 +422,10 @@ fn open_dir(card_dir: &str) -> io::Result<(*mut sys::FATFS, u32)> {
     // SAFETY: plain data FatFs fills; closing only invalidates it (FF_FS_LOCK 0).
     unsafe {
         let mut d: sys::FF_DIR = std::mem::zeroed();
-        if sys::f_opendir(&mut d, path.as_ptr()) != sys::FRESULT_FR_OK {
-            return Err(errno(sys::ENOENT));
+        match sys::f_opendir(&mut d, path.as_ptr()) {
+            sys::FRESULT_FR_OK => {}
+            sys::FRESULT_FR_NOT_ENOUGH_CORE => return Err(heap_short()),
+            _ => return Err(errno(sys::ENOENT)),
         }
         // Read before closing: `f_closedir` clears `obj.fs`.
         let out = (d.obj.fs, d.obj.sclust);
@@ -517,6 +521,9 @@ fn fr_code(r: sys::FRESULT) -> u32 {
         // delete under a reader): never evidence against the card
         // (`sdhealth::is_card_error` counts EIO, ETIMEDOUT, ENODEV).
         sys::FRESULT_FR_INT_ERR | sys::FRESULT_FR_NO_FILE | sys::FRESULT_FR_INVALID_OBJECT => sys::ESTALE,
+        // No heap for its long-name buffer (`FATFS_LFN_HEAP`, ~0.5 KB an
+        // open): not the card's fault either.
+        sys::FRESULT_FR_NOT_ENOUGH_CORE => sys::ENOMEM,
         _ => sys::EIO,
     }
 }
@@ -2180,6 +2187,11 @@ fn finish(job: Box<Job>) {
     drop(old);
     let _ = fs::remove_file(INDEX);
     let renamed = fs::rename(NEW, INDEX).is_ok();
+    if later && !renamed {
+        // What is at `INDEX` may be the old one: not loaded as this build's.
+        BUILT_THIS_BOOT.store(false, Relaxed);
+        *LOADED.lock().unwrap() = Some(None);
+    }
     if names_ok {
         install_names(BUILT_MS.load(Relaxed));
     } else {
