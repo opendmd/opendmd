@@ -142,6 +142,9 @@ pub struct Entry {
     pub abi: u8,
 }
 
+/// Why a `.gif` is refused (the site's build and its Worker say the same).
+pub const GIF_CLOSED: &str = "a GIF with its Formula is in the gallery only from OpenDMD for now: send the Formula on its own (leave out the .gif)";
+
 /// The slug of a gallery path, `gallery/<slug>.psi`: lower-case letters and
 /// digits in groups joined by single hyphens, at most [`MAX_SLUG`]; nothing
 /// in a subfolder; `readme` is taken.
@@ -149,6 +152,9 @@ pub fn check_path(path: &str) -> Result<String, String> {
     let name = path
         .strip_prefix("gallery/")
         .ok_or_else(|| "only files in gallery/ can be added".to_string())?;
+    if name.to_ascii_lowercase().ends_with(".gif") {
+        return Err(GIF_CLOSED.into());
+    }
     let slug = name
         .strip_suffix(".psi")
         .ok_or_else(|| "a gallery file's name ends in .psi".to_string())?;

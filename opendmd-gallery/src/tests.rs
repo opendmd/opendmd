@@ -86,6 +86,11 @@ fn paths() {
         assert!(check_path(bad).is_err(), "{bad}");
     }
     assert!(check_path(&format!("gallery/{}.psi", "a".repeat(49))).is_err());
+    // A GIF says why, whatever its case; outside gallery/ it is any other file.
+    for gif in ["gallery/forge.gif", "gallery/Forge.GIF"] {
+        assert_eq!(check_path(gif).unwrap_err(), GIF_CLOSED);
+    }
+    assert_ne!(check_path("forge.gif").unwrap_err(), GIF_CLOSED);
     assert!(check_path(&format!("gallery/{}.psi", "a".repeat(48))).is_ok());
 }
 
