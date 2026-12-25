@@ -1313,6 +1313,12 @@ fn main() -> Result<()> {
                             s.seed = seed_on_screen(e);
                             s.frame_elapsed = np.elapsed;
                             s.frame = np.frame;
+                            // (Started over under the same ordinal: its
+                            // first frame may have the number of the last
+                            // one published, and is a new one all the same.)
+                            if (np.ordinal, np.frame) != published {
+                                published = (0, 0);
+                            }
                         }
                         r
                     };
