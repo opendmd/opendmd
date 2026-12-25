@@ -196,7 +196,7 @@ pub fn note_written(full: &str) {
         return;
     };
     let Ok((fs, geo)) = volume() else { return };
-    let Ok(path) = fat_path(card) else { return };
+    let Ok(path) = fat_path(card) else { return note_unplaced(card) };
     // The FIL (its sector buffer: ~0.5 KB) on the heap, taken fallibly:
     // Remote control's sends call this from the network worker, whose
     // stack has ~1 KB to spare.
@@ -207,7 +207,7 @@ pub fn note_written(full: &str) {
     let loc = unsafe {
         let f = std::alloc::alloc_zeroed(layout).cast::<sys::FIL>();
         if f.is_null() {
-            return;
+            return note_unplaced(card);
         }
         let opened = sys::f_open(f, path.as_ptr(), sys::FA_READ as u8) == sys::FRESULT_FR_OK;
         let loc = opened.then(|| {
@@ -223,6 +223,19 @@ pub fn note_written(full: &str) {
         }
     };
     push_delta(fatdir::hash(card.as_bytes()), loc);
+    note_name(card, true);
+}
+
+/// `card` was written, but there was no memory to find its entry: its record
+/// is unknown (an older note of it, maybe "gone", goes), its name is not.
+fn note_unplaced(card: &str) {
+    let h = fatdir::hash(card.as_bytes());
+    {
+        let mut d = DELTA.lock().unwrap_or_else(|p| p.into_inner());
+        d.retain(|(k, _, _)| *k != h);
+        DELTA_LEN.store(d.len() as u32, Relaxed);
+        delta_lost();
+    }
     note_name(card, true);
 }
 
@@ -337,16 +350,18 @@ fn push_delta(h: u32, loc: Option<u32>) {
     // past DELTA_MAX entries (`fatdir::push_bounded`, host-tested).
     match fatdir::push_bounded(&mut d, (h, loc, uptime_ms()), DELTA_MAX, |(k, _, _)| *k == h) {
         fatdir::Pushed::Noted => {}
-        fatdir::Pushed::Dropped | fatdir::Pushed::NoRoom => {
-            // Changes lost from it (the oldest, or this one: a stale record
-            // the entry check catches): no "absent" answers until the next
-            // build, which comes when quiet.
-            DELTA_OVERFLOWED.store(true, Relaxed);
-            TOUCHED_MS.store(uptime_ms(), Relaxed);
-            DIRTY.store(true, Relaxed);
-        }
+        // (The oldest, or this one: a stale record the entry check catches.)
+        fatdir::Pushed::Dropped | fatdir::Pushed::NoRoom => delta_lost(),
     }
     DELTA_LEN.store(d.len() as u32, Relaxed);
+}
+
+/// Changes lost from [`DELTA`] (called under its lock): no "absent" answers
+/// until the next build, which comes when quiet.
+fn delta_lost() {
+    DELTA_OVERFLOWED.store(true, Relaxed);
+    TOUCHED_MS.store(uptime_ms(), Relaxed);
+    DIRTY.store(true, Relaxed);
 }
 static DELTA_LEN: AtomicU32 = AtomicU32::new(0);
 /// The index loaded was built this boot (`indexed_now`'s absent answer).
@@ -962,14 +977,24 @@ fn open_path_raw_as(full: &str, player: bool) -> io::Result<Option<(File, bool)>
             None
         }
     };
+    let raw = raw.and_then(|r| box_raw(full, r));
     let is_raw = raw.is_some();
     Ok(hand_out(f, player.then_some(full), raw, None)?.map(|f| (f, is_raw)))
+}
+
+/// A file's raw state boxed for its slot; no room: FatFs reads this one.
+fn box_raw(full: &str, raw: Raw) -> Option<Box<Raw>> {
+    let b = try_box(|| raw).ok();
+    if b.is_none() {
+        log::warn!("fat index: {full}: no raw reads (heap short); FatFs reads it");
+    }
+    b
 }
 
 /// Put an open FIL in a free slot and open it there as a `File`; with
 /// `raw`, read raw and noted in [`holds`]. `Ok(None)`: every slot busy
 /// (the FIL is freed; the caller opens by path).
-fn hand_out(f: *mut sys::FIL, player: Option<&str>, raw: Option<Raw>, since: Option<u32>) -> io::Result<Option<File>> {
+fn hand_out(f: *mut sys::FIL, player: Option<&str>, raw: Option<Box<Raw>>, since: Option<u32>) -> io::Result<Option<File>> {
     // A player's open is noted in the open set under its lock unless a
     // write intent covers the path, the check and the note one step; then
     // it is not opened at all (`fatread::OpenSet`).
@@ -989,8 +1014,6 @@ fn hand_out(f: *mut sys::FIL, player: Option<&str>, raw: Option<Raw>, since: Opt
             })
         })
     };
-    // (No room for its extents: FatFs reads this one, as when they don't add up.)
-    let raw = raw.and_then(|r| try_box(|| r).ok());
     let claimed = TABLE.claim(f, raw, player.map(|_| &mut note as &mut dyn FnMut(usize) -> bool));
     let k = match claimed {
         Ok(k) => {
@@ -1285,6 +1308,7 @@ fn open_at(loc: u32, name: &[u8], raw: Option<&str>) -> io::Result<Option<File>>
         None => None,
     };
     drop(lock);
+    let raw_state = raw.zip(raw_state).and_then(|(full, r)| box_raw(full, r));
     hand_out(f, raw, raw_state, since)
 }
 
@@ -1297,13 +1321,15 @@ fn load(path: &str) -> io::Result<Loaded> {
 /// [`load`]; `known`: the directories as a build just walked them (no walk
 /// again: a directory changed since aborts the build, `dir_changed`).
 fn load_as(path: &str, known: Option<fatdir::DirSet>) -> io::Result<Loaded> {
-    let mut file = File::open(path)?;
+    // (Its memory first: a load tried again while the heap is short costs
+    // the card nothing.)
     let mut raw = try_buf(fatdir::HEADER + fatdir::FANOUT * 4)?;
+    let mut fanout = try_box(|| [0u32; fatdir::FANOUT])?;
+    let mut file = File::open(path)?;
     file.read_exact(&mut raw)?;
     let (_, geo) = volume()?;
     let h = Header::decode(&raw).filter(|h| h.n_fatent == geo.n_fatent && h.database == geo.database);
     let h = h.ok_or_else(|| errno(sys::EINVAL))?;
-    let mut fanout = try_box(|| [0u32; fatdir::FANOUT])?;
     for (i, c) in raw[fatdir::HEADER..].chunks_exact(4).enumerate() {
         fanout[i] = u32::from_le_bytes(c.try_into().unwrap());
     }
@@ -1555,9 +1581,15 @@ fn ballast() {
     );
 }
 
-/// `/gifs`'s and `/cache`'s first clusters (no `/cache`: no buckets).
+/// `/gifs`'s and `/cache`'s first clusters (no `/cache`: no buckets; short
+/// of memory is not "no `/cache`").
 fn roots() -> io::Result<(Option<u32>, Option<u32>)> {
-    Ok((Some(open_dir("/gifs")?.1), open_dir("/cache").ok().map(|d| d.1)))
+    let gifs = open_dir("/gifs")?.1;
+    let cache = match open_dir("/cache") {
+        Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return Err(e),
+        r => r.ok().map(|d| d.1),
+    };
+    Ok((Some(gifs), cache))
 }
 
 /// A buffer of `n` bytes, or `OutOfMemory` (never an abort).
@@ -2121,6 +2153,9 @@ fn finish(job: Box<Job>) {
     if let Err(e) = &fresh {
         log::warn!("fat index: the new index did not load ({e})");
     }
+    // Short of memory only: the file is good, and `tick` loads it once it is
+    // renamed (`LOADED` is `None` until then: lookups go by path).
+    let later = fresh.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::OutOfMemory);
     let old = {
         let mut g = LOADED.lock().unwrap();
         // A directory came or went (or the card) since the walk began: its
@@ -2136,9 +2171,8 @@ fn finish(job: Box<Job>) {
             BUILDING.store(false, Relaxed);
             return;
         }
-        let ok = fresh.is_ok();
-        BUILT_THIS_BOOT.store(ok, Relaxed);
-        let old = g.replace(fresh.ok());
+        BUILT_THIS_BOOT.store(fresh.is_ok() || later, Relaxed);
+        let old = if later { g.take() } else { g.replace(fresh.ok()) };
         LOADED_GEN.fetch_add(1, Relaxed);
         old
     };
