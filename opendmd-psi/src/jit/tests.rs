@@ -6,6 +6,7 @@
 use super::emu::EmuTarget;
 use super::lower::{lower, Lowered};
 use super::{check_rows, frame, CHECK_ROWS};
+use crate::fixed;
 use crate::program::{Prog, Program, H, W};
 use crate::still::Still;
 use crate::tables::OWN;
@@ -1556,4 +1557,24 @@ fn kernels_draw_a_pair_at_a_time_as_the_vm_draws_at_once() {
         n += 1;
     }
     assert!(n > 10, "{n} formulas");
+}
+
+/// Times a constant 1 is the palette alone: no scale in the step. A stored
+/// program that has one (from before) still draws the same.
+#[test]
+fn a_scale_of_one_is_none() {
+    let plain = compile("pal(fire, x)").unwrap();
+    for k in ["1", "(0.5*2)", "1*1"] {
+        let p = compile(&format!("pal(fire, x) * {k}")).unwrap();
+        assert_eq!(p.listing(), plain.listing(), "{k}");
+        assert_eq!(p.esp32_us(), plain.esp32_us(), "{k}");
+    }
+    let mut p = compile("pal(fire, x) * 0.5").unwrap();
+    let c = p.ops[p.len() - 1].c as usize;
+    assert_eq!(p.init[c], fixed::ONE / 2);
+    p.init[c] = fixed::ONE;
+    let i = golden::inputs(0);
+    let want = vm_frame(&plain, &i, None, PLAIN);
+    assert_eq!(vm_frame(&p, &i, None, PLAIN), want);
+    same_as_vm("one", "pal(fire, x) * 1", &p, &[0]).unwrap();
 }
