@@ -14,8 +14,11 @@
 //!    kept so at every look for 35 s: the heartbeat in that time must be the short one,
 //!    with no abort. Then `drop 3` with the heap squeezed harder (pieces of
 //!    1 KB): the reconnect is held back for the heap, until `release` gives
-//!    it all back and it goes straight back. Playback resumed.
-//! 4. `abort`: an allocation of 1 MB that cannot be made, the way Rust's
+//!    it all back and it goes straight back.
+//! 4. `index`: the card index's loads, opens, notes and a build's last step
+//!    with the heap in pieces from ~0.1 to 6 KB (`fatidx::oom_check`).
+//!    Playback resumed after it.
+//! 5. `abort`: an allocation of 1 MB that cannot be made, the way Rust's
 //!    out-of-memory abort happens: the next boot must name it (the restart
 //!    record's `where` and `activity`) and keep the run's last lines
 //!    (`GET /api/log/last`), which the lane reads.
@@ -168,6 +171,12 @@ pub fn tick(wifi: &mut WifiManager, cmd: &mpsc::Sender<Command>) {
             next(5);
         }
         5 if up => {
+            // On a stack of its own: this task's has ~1 KB to spare.
+            log::info!("oom-test: index: the card index on a short heap");
+            let t = std::thread::Builder::new().stack_size(10 * 1024).spawn(crate::fatidx::oom_check::check);
+            if !t.is_ok_and(|t| t.join().is_ok()) {
+                log::error!("oom-test: index BAD: the check did not run");
+            }
             pause(cmd);
             log::info!("oom-test: playback resumed");
             next(6);

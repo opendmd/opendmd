@@ -13,6 +13,9 @@ each as `oom-test: …`; this judges the console and the API:
             no abort
   drop 3    squeezed harder (pieces of 1 KB): the reconnect held back for the heap (`reconnect held
             back`) until the release, then straight back
+  index     the card index with the heap in pieces from ~0.1 to 6 KB (src/fatidx_oom.rs): loads,
+            directory looks, opens, notes and a build's last step each done or out of memory, some of
+            both, nothing else (`oom-test: index BAD`), and a good build after
   status    net.wifi_drops, wifi_reconnects, wifi_reconnect_tries, wifi_last_drop_s, wifi_activity
   abort     1 MB asked of the heap (Rust's out-of-memory abort), one reset
   boot 2    `reset reason: panic (unrecorded_crash)` naming the failed allocation and its task;
@@ -42,6 +45,9 @@ FOUND = re.compile(r"'demo' found: rssi=")
 BACK_DIRECT = re.compile(r"\[net\] reconnected \(straight back\)")
 BACK_SCAN = re.compile(r"\[net\] reconnected \(after a scan\)")
 DIRECT_FAILED = re.compile(r"\[net\] reconnect failed \(straight back[,)]")
+INDEX = re.compile(r"oom-test: index (\w+): (\d+) done, (\d+) short of memory, (\d+) bad")
+INDEX_BAD = re.compile(r"oom-test: index BAD.*")
+INDEX_END = re.compile(r"oom-test: index checked \((\d+) finishes left to a new build; the last build (\w+)\)")
 STACKS = re.compile(r"oom-test: stacks: tiT (\d+) B, wifi (\d+) B, sys_evt (\d+) B, Tmr Svc (\d+) B unused")
 HELD = re.compile(r"\[net\] reconnect held back: heap (\d+) B free, largest block (\d+) B")
 SQUEEZED = re.compile(r"heap (\d+) B free, largest block (\d+) B")
@@ -150,7 +156,17 @@ def run(a, sim, rom, fail_rx) -> int:
         ok("stacks", f"unused after the squeeze (bytes): {stacks}")
         b, _ = emu.wait_for(BACK_DIRECT, 120, r, what="reconnected straight back after the release")
         ok("drop 3", f"heap {sq3[1]} B free, largest {sq3[2]} B: {said}; after the release straight back")
-        emu.wait_for(STEP["playback resumed"], 60, r, what="oom-test: playback resumed")
+
+        # The card index on a short heap: every step done or out of memory, some of both.
+        x, xm = emu.wait_for(INDEX_END, 400, r, what="oom-test: index checked")
+        bad = [m.group(0) for _, m in emu.find(INDEX_BAD, r, x)]
+        if bad or xm[2] != "good":
+            raise LaneFail(f"the card index on a short heap: {len(bad)} bad, the last build {xm[2]}: {bad[:6]}")
+        steps = {m[1]: tuple(map(int, m.groups()[1:])) for _, m in emu.find(INDEX, r, x)}
+        if set(steps) != {"load", "roots", "open", "note", "finish"} or any(not d or not s for d, s, _ in steps.values()):
+            raise LaneFail(f"the card index's steps were not all met both ways (done, short, bad): {steps}")
+        ok("index", "on a short heap: " + ", ".join(f"{k} {d} done / {s} short" for k, (d, s, _) in steps.items()) + f"; {xm[1]} finishes left to a new build")
+        emu.wait_for(STEP["playback resumed"], 60, x, what="oom-test: playback resumed")
 
         st = api.wait_up(120)
         net = st.get("net") or {}

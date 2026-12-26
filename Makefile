@@ -1808,7 +1808,8 @@ emu-nocard: emu-build
 # The low-heap lane (tools/emu/oom_lane.py): an `emu-oom-test` image
 # (src/oom_test.rs) on WiFi: two WiFi drops (straight back; a scan), the heap
 # squeezed through a heartbeat (the short line, no abort) and a third drop
-# (the reconnect held back for the heap, then straight back), then an
+# (the reconnect held back for the heap, then straight back), the card index
+# on a heap in crumbs (src/fatidx_oom.rs: done or out of memory, nothing else), then an
 # out-of-memory abort on purpose and the next boot's record of it (the
 # restart's `where` and `activity`, `GET /api/log/last`). A test image,
 # never a release: held to 32 KB of spare like the no-card image; a failed

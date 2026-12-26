@@ -2141,6 +2141,8 @@ fn finish(job: Box<Job>) {
     let names_only = job.names_only;
     let (passes, slices, started, cut0, set, gen) = (job.passes, job.slices, job.started, job.cut0, job.set, job.gen);
     drop(job);
+    #[cfg(feature = "emu-oom-test")]
+    oom_check::in_finish();
     if names_only {
         if names_ok && install_names(started) {
             log::info!("fat index: names file written");
@@ -2229,6 +2231,11 @@ fn finish(job: Box<Job>) {
         DIRTY.load(Relaxed)
     );
 }
+
+/// The emulator's low-heap lane: the index on a heap in crumbs.
+#[cfg(feature = "emu-oom-test")]
+#[path = "fatidx_oom.rs"]
+pub mod oom_check;
 
 /// The whole build now, on the caller's task, quiet or not (psi-probe).
 #[cfg(feature = "psi-probe")]
