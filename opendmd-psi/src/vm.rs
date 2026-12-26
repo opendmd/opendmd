@@ -2440,6 +2440,14 @@ fn blend_cover(px: &mut [[u8; 3]], src: &[[u8; 3]], mut k: *const i32, stride: u
     }
 }
 
+/// Every entry of a palette times `s`: once a lane, in flash.
+#[inline(never)]
+fn light(p: &mut [[u8; 3]; 32], s: i32) {
+    for c in p.iter_mut() {
+        *c = fixed::scale_rgb(*c, s);
+    }
+}
+
 fn colour<const N: usize>(
     s: &Scratch<N>,
     al: &Alias,
@@ -2462,14 +2470,23 @@ fn colour<const N: usize>(
             fixed::chan(b)
         ]),
         OUT_HSV => outt!(px, a, b, c, fixed::hsv),
-        OUT_PAL if op.d & PAL_SCALED != 0 => pal_lit_lane(
-            px,
-            [a, c],
-            palette(t, own, op.d & PAL_MASK),
-            (op.d & !PAL_SCALED) >> PAL_SHIFT,
-        ),
         OUT_PAL => {
-            let p = palette(t, own, op.d & PAL_MASK);
+            let mut p = palette(t, own, op.d & PAL_MASK);
+            let mut lit;
+            if op.d & PAL_SCALED != 0 {
+                let shift = (op.d & !PAL_SCALED) >> PAL_SHIFT;
+                match (a, c) {
+                    // One scale for the lane: the palette scaled, then
+                    // read as any other (1: as it is).
+                    (Arg::Lane(_), Arg::Sc(s)) if s >> shift == ONE => {}
+                    (Arg::Lane(_), Arg::Sc(s)) => {
+                        lit = *p;
+                        light(&mut lit, s >> shift);
+                        p = &lit;
+                    }
+                    _ => return pal_lit_lane(px, [a, c], p, shift),
+                }
+            }
             match a {
                 Arg::Lane(q) => out1(px, L(q), |k| fixed::pal(p, k)),
                 Arg::Sc(v) => px.fill(fixed::pal(p, v)),
