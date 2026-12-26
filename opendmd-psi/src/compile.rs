@@ -7744,7 +7744,8 @@ fn finish(
                 None => c.pal,
             },
             alpha,
-            scale,
+            // (Times exactly 1 is the palette's bytes.)
+            scale: scale.filter(|&s| shift != 0 || p.dag.konst(s) != Some(ONE)),
             shift,
             turn: turn_of(c),
         });
