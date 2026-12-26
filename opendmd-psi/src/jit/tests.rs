@@ -1559,6 +1559,24 @@ fn kernels_draw_a_pair_at_a_time_as_the_vm_draws_at_once() {
     assert!(n > 10, "{n} formulas");
 }
 
+/// A row's entry times a pixel's scale (the VM's one loop for a scalar and
+/// a lane): the kept colours go when the scale changes.
+#[test]
+fn a_rows_entry_takes_a_pixels_scale() {
+    for k in ["x", "(1.5 - x*2)", "(floor(x*6)/4)", "(px % 2)"] {
+        let src = format!("loop 8\npal(rainbow, y + t/9) * {k}");
+        let p = compile(&src).unwrap();
+        let q = compile(&format!("loop 8\npal(rainbow, y + t/9 + (px > 200)) * {k}")).unwrap();
+        for ms in [0, 4000] {
+            let mut i = golden::inputs(ms);
+            i.set_ms(&p, u64::from(ms));
+            let (a, b) = (vm_frame(&p, &i, None, PLAIN), vm_frame(&q, &i, None, PLAIN));
+            assert_eq!(first_diff(&a, &b), None, "{src} at {ms} ms");
+        }
+        same_as_vm("a row's entry", &src, &p, &[0, 4000]).unwrap();
+    }
+}
+
 /// Times a constant 1 is the palette alone: no scale in the step. A stored
 /// program that has one (from before) still draws the same.
 #[test]
